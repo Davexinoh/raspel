@@ -28,11 +28,29 @@ impl Problem<'_> {
         // For every assumption and baseline expression, keep all of its
         // varying inputs on the same side. Add reverse edges only within
         // those dependency graphs. The ordinary operand edges go down.
-        let constrained = self.dependencies(scope.known.iter());
+        let mut required = vec![false; code.len()];
+        let mut constrained = vec![false; code.len()];
+        for &r in &self.policy.assumptions {
+            required[r] = true;
+        }
+        for &r in &scope.known {
+            constrained[r] = true;
+        }
         let mut users = vec![Vec::new(); code.len()];
-        for (r, inst) in code.iter().enumerate() {
+        for (r, inst) in code.iter().enumerate().rev() {
+            // Split only conjunctions required to be true. A conjunction
+            // used as a value (including a known fact) still couples its
+            // operands, even if it also appears as an assumption.
+            if required[r] && inst.op == "&&" {
+                for &arg in &inst.args {
+                    required[arg] = true;
+                }
+            } else if required[r] {
+                constrained[r] = true;
+            }
             if constrained[r] {
                 for &arg in &inst.args {
+                    constrained[arg] = true;
                     users[arg].push(r);
                 }
             }
@@ -50,10 +68,15 @@ impl Problem<'_> {
             pending.extend_from_slice(&users[r]);
         }
 
-        // Only the input choices matter now. Propagate them through all
-        // pure operations, including each separate protected expression.
+        // The constructed world now agrees on every baseline result.
+        // Its exact value may be reused, but never infer its operands.
+        for &r in &scope.known {
+            fixed[values.number(r)] = true;
+        }
         for (r, inst) in code.iter().enumerate() {
-            if !inst.args.is_empty() {
+            if fixed[values.number(r)] {
+                observed[r] = false;
+            } else if !inst.args.is_empty() {
                 observed[r] = inst.args.iter().any(|&arg| observed[arg]);
             }
         }

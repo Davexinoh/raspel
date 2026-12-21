@@ -285,6 +285,23 @@ class Symbolic(unittest.TestCase):
         # The shortcut cannot make an empty domain pass.
         self.assertIn("empty input domain", self.invoke(rules + " assume !g && g;", source, 2))
 
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_support_splits_only_required_conjunctions(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Int; input z: Bool; input g: Bool; "
+        rules = prefix + "observer r budget 11; knows r g; allow r x; "
+        source = prefix + "".join(f"reveal x >= {i} to r; " for i in range(1, 1025))
+        for extra in ("assume (x >= 0 || g) && ((z || g) && x >= 0); preserve r z;",
+                      "knows r x >= 42; preserve r !(x >= 42);"):
+            self.invoke(rules + extra, source, env=env)
+            self.assertNotIn("(forall ", capture.read_text())
+
+        # In the false cell of the conjunction, a positive x forces z=false.
+        for condition in ("assume !(x >= 1 && z);", "knows r x >= 1 && z;"):
+            denied = self.invoke(rules + condition + " preserve r z;",
+                                 prefix + "reveal x >= 1 to r;", 1)
+            self.assertIn("DENY r | preserve", denied)
+
     def test_preservation_keeps_transitive_constraints_and_each_target(self):
         prefix = "input x: Bool; input y: Bool; input z: Bool; input spare: Bool; "
         observer = "observer r budget 1; allow r x; preserve r spare; preserve r z;"

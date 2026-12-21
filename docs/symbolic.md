@@ -132,11 +132,13 @@ $$
 
 **Constructing a match.** If the baseline determines the entire trace, take $z=y$. Otherwise the [support pass](../compiler/src/symbolic/support.rs) tries to build $z$ one input at a time. An input listed directly in the baseline agrees in both executions. Knowing a derived fact such as `x == y` does not fix either operand.
 
+A required conjunction `assume p && q` is equivalent to two separate assumptions. The checker recursively splits these conjunctions. It keeps a conjunction under negation, inside a disjunction or in a baseline expression intact. Knowing that a conjunction is false leaves its individual operands uncertain.
+
 Start with the varying inputs of the full trace, including presence flags and masked answers. Whenever an assumption or baseline expression uses a marked input, mark its other varying inputs too. Repeat to closure. Take the marked inputs from $x$ and the rest from $y$. The proof follows from three properties.
 
 1. Every trace input comes from $x$ or agrees across both worlds. The whole trace therefore matches $T(x)$.
 2. Each assumption and each baseline expression takes all its varying inputs from one legal world. Hence all assumptions hold, and the baseline matches because $B(x)=B(y)$. Both worlds also respect the same input types and integer bounds.
-3. If a protected expression uses no marked input, it evaluates to $S(y)$. The construction proves preservation for that expression. Each additional protected expression gets its own check.
+3. Once baseline agreement is established, the checker may reuse the exact values of known expressions. If a protected expression needs only those values and unmarked inputs, it evaluates to $S(y)$. The construction proves preservation for that expression. Each additional protected expression gets its own check.
 
 For example, consider public mode `g` and assumptions `x >= 0 || g` and `secret == "red" || g`. With `g` already known, the checker can combine the observed reading `x` with any initially feasible `secret`. In contrast, a chain `x == y`, `y == z` connects the reading to `z`. The construction cannot justify preserving `z` after releasing `x`.
 
