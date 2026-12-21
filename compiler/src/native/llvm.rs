@@ -2,6 +2,7 @@
 //! enter LLVM IR. The caller owns typed, readable/writable i64 buffers.
 mod choices;
 mod outline;
+mod records;
 mod thresholds;
 
 use super::plan::{Plan, Slot};
@@ -80,6 +81,10 @@ bad:
 publish:"
     )
     .unwrap();
+    if records::publish(&mut ir, program, policy, plan) {
+        ir.push_str("  ret i32 0\n}\n");
+        return Ok(ir);
+    }
     if runs.is_empty() {
         if let Some(parts) = outline::partition(program, policy, plan, &numbers) {
             outline::publish(&mut ir, program, &numbers, &choices, &parts)?;

@@ -138,15 +138,23 @@ The reverse scheduling pass counts consumers after value sharing. It reserves wo
 
 When many decisions share input words, keeping every intermediate result live across the entire function can force the machine to spill registers to memory. The [outlining pass](../compiler/src/native/llvm/outline.rs) can trade a bounded amount of recomputation for shorter lifetimes. It emits a private function per slot and asks LLVM to keep those functions separate.
 
-Let $D_i$ be the set of non-input definitions reachable from slot $i$ after exact value sharing. The pass considers 16 to 128 unguarded choices with distinct roots, at most 128 declared inputs and at least 48 distinct inputs used by the outputs. Each $D_i$ must contain 32 to 64 definitions. The pass requires
+Let $D_i$ be the set of non-input definitions reachable from slot $i$ after exact value sharing. The pass considers 16 to 128 unguarded choices with distinct roots, at most 128 declared inputs and at least 48 distinct inputs used by the outputs. Each $D_i$ must contain 32 to 64 definitions. Let $T=\sum_i |D_i|$ and $U=|\bigcup_i D_i|$. Count a complementary pair such as $x > y$ and $y \ge x$ once in $C$ if the two definitions first occur in different slots. The pass requires
 
 $$
-\frac{16}{15}\left|\bigcup_i D_i\right| \le \sum_i |D_i| \le \frac{3}{2}\left|\bigcup_i D_i\right|.
+16(T-U+C) \ge T \quad\text{and}\quad 2T \le 3U.
 $$
 
-The lower bound means at least one in sixteen definitions across the functions would otherwise be shared. Below that point the ordinary schedule has few intermediate values to keep live across slots, so calls can cost more than they save. The upper bound limits duplicated work to 50% of the distinct output definitions. These thresholds tune code generation. Programs outside them retain the ordinary schedule.
+The lower bound estimates whether LLVM could keep at least one in sixteen definitions live across slots. Below that point calls can cost more than they save. Comparison polarity affects this estimate only. Each original comparison still runs with its original operands and strictness. The upper bound limits duplicated work to 50% of the distinct output definitions. These thresholds tune code generation. Programs outside them retain the ordinary schedule.
 
 After the original shape, Boolean and domain checks succeed, the caller snapshots the required input words before writing any output. At most 1,024 bytes are needed for this copy. Each function reads its own inputs from the snapshot, evaluates its dependencies in SSA order and writes its single pair at the original offset. Induction over that order gives the same value at every definition, even if a previous output overwrote the caller's input buffer. The functions have internal linkage and run in slot order. Guarded releases and threshold loops keep their existing lowering.
+
+### Records of signed words
+
+The [record emitter](../compiler/src/native/llvm/records.rs) checks the entire tuple for one of two patterns over 16 to 256 consecutive signed input fields. The first releases every field under the same Boolean input. The second compares every field with the same two signed input bounds.
+
+For a validated flag $g\in\{0,1\}$, the two's complement word $-g$ contains either all zeroes or all ones. The pair $[g,x\mathbin{\&}(-g)]$ preserves the presence bit and returns zero exactly as required when the field is hidden. This applies both to an explicit zero-padded selection and to a payload that the planner must mask again. The bounds pattern evaluates the original outer lower-bound comparison and inner upper-bound comparison in their original priority order, even when the policy permits crossed bounds.
+
+The emitter captures pairs of input words before any output store, uses two-lane LLVM operations and interleaves presence and payload in output order. An odd final field uses a single word load and a single pair store. No additional branch depends on the flag in this IR. This makes no constant-time guarantee about machine code. A different guard, field order or expression falls back to the other lowering paths.
 
 ### Consecutive thresholds
 
@@ -205,7 +213,7 @@ By default four kernels run through six implementations each. Raspel uses the sa
 
 ### Two-value choices
 
-Run the fifth kernel separately to measure how efficiently the compiler turns a chain of decisions into a single final selection.
+Run this kernel separately to measure how efficiently the compiler turns a chain of decisions into a single final selection.
 
 ```sh
 python3 benchmarks/native.py --kernel choices --samples 24 --builds 3 --json "$d/choices.json"
@@ -218,6 +226,17 @@ The direct programs choose a word at each step. The selector programs compute on
 Raspel runs the direct form with the optional solver pass enabled (`optimized`) and disabled (`plain`), plus the explicit `selector` with the pass disabled. LLVM choice factoring and outlining apply in both compiler modes. Comparing `plain` with `optimized` measures the optional pass only. To measure changes to LLVM lowering, use the same harness and inputs with both compiler revisions.
 
 The driver walks each decision forward and checks every output, including with the input and output buffers aliased. Before timing, it also forces the first failure at every depth of every slot, checks signed extremes and ties, and verifies that malformed inputs leave the output untouched. This kernel defaults to eight passes over 8,192 rows per sample.
+
+### Record workloads
+
+```sh
+python3 benchmarks/native.py --kernel clip --slots 65 --samples 24 --builds 3 --json "$d/clip.json"
+python3 benchmarks/native.py --kernel redact --slots 64 --guard-percent 50 --samples 24 --builds 3 --json "$d/redact.json"
+```
+
+Both kernels take 1 to 256 fields and default to 64 fields and 32 passes per sample. Each call writes two words per field. The driver tests signed limits, invalid input, sentinel words, exact aliasing and partial overlap in both directions before timing. The C and Rust controls copy the input fields before writing results.
+
+`clip` limits each signed reading to a common inclusive interval. The policy rejects crossed bounds. `redact` conditionally releases every signed field. Its policy budgets $64n+1$ bits for at most $2^{64n}$ visible tuples and one absent tuple. The driver checks every missing payload is zero. Compare the direct C and Rust versions with their explicit mask versions. Use `--guard-percent 0`, `50` and `100` to distinguish costs when the permission flag is always false, mixed or always true. These are synthetic evaluator measurements with a trusted caller.
 
 ### Thresholds and repeated releases
 

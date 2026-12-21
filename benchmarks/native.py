@@ -19,6 +19,7 @@ EXAMPLE = ROOT / "examples/native"
 INCLUDES = ROOT / "compiler/include"
 COMPILER = ROOT / "compiler/target/release/raspelc"
 KERNELS = ("clearance", "temperature", "bands", "fanout")
+RECORDS = ("redact", "clip")
 CHOICE_NAMES = ("raspel/optimized", "raspel/plain", "raspel/selector",
                 "rust/direct", "rust/selector", "rust/helpers",
                 "c/direct", "c/selector", "c/helpers")
@@ -139,6 +140,23 @@ def prepare(root, kernel, slots, descending=False, stride=1, period=1, tables=Fa
     guarded = guarded or guarded_routed
     if kernel == "choices":
         return write_choices(root)
+    if kernel in RECORDS:
+        fields = [f"x{i}" for i in range(slots)]
+        redact = kernel == "redact"
+        prefix = "input show: Bool;\n" if redact else "input lo: Int; input hi: Int;\n"
+        prefix += "".join(f"input {x}: Int;\n" for x in fields)
+        names = (["show"] if redact else ["lo", "hi"]) + fields
+        domain = "" if redact else "assume lo <= hi;\n"
+        # One additional absent tuple is possible under redaction.
+        rules = domain + f"observer sink budget {64 * slots + int(redact)};\n"
+        (root / f"{kernel}.rpl").write_text(prefix + rules + "".join(f"allow sink {x};\n" for x in names))
+        (root / f"{kernel}.ras").write_text(prefix + "".join(
+            f"reveal {x} to sink when show;\n" if redact else
+            f"reveal if {x} < lo {{ lo }} else {{ if {x} > hi {{ hi }} else {{ {x} }} }} to sink;\n"
+            for x in fields))
+        copyfile(SOURCES / "records.rs", root / "records.rs")
+        (root / "slots.rs").write_text(f"{slots}\n")
+        return
     if kernel not in ("bands", "fanout"):
         return
     source = "clearance" if kernel == "fanout" else kernel
@@ -195,7 +213,7 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
     if lang == "raspel":
         flags = ["--no-rewrite"] if mode in ("plain", "selector") else []
         custom = kernel == "bands" and (guarded or slots != 16 or descending or stride != 1)
-        rules = obj.parent if custom else EXAMPLE
+        rules = obj.parent if custom or kernel in RECORDS else EXAMPLE
         program = (obj.parent if kernel == "fanout" else rules) / f"{kernel}.ras"
         if mode == "direct":
             program = obj.parent / "direct.ras"
@@ -205,7 +223,12 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
         cmd = [COMPILER, "object", *flags, rules / f"{source}.rpl", program]
     elif lang == "c":
         flags = ["-DROUTED"] if mode == "routed" else []
-        if kernel in ("bands", "fanout"):
+        if kernel in RECORDS:
+            source = "records"
+            flags.append(f"-D{kernel.upper()}")
+            if mode == "mask":
+                flags.append("-DMASK")
+        if kernel in ("bands", "fanout", *RECORDS):
             flags.append(f"-DSLOTS={slots}")
         if kernel == "bands":
             flags.extend([f"-DSTRIDE={stride}LL", f"-DPERIOD={period}"])
@@ -234,6 +257,12 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
         if descending:
             flags.extend(["--cfg", "descending"])
         rust = SOURCES
+        if kernel in RECORDS:
+            source = "records"
+            rust = obj.parent
+            flags.extend(["--cfg", kernel])
+            if mode == "mask":
+                flags.extend(["--cfg", "mask"])
         if kernel in ("bands", "fanout"):
             flags.extend(["--cfg", "custom_slots"])
             rust = obj.parent
@@ -251,7 +280,8 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
         # Direct guarded tests require no substitutions. Masked choices
         # become eligible for the shared proof at 64 slots.
         bands = slots if not guarded or (guarded_routed and slots >= 64) else 0
-        expected = {"clearance": 1, "temperature": 1, "bands": bands, "fanout": slots, "choices": 0}
+        expected = {"clearance": 1, "temperature": 1, "bands": bands, "fanout": slots,
+                    "choices": 0, "redact": min(32, slots), "clip": 0}
         rewrites = expected[kernel] if mode == "optimized" else 0
         shared = guarded_routed and rewrites > 0
         if (stats["slots"] != slots or stats["rewrites"] != rewrites
@@ -265,8 +295,8 @@ def main():
     parser.add_argument("--samples", type=int, default=30)
     parser.add_argument("--builds", type=int, default=5)
     parser.add_argument("--json", type=Path)
-    parser.add_argument("--kernel", choices=(*KERNELS, "choices"), help="benchmark only this workload")
-    parser.add_argument("--slots", type=int, help="output count for bands (1–1024) or fanout (1–8192)")
+    parser.add_argument("--kernel", choices=(*KERNELS, "choices", *RECORDS), help="benchmark only this workload")
+    parser.add_argument("--slots", type=int, help="outputs for bands (1–1024), fanout (1–8192), redact or clip (1–256)")
     parser.add_argument("--stride", type=int, help="base spacing between bands (default 1)")
     parser.add_argument("--period", type=int, help="add repeating offsets 0 through period-1 to bands")
     parser.add_argument("--tables", action="store_true", help="also time Rust and C with precomputed bands")
@@ -279,10 +309,10 @@ def main():
     parser.add_argument("--translated", action="store_true",
                         help="add Rust and C block loops and a hinted C loop, also for --tables")
     parser.add_argument("--descending", action="store_true", help="emit bands in descending threshold order")
-    parser.add_argument("--passes", type=int, help="passes over 8192 rows (default 512, choices 8)")
+    parser.add_argument("--passes", type=int, help="passes over 8192 rows (default 512, choices 8, records 32)")
     args = parser.parse_args()
     if args.passes is None:
-        args.passes = 8 if args.kernel == "choices" else 512
+        args.passes = {"choices": 8, "redact": 32, "clip": 32}.get(args.kernel, 512)
     if args.stride is not None and args.kernel != "bands":
         parser.error("--stride requires --kernel bands")
     if args.stride is None:
@@ -294,16 +324,16 @@ def main():
     for option in ("guarded", "guarded-routed", "translated", "tables", "descending"):
         if getattr(args, option.replace("-", "_")) and args.kernel != "bands":
             parser.error(f"--{option} requires --kernel bands")
-    args.guarded = args.guarded or args.guarded_routed
+    args.guarded = args.guarded or args.guarded_routed or args.kernel == "redact"
     if args.guard_percent is not None:
         if not args.guarded:
-            parser.error("--guard-percent requires --guarded or --guarded-routed")
+            parser.error("--guard-percent requires --guarded or --guarded-routed or --kernel redact")
         if not 0 <= args.guard_percent <= 100:
             parser.error("--guard-percent must be between 0 and 100")
     if args.slots is not None:
-        limit = {"bands": 1024, "fanout": 8192}.get(args.kernel)
+        limit = {"bands": 1024, "fanout": 8192, "redact": 256, "clip": 256}.get(args.kernel)
         if limit is None:
-            parser.error("--slots requires --kernel bands or --kernel fanout")
+            parser.error("--slots requires --kernel bands, fanout, redact or clip")
         if not 1 <= args.slots <= limit:
             parser.error(f"{args.kernel} requires between 1 and {limit} slots")
     if not 1 <= args.passes <= 262143:
@@ -313,6 +343,10 @@ def main():
     names = ["raspel/optimized", "raspel/plain", "rust/direct", "rust/routed", "c/direct", "c/routed"]
     if args.kernel == "choices":
         names = list(CHOICE_NAMES)
+    if args.kernel in RECORDS:
+        names = ["raspel/optimized", "raspel/plain", "rust/direct", "c/direct"]
+        if args.kernel == "redact":
+            names.extend(["rust/mask", "c/mask"])
     if args.tables:
         names.extend(["rust/table-direct", "rust/table-routed", "c/table-direct", "c/table-routed"])
     if args.guarded_routed:
@@ -324,7 +358,8 @@ def main():
         if args.tables:
             names.extend(["rust/table-blocked", "c/table-blocked", "c/table-hinted"])
     kernels = [args.kernel] if args.kernel else KERNELS
-    defaults = {"clearance": 1, "temperature": 2, "bands": 16, "fanout": 128, "choices": 64}
+    defaults = {"clearance": 1, "temperature": 2, "bands": 16, "fanout": 128,
+                "choices": 64, "redact": 64, "clip": 64}
     sizes = {k: args.slots or defaults[k] for k in kernels}
     if "bands" in sizes:
         n = sizes["bands"]

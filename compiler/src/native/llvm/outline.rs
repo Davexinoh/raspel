@@ -1,6 +1,7 @@
 //! Bound register pressure on wide tuples of independent choices. Each
 //! helper evaluates one closed slice from a private snapshot of its inputs.
 use super::{emit, store_run, Choices, Plan, Policy, Program, Result};
+use std::collections::HashMap;
 use std::fmt::Write;
 
 pub(super) struct Parts {
@@ -28,6 +29,8 @@ pub(super) fn partition(
     let mut bodies = Vec::new();
     let mut total = 0;
     let mut distinct = 0;
+    let mut comparisons = HashMap::new();
+    let mut complements = 0;
     for (index, slot) in plan.slots.iter().enumerate() {
         let root = numbers[slot.value];
         if slot.tag.is_some()
@@ -52,6 +55,22 @@ pub(super) fn partition(
                 continue;
             }
             distinct += usize::from(fresh);
+            // LLVM can share a comparison across slots even if the two
+            // tests have opposite polarity. Count x > y and y >= x as
+            // one potential live flag for costing only. Keep the actual
+            // predicates, value numbers and solver obligations unchanged.
+            if fresh {
+                if let Some((op, [a, b])) = inst.ordered_operands() {
+                    let key = if op == ">" {
+                        (numbers[a], numbers[b])
+                    } else {
+                        (numbers[b], numbers[a])
+                    };
+                    if let Some(previous) = comparisons.insert(key, index) {
+                        complements += usize::from(previous != index);
+                    }
+                }
+            }
             code.push(id);
             // Oversized helpers can spill as much as the original schedule.
             if code.len() > 64 {
@@ -72,7 +91,7 @@ pub(super) fn partition(
     // With little sharing there are few intermediates to keep live
     // across slots, so the calls can cost more than they save. At the
     // other extreme rebuilding shared work dominates. Bound both ends.
-    if (total - distinct) * 16 < total || total * 2 > distinct * 3 {
+    if (total - distinct + complements) * 16 < total || total * 2 > distinct * 3 {
         return None;
     }
     let inputs: Vec<_> = policy

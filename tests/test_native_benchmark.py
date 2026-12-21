@@ -14,6 +14,41 @@ import unittest
 SCRIPT = Path(__file__).resolve().parents[1] / "benchmarks/native.py"
 
 
+class RecordInputs(unittest.TestCase):
+    def test_record_policies_include_absence_and_signed_ranges(self):
+        prepare = runpy.run_path(str(SCRIPT))["prepare"]
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for n in (1, 33, 256):
+                for kernel in ("redact", "clip"):
+                    prepare(root, kernel, n)
+                    policy = (root / f"{kernel}.rpl").read_text()
+                    source = (root / f"{kernel}.ras").read_text()
+                    self.assertIn(f"budget {64*n + int(kernel == 'redact')};", policy)
+                    self.assertEqual("assume lo <= hi;" in policy, kernel == "clip")
+                    self.assertEqual(source.count("reveal "), n)
+                    self.assertEqual(source.count("when show"), n if kernel == "redact" else 0)
+
+    @unittest.skipUnless(shutil.which("rustc") and shutil.which("clang"), "requires rustc and clang")
+    def test_record_controls_check_overlap_and_visibility(self):
+        measure = runpy.run_path(str(SCRIPT))["measure"]
+        for kernel, n, percent in (("redact", 33, 0), ("redact", 16, 50), ("clip", 1, None),
+                                   ("clip", 65, None)):
+            args = SimpleNamespace(guarded=kernel == "redact", guarded_routed=False, descending=False,
+                                   tables=False, passes=1, samples=1, builds=1, stride=1, period=1,
+                                   guard_percent=percent)
+            names = ["rust/direct", "c/direct"]
+            if args.guarded:
+                names.extend(["rust/mask", "c/mask"])
+            with self.subTest(kernel=kernel, slots=n), redirect_stdout(None):
+                result = measure(args, names, kernel, n)
+                for name in names:
+                    if args.guarded:
+                        self.assertEqual(result[name]["present_rows"], 8192 * percent // 100)
+                    else:
+                        self.assertNotIn("present_rows", result[name])
+
+
 class ChoiceInputs(unittest.TestCase):
     @unittest.skipUnless(shutil.which("rustc") and shutil.which("clang"), "requires rustc and clang")
     def test_direct_selector_and_helper_controls_pass_the_same_choice_oracle(self):

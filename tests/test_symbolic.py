@@ -1394,6 +1394,45 @@ class Symbolic(unittest.TestCase):
                         1, shared if g else -9, 1, (-9 if g else 33) if h else 17, 1, shared])
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_record_pairs_cover_tail_masks_crossed_bounds_and_overlap(self):
+        import runpy
+        prepare = runpy.run_path(str(ROOT / "benchmarks/native.py"))["prepare"]
+        lo, hi = -(1 << 63), (1 << 63) - 1
+        # 33 crosses the optional rewrite cutoff and leaves a singleton.
+        fields = [lo, hi, -10, 10, 0, 8, -20, 15] * 4 + [lo]
+        for name in ("redact", "clip"):
+            prepare(self.root, name, 33)
+            rules = (self.root / f"{name}.rpl").read_text()
+            src = (self.root / f"{name}.ras").read_text()
+            for opt in (False, True):
+                stem = f"records-{name}-{opt}"
+                path, _ = self.native_artifact(rules, src, stem + ".ll", mode="llvm", rewrite=opt)
+                text = path.read_text()
+                self.assertEqual(text.count(" = load <2 x i64>"), 16)
+                self.assertLess(text.rindex(" = load <2 x i64>"), text.index("store <4 x i64>"))
+                f, _ = self.kernel(rules, src, stem, rewrite=opt)
+                for offset in (0, 3, 31):
+                    if name == "redact":
+                        for show in (0, 1):
+                            self.assertEqual(f([show, *fields], 33, alias=True, offset=offset),
+                                             [w for x in fields for w in (show, x if show else 0)])
+                        f([2, *fields], 33, alias=True, offset=offset, code=2)
+                    else:
+                        for a, b in ((-10, 10), (lo, hi), (hi, hi), (lo, lo)):
+                            self.assertEqual(f([a, b, *fields], 33, alias=True, offset=offset),
+                                             [w for x in fields for w in (1, min(b, max(a, x)))])
+                        f([10, -10, *fields], 33, alias=True, offset=offset, code=2)
+            if name == "clip":
+                unrestricted = rules.replace("assume lo <= hi;", "")
+                f, _ = self.kernel(unrestricted, src, "crossed-bounds", rewrite=False)
+                self.assertEqual(f([10, -10, *fields], 33), [w for x in fields for w in (1, 10 if x < 10 else -10)])
+                changed = src.replace("x32 > hi", "x32 < hi")
+            else:
+                changed = src.replace("x32 to sink when show", "x32 to sink when !show")
+            path, _ = self.native_artifact(rules, changed, name + "-mixed.ll", mode="llvm", rewrite=False)
+            self.assertNotIn("%packed", path.read_text())
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_native_outlined_choices_validate_before_snapshot_and_preserve_overlap(self):
         xs = [f"x{i}" for i in range(49)]
         inputs = "".join(f"input {x}: Int; " for x in ["a", "b", *xs])
@@ -1446,6 +1485,8 @@ class Symbolic(unittest.TestCase):
         rules = (self.root / "choices.rpl").read_text()
         for mode in ("direct", "selector"):
             source = (self.root / f"choices_{mode}.ras").read_text()
+            ir, _ = self.native_artifact(rules, source, f"choices-{mode}.ll", mode="llvm", rewrite=False)
+            self.assertEqual(ir.read_text().count("define internal fastcc void @choice"), 64)
             f, _ = self.kernel(rules, source, f"choices-{mode}", rewrite=False)
             for slot in range(64):
                 # Make every comparison fail, then turn the first

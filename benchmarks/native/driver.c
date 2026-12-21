@@ -31,6 +31,10 @@ enum { ROWS = 8192, WORDS = 2 * SLOTS };
 #ifdef CHOICES
 enum { INPUTS = 128 };
 _Static_assert(WORDS == INPUTS, "choice alias check needs equal buffer lengths");
+#elif defined(REDACT)
+enum { INPUTS = SLOTS + 1 };
+#elif defined(CLIP)
+enum { INPUTS = SLOTS + 2 };
 #else
 enum { INPUTS = 3 };
 #endif
@@ -55,14 +59,35 @@ static int correct(const int64_t *in) {
     int64_t buffer[WORDS + 2];
     int64_t *out = buffer + 1;
     for (int j = 0; j < WORDS + 2; ++j) buffer[j] = -1;
-#ifdef GUARDED
+#ifdef REDACT
+    const int present = in[0];
+#elif defined(GUARDED)
     const int present = in[0] >= in[1];
 #else
     const int present = 1;
 #endif
     if (raspel_eval(in, INPUTS, out, WORDS) != 0 || out[0] != present) return 0;
     if (buffer[0] != -1 || buffer[WORDS + 1] != -1) return 0;
-#if defined(CHOICES)
+#if defined(REDACT) || defined(CLIP)
+    for (int i = 0; i < SLOTS; ++i) {
+#ifdef REDACT
+        int64_t expected = present ? in[i+1] : 0;
+#else
+        int64_t expected = in[i+2];
+        if (expected < in[0]) expected = in[0];
+        if (expected > in[1]) expected = in[1];
+#endif
+        if (out[2*i] != present || out[2*i+1] != expected) return 0;
+    }
+    // Exercise both directions of overlap as well as exact aliasing.
+    int64_t alias[INPUTS + WORDS + 2];
+    for (int j = 0; j <= 2; ++j) {
+        memcpy(alias + 1, in, INPUTS * sizeof(*in));
+        if (raspel_eval(alias + 1, INPUTS, alias + j, WORDS) != 0 ||
+            memcmp(alias + j, out, WORDS * sizeof(*out))) return 0;
+    }
+    return 1;
+#elif defined(CHOICES)
     // Walk forward to the first failed comparison, independently of
     // the backwards recurrence used to generate the three programs.
     for (int slot = 0; slot < SLOTS; ++slot) {
@@ -113,7 +138,32 @@ int main(void) {
             rows[i][j] = (int64_t)(seed >> 1);
         }
     }
-#if defined(CHOICES)
+#if defined(REDACT) || defined(CLIP)
+    for (int i = 0; i < ROWS; ++i) {
+        int64_t *in = rows[i];
+        for (int j = 0; j < INPUTS; ++j) in[j] -= INT64_C(1) << 62;
+#ifdef REDACT
+        in[0] = i < 4 ? i % 2 : in[0] < 0;
+        if (i < 4) in[1] = i < 2 ? INT64_MIN : INT64_MAX;
+#else
+        if (in[0] > in[1]) {
+            const int64_t tmp = in[0];
+            in[0] = in[1];
+            in[1] = tmp;
+        }
+        if (i < 2) in[0] = in[1] = i ? INT64_MIN : INT64_MAX;
+        if (i < 4) in[2] = i % 2 ? INT64_MAX : INT64_MIN;
+        if (i == 4 || i == 5) in[2] = in[i % 2];
+#endif
+    }
+#ifdef REDACT
+    const int64_t bad[INPUTS] = {2};
+    const int64_t negative[INPUTS] = {-1};
+    if (!rejects(negative, INPUTS, WORDS)) return 3;
+#else
+    const int64_t bad[INPUTS] = {1, 0};
+#endif
+#elif defined(CHOICES)
     // The next comparison also fails, so skipping the first miss
     // flips the answer even when that miss selects the default.
     // Leave these structured probes out of the timing distribution.
@@ -216,16 +266,24 @@ int main(void) {
         active[j] = tmp;
     }
     for (int i = 0; i < ROWS; ++i) {
+#ifdef REDACT
+        rows[i][0] = active[i];
+#else
         // INT64_MAX cannot be below any legal pivot. Use the same
         // readings across controlled runs, including the 100% case.
         if (rows[i][0] == INT64_MAX) --rows[i][0];
         rows[i][1] = rows[i][0] + !active[i];
+#endif
         if (!correct(rows[i])) return 4;
     }
 #endif
 #ifdef REPORT_GUARD
     int present_rows = 0;
+#ifdef REDACT
+    for (int i = 0; i < ROWS; ++i) present_rows += rows[i][0];
+#else
     for (int i = 0; i < ROWS; ++i) present_rows += rows[i][0] >= rows[i][1];
+#endif
 #ifdef GUARD_PERCENT
     if (present_rows != target) return 5;
 #endif
