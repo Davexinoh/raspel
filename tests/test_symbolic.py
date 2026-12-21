@@ -223,6 +223,42 @@ class Symbolic(unittest.TestCase):
         self.assertIn("case0_y", denial)
         self.assertIn("empty input domain", self.invoke(rules + " assume x != y;", src, 2))
 
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_authority_diagnostics_keep_first_bad_gate_and_all_input_names(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Bool; input y: Bool; input z: Int; "
+        rules = prefix + "observer r budget 3; allow r x;"
+        start = prefix + "let unused = z > 9876;\n" + "reveal false to r when x;\n" * 8
+        denied = start + "reveal true to r when y;\n" * 2 + "reveal true to r when z < 0;"
+        result = self.invoke(rules, denied, 1, env=env)
+        self.assertIn("authority at line 10: presence versus silence", result)
+        self.assertIn("case1_z", result)
+        self.assertNotIn("9876", capture.read_text())
+        payload = self.invoke(rules, start + "reveal y to r when x;", 1, env=env)
+        self.assertIn("authority: same baseline and permission", payload)
+        self.assertIn("case0_z", payload)
+        self.assertNotIn("9876", capture.read_text())
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_preservation_slices_all_worlds_with_one_literal_order(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Bool; input y: Bool; input z: Bool; input spare: Int; "
+        rules = prefix + ('assume x == z; observer r budget 1; allow r x; allow r y; '
+                          'allow r if x { "unused" } else { "blue" }; '
+                          'preserve r if y { "red" } else { "blue" };')
+        src = prefix + ('let unused = spare > 9876; '
+                        'reveal if x != y { "blue" } else { "red" } to r;')
+        # The parity alone leaves both labels possible. Knowing z determines
+        # x under the assumption, so the same release then determines y.
+        self.invoke(rules, src, env=env)
+        script = capture.read_text()
+        self.assertIn("(forall ", script)
+        self.assertNotIn("9876", script)
+        denial = self.invoke(rules + " knows r z;", src, 1, env=env)
+        self.assertIn("DENY r | preserve", denial)
+        self.assertIn("case1_spare", denial)
+        self.assertNotIn("9876", capture.read_text())
+
     def test_paired_history_uses_each_scopes_own_prefix(self):
         prefix = "input x: Bool; input y: Bool; "
         self.new_session(prefix + "observer a budget 1; allow a x; observer idle budget 0; "

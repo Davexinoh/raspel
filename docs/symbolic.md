@@ -146,7 +146,9 @@ A separate batch tests history refinement. It uses each scope’s own baseline, 
 
 Each batch requires exactly one conclusive response for the domain and one per submitted check. Missing, unexpected, extra or unknown responses stop the operation. Exact width, preservation and diagnostic witness queries retain their separate obligations. No solver process or answers survive the operation.
 
-Queries for distinct transcripts use the dependencies of the baseline and observation tuples, along with every input and assumption. All copies use the same slice so literal labels agree and witnesses still report even unused inputs. Preservation keeps the full graph across both existential worlds and the universally quantified world.
+Queries for distinct transcripts use the dependencies of the baseline and observation tuples, along with every input and assumption. All copies use the same slice so literal labels agree and witnesses still report even unused inputs. For preservation the roots are the baseline, the complete observation tuple and the protected value. All three worlds use the same dependency slice, including the universally quantified world. Dropping an unused definition preserves the support question because every legal assignment of the inputs has a unique extension to the omitted registers.
+
+On a verbose authority denial, the compiler checks message presence separately from payloads. Under equal baseline and permissions, each distinct presence expression gets an independent check in source order. The diagnostic reports the first tag that can differ. If all tags agree it reports a difference in the complete tuple. The witness includes every declared input in both worlds. Runtime admission skips this diagnostic batch.
 
 ## 7. Mathematical integers and real execution
 

@@ -185,16 +185,7 @@ impl Problem<'_> {
 
     // Exists a legal execution by default. In the support query, a third
     // execution is universally bound, including its SSA definitions.
-    fn world(&self, w: usize, universal: bool) -> (String, Vec<String>) {
-        self.world_slice(w, universal, None)
-    }
-
-    fn world_slice(
-        &self,
-        w: usize,
-        universal: bool,
-        live: Option<&[bool]>,
-    ) -> (String, Vec<String>) {
+    fn world(&self, w: usize, universal: bool, live: &[bool]) -> (String, Vec<String>) {
         let mut pre = String::new();
         let mut constraints = vec![];
         // Without Text inputs every possible string originates at a literal.
@@ -203,7 +194,7 @@ impl Problem<'_> {
         let closed_text = self.closed_text();
         let mut labels = std::collections::HashMap::new();
         for (r, i) in self.program.code.iter().enumerate() {
-            if live.is_some_and(|mask| !mask[r]) {
+            if !live[r] {
                 continue;
             }
             let name = reg(w, r);
@@ -247,6 +238,15 @@ impl Problem<'_> {
         }
     }
 
+    fn dependencies<'a>(&self, roots: impl Iterator<Item = &'a usize>) -> Vec<bool> {
+        let mut live = vec![false; self.program.code.len()];
+        for &id in roots {
+            live[id] = true;
+        }
+        self.include_domain_and_dependencies(&mut live);
+        live
+    }
+
     // A proof uses one fresh solver for the common domain and all of
     // its independent two-world checks. The tag travels with the exact
     // assertion that generated each answer, including for sparse scopes.
@@ -277,7 +277,7 @@ impl Problem<'_> {
         let copies = if tags.is_empty() { 1 } else { 2 };
         let mut smt = String::from("(set-option :timeout 5000)\n");
         for w in 0..copies {
-            let (defs, domain) = self.world_slice(w, false, Some(&live));
+            let (defs, domain) = self.world(w, false, &live);
             smt.push_str(&defs);
             writeln!(smt, "(assert {})", and(domain)).unwrap();
         }
@@ -311,12 +311,12 @@ impl Problem<'_> {
         &self,
         copies: usize,
         conditions: Vec<String>,
-        live: Option<&[bool]>,
+        live: &[bool],
     ) -> (String, Vec<String>) {
         let mut smt = String::from("(set-option :timeout 5000)\n");
         let mut names = vec![];
         for w in 0..copies {
-            let (defs, domain) = self.world_slice(w, false, live);
+            let (defs, domain) = self.world(w, false, live);
             smt.push_str(&defs);
             writeln!(smt, "(assert {})", and(domain)).unwrap();
             for &r in &self.policy.inputs {
@@ -353,7 +353,7 @@ impl Problem<'_> {
         copies: usize,
         conditions: Vec<String>,
         witness: bool,
-        live: Option<&[bool]>,
+        live: &[bool],
     ) -> Result<Option<String>> {
         let (smt, names) = self.query_script(copies, conditions, live);
         match solve(&smt)?.as_str() {
@@ -410,12 +410,8 @@ impl Problem<'_> {
         }
         // All witness copies need the same literal numbering and input
         // names. The only additional roots are the two compared tuples.
-        let mut live = vec![false; self.program.code.len()];
-        for &r in base.iter().chain(trace) {
-            live[r] = true;
-        }
-        self.include_domain_and_dependencies(&mut live);
-        self.query(n, clauses, witness, Some(&live))
+        let live = self.dependencies(base.iter().chain(trace));
+        self.query(n, clauses, witness, &live)
     }
 
     // Return min(actual width, MAX_COPIES). The caller supplies established
@@ -554,42 +550,72 @@ impl Problem<'_> {
         Ok(true)
     }
 
+    // Once authority has failed, find the first gate whose presence alone
+    // distinguishes worlds. Separate push/pop checks keep gates independent.
+    fn authority_witness(&self, s: &Scope, values: &Values) -> Result<()> {
+        let mut live = vec![false; self.program.code.len()];
+        for &r in s.known.iter().chain(&s.allowed) {
+            live[r] = true;
+        }
+        let mut gates = Vec::new();
+        let mut seen = HashSet::new();
+        let mut checks = format!(
+            "(assert {})\n(assert {})\n",
+            equal(&s.known, 0, 1),
+            equal(&s.allowed, 0, 1)
+        );
+        for gate in &s.gates {
+            let tag = s.trace[gate.prefix];
+            if seen.insert(values.number(tag)) {
+                gates.push(gate);
+                live[tag] = true;
+                let same = equal(&[tag], 0, 1);
+                writeln!(
+                    checks,
+                    "(push 1)\n(assert (not {same}))\n(check-sat)\n(pop 1)"
+                )
+                .unwrap();
+            }
+        }
+        let first = if gates.is_empty() {
+            None
+        } else {
+            self.batch(gates, &checks, live)?
+                .into_iter()
+                .find_map(|(gate, differs)| differs.then_some(gate))
+        };
+        // Regenerate the exact failing condition, including every input
+        // name even when an input plays no role in this observation.
+        let observed = first.map_or(s.trace.as_slice(), |g| &s.trace[g.prefix..=g.prefix]);
+        let live = self.dependencies(s.known.iter().chain(&s.allowed).chain(observed));
+        let bad = separation(&s.known, &s.allowed, observed);
+        let (smt, names) = self.query_script(2, vec![bad], &live);
+        let w = self.witness(smt, names)?;
+        if let Some(gate) = first {
+            report!(self,
+                "DENY {} | authority at line {}: presence versus silence reveals a forbidden distinction\n{w}",
+                s.name, gate.line
+            );
+        } else {
+            report!(
+                self,
+                "DENY {} | authority: same baseline and permission, different outputs\n{w}",
+                s.name
+            );
+        }
+        Ok(())
+    }
+
     fn verify(&self, s: &Scope, values: &Values, unauthorized: bool) -> Result<bool> {
-        let baseline = equal(&s.known, 0, 1);
         // Only individual observers can choose a question. Neither a
         // coalition nor a capability can supply missing knowledge.
         if s.individual() && !self.strategy(s)? {
             return Ok(false);
         }
         if unauthorized {
-            // A missing message alone can be the witness, even if every
-            // transmitted payload is a constant.
-            if !self.verbose {
-                return Ok(false);
+            if self.verbose {
+                self.authority_witness(s, values)?;
             }
-            for gate in &s.gates {
-                let tag = s.trace[gate.prefix];
-                let presence = vec![
-                    baseline.clone(),
-                    equal(&s.allowed, 0, 1),
-                    format!("(not {})", equal(&[tag], 0, 1)),
-                ];
-                if let Some(pair) = self.query(2, presence, true, None)? {
-                    report!(self,
-                        "DENY {} | authority at line {}: presence versus silence reveals a forbidden distinction\n{pair}",
-                        s.name, gate.line
-                    );
-                    return Ok(false);
-                }
-            }
-            let bad = separation(&s.known, &s.allowed, &s.trace);
-            let (smt, names) = self.query_script(2, vec![bad], None);
-            let w = self.witness(smt, names)?;
-            report!(
-                self,
-                "DENY {} | authority: same baseline and permission, different outputs\n{w}",
-                s.name
-            );
             return Ok(false);
         }
         // Once authority holds, either the permission or the transcript
@@ -634,14 +660,17 @@ impl Problem<'_> {
         for &(target, policy_line) in &s.protected {
             // x and y agree at baseline, but no z with x's transcript
             // in that cell can realize y's target value.
-            let (vars, mut constraints) = self.world(2, true);
+            // Use the same roots in all three worlds. In particular, the
+            // quantified copy must agree on the encoding of Text labels.
+            let live = self.dependencies(s.known.iter().chain(&s.trace).chain([&target]));
+            let (vars, mut constraints) = self.world(2, true, &live);
             constraints.extend([
                 equal(&s.known, 0, 2),
                 equal(&s.trace, 0, 2),
                 equal(&[target], 1, 2),
             ]);
             let missing = format!("(forall ({vars}) (not {}))", and(constraints));
-            if let Some(w) = self.query(2, vec![baseline.clone(), missing], true, None)? {
+            if let Some(w) = self.query(2, vec![equal(&s.known, 0, 1), missing], true, &live)? {
                 report!(self,
                     "DENY {} | preserve: case0's transcript excludes case1's target (policy line {policy_line})\n{w}",
                     s.name
@@ -774,7 +803,7 @@ fn rewrite_domain(program: &Program, policy: &Policy, proposals: &[Rewrite]) -> 
         }
     }
     problem.include_domain_and_dependencies(&mut live);
-    let (defs, domain) = problem.world_slice(0, false, Some(&live));
+    let (defs, domain) = problem.world(0, false, &live);
     format!(
         "(set-option :timeout 250)\n{defs}(assert {})\n",
         and(domain)
