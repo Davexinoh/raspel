@@ -1,0 +1,179 @@
+//! The evaluator is pure. It can construct an outbox, but cannot publish it.
+use super::{policy::Policy, Inst, Program, Result, Ty};
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+pub type Mail = BTreeMap<String, String>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Value<'a> {
+    Bool(bool),
+    Int(i64),
+    Text(&'a str),
+}
+
+impl<'a> Value<'a> {
+    fn parse(ty: Ty, raw: &'a str) -> Result<Self> {
+        match ty {
+            Ty::Bool => raw
+                .parse()
+                .map(Self::Bool)
+                .map_err(|_| "expected Bool".into()),
+            Ty::Int => raw
+                .parse()
+                .map(Self::Int)
+                .map_err(|_| "expected Int".into()),
+            Ty::Text => Ok(Self::Text(raw)),
+        }
+    }
+
+    fn boolean(self) -> Result<bool> {
+        match self {
+            Self::Bool(b) => Ok(b),
+            _ => Err("expected a Boolean register".into()),
+        }
+    }
+}
+
+fn eval<'a>(inst: &'a Inst, regs: &[Value<'a>]) -> Result<Value<'a>> {
+    use Value::*;
+    if let Some(raw) = inst.op.strip_prefix("const ") {
+        return Value::parse(
+            inst.ty,
+            if inst.ty == Ty::Text {
+                &raw[1..raw.len() - 1]
+            } else {
+                raw
+            },
+        );
+    }
+    let arg = |i: usize| regs[inst.args[i]];
+    Ok(match inst.op.as_str() {
+        "select" => {
+            if arg(0).boolean()? {
+                arg(1)
+            } else {
+                arg(2)
+            }
+        }
+        "!" => Bool(!arg(0).boolean()?),
+        "&&" => Bool(arg(0).boolean()? && arg(1).boolean()?),
+        "||" => Bool(arg(0).boolean()? || arg(1).boolean()?),
+        "==" => Bool(arg(0) == arg(1)),
+        "!=" => Bool(arg(0) != arg(1)),
+        op => {
+            let (Int(a), Int(b)) = (arg(0), arg(1)) else {
+                return Err("expected integer comparison".into());
+            };
+            Bool(match op {
+                "<" => a < b,
+                "<=" => a <= b,
+                ">" => a > b,
+                ">=" => a >= b,
+                _ => return Err("unknown runtime instruction".into()),
+            })
+        }
+    })
+}
+
+pub fn execute(program: &Program, policy: &Policy, inputs: &str) -> Result<Mail> {
+    let mut fields = inputs.lines();
+    let mut regs = Vec::with_capacity(program.code.len());
+    for (idx, inst) in program.code.iter().enumerate() {
+        let value = if inst.op.starts_with("input ") {
+            let field = fields.next().ok_or("missing runtime input")?;
+            Value::parse(inst.ty, field).map_err(|e| format!("input at register {idx}: {e}"))?
+        } else {
+            eval(inst, &regs)?
+        };
+        regs.push(value);
+    }
+    if fields.next().is_some() {
+        return Err("extra runtime input".into());
+    }
+    for &i in &policy.assumptions {
+        if !regs[i].boolean()? {
+            return Err("input outside the policy domain".into());
+        }
+    }
+    let mut mail = Mail::new();
+    for event in &program.releases {
+        let out = mail.entry(event.receiver.clone()).or_default();
+        if let Some(tag) = event.enabled {
+            if !regs[tag].boolean()? {
+                out.push_str("absent\n");
+                continue;
+            }
+        }
+        // Typed, one-line records. Even a literal "absent" remains quoted.
+        match regs[event.reg] {
+            Value::Bool(b) => writeln!(out, "{b}"),
+            Value::Int(n) => writeln!(out, "{n}"),
+            Value::Text(s) => writeln!(out, "{s:?}"),
+        }
+        .unwrap();
+    }
+    Ok(mail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{parser, policy};
+
+    fn run(rules: &str, src: &str, input: &str) -> Result<Mail> {
+        let (mut graph, mut contract) = policy::parse(rules)?;
+        contract.link(&mut graph, parser(src)?.program()?)?;
+        execute(&graph, &contract, input)
+    }
+
+    #[test]
+    fn policy_input_order_and_tagged_values() {
+        let rules = "input text: Text; input x: Int; assume x >= 0; input flag: Bool; observer a budget 1; observer b budget 1;";
+        let src = r#"
+            input flag: Bool;
+            input x: Int;
+            input text: Text;
+            fn invert(t: Bool) -> Bool { !t }
+            reveal text to a;
+            reveal x to a;
+            reveal false to a when flag;
+            reveal if x == 0 { "absent" } else { "" } to b;
+            stop when invert(flag);
+            reveal 1 to b;
+        "#;
+        let mail = run(rules, src, "hello\t🌍\n0\nfalse\n").unwrap();
+        assert_eq!(mail["a"], "\"hello\\t🌍\"\n0\nabsent\n");
+        assert_eq!(mail["b"], "\"absent\"\nabsent\n");
+        for bad in [
+            "hello\n-1\ntrue\n",
+            "hello\n0\n",
+            "hello\n0\ntrue\nmore",
+            "hello\n0\n1",
+        ] {
+            assert!(run(rules, src, bad).is_err());
+        }
+    }
+
+    #[test]
+    fn machine_integer_and_boolean_semantics() {
+        let inputs = "input a: Int; input b: Int;";
+        let policy = format!("{inputs} observer r budget 1;");
+        let src = format!(
+            "{inputs}
+            reveal a < b && b > a to r;
+            reveal a >= b || b <= a to r;
+            reveal a != b to r;
+            reveal if a == b {{ b }} else {{ a }} to r;"
+        );
+        for a in [i64::MIN, -1, 0, 1, i64::MAX] {
+            for b in [i64::MIN, 0, i64::MAX] {
+                let values = run(&policy, &src, &format!("{a}\n{b}\n")).unwrap();
+                assert_eq!(
+                    values["r"],
+                    format!("{}\n{}\n{}\n{a}\n", a < b, a >= b, a != b)
+                );
+            }
+        }
+    }
+}

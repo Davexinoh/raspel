@@ -109,7 +109,7 @@ The width predicate is monotone in the requested number of witnesses. Measuremen
 
 ## 6. What this result assumes
 
-These commands analyze the information content of a **fixed public sequence of proposed programs**. The checker never observes real inputs or transmits answers. The native `build` command and generated executables do not consult the session. A caller that bypasses the checker can bypass its accounting.
+These commands analyze the information content of a **fixed public sequence of proposed programs**. The session checker never observes real inputs or transmits answers. The separate [local runtime](runtime.md) binds concrete inputs and enforces the same admission predicate before publishing mailbox records. The native `build` command and generated executables do not consult the session. A caller that bypasses the checker can bypass its accounting.
 
 A deployment needs a trusted session identity, binding of runtime values to modeled coordinates, mediated delivery, and durable protection against forks and rollback. The local directory relies on trusted storage and cooperating writers. An operator can copy, delete or replace it. File locking cannot prevent this.
 

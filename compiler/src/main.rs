@@ -1,8 +1,11 @@
 //! Raspel's typed expression core, symbolic verifier and native compiler.
 //! Pure non-recursive functions are checked at definition and inlined at calls.
+mod eval;
 mod native;
 mod policy;
+mod runtime;
 mod session;
+mod storage;
 mod symbolic;
 
 use std::{collections::HashMap, env, fs, process::ExitCode};
@@ -454,10 +457,19 @@ const USAGE: &str = "usage: raspelc prove [--math-int] POLICY.rpl PROGRAM.ras
        raspelc session init [--math-int] POLICY.rpl NEW_DIR
        raspelc session step [--measure] DIR PROGRAM.ras
        raspelc session status DIR
+       raspelc runtime init POLICY.rpl NEW_DIR < INPUTS
+       raspelc runtime run DIR ID PROGRAM.ras
+       raspelc runtime prepare DIR ID PROGRAM.ras
+       raspelc runtime commit DIR ID
+       raspelc runtime read DIR ID RECIPIENT
+       raspelc runtime status DIR
        raspelc PROGRAM.ras";
 
 fn driver(args: &[String]) -> Result<bool> {
     if let [cmd, rest @ ..] = args {
+        if cmd == "runtime" {
+            return runtime::driver(rest);
+        }
         if cmd == "session" {
             return session::driver(rest);
         }

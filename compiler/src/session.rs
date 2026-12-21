@@ -1,8 +1,8 @@
 //! Persistent symbolic analysis of a fixed sequence of deterministic programs.
 //! The session belongs to the trusted checker. It contains source, never runtime inputs.
-use super::{parser, policy, read, symbolic, Result, USAGE};
+use super::{parser, policy, read, storage, symbolic, Result, USAGE};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs,
     io::{self, Write},
     path::Path,
 };
@@ -86,55 +86,59 @@ impl History {
     }
 
     fn check(&self, proposal: Option<&str>, measure: bool) -> Result<(bool, bool)> {
-        let (mut graph, mut contract) = policy::parse(&self.policy)?;
-        for (i, source) in self.retained.iter().enumerate() {
-            let step = parser(source)?.program()?;
-            contract
-                .link(&mut graph, step)
-                .map_err(|e| format!("history entry {}: {e}", i + 1))?;
-        }
-        let mut keep = false;
-        if let Some(source) = proposal {
-            let prior: Vec<_> = contract.scopes.iter().map(|s| s.trace.len()).collect();
-            let size = (graph.code.len(), graph.releases.len());
-            contract.link(&mut graph, parser(source)?.program()?)?;
-            keep = symbolic::refines_history(&graph, &contract, self.math_int, &prior, measure)?;
-            if !keep {
-                // The old trace has exactly the same equality classes in every
-                // scope. Recheck that smaller representative, even on a replay.
-                for (scope, n) in contract.scopes.iter_mut().zip(prior) {
-                    scope.trace.truncate(n);
-                    scope.gates.retain(|gate| gate.prefix < n);
-                }
-                graph.code.truncate(size.0);
-                graph.releases.truncate(size.1);
-            }
-        }
-        Ok((symbolic::prove(&graph, &contract, self.math_int)?, keep))
+        check_sources(
+            &self.policy,
+            self.retained.iter().map(String::as_str),
+            proposal,
+            self.math_int,
+            measure,
+            true,
+        )
     }
 
     fn save(&self, dir: &Path) -> io::Result<()> {
-        let tmp = dir.join(format!(".pending-{}", std::process::id()));
-        let mut file = File::create_new(&tmp)?;
-        let result = (|| {
-            self.write(&mut file)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&tmp, dir.join(STATE))?;
-            #[cfg(unix)]
-            File::open(dir)?.sync_all().map_err(|e| {
-                io::Error::new(
-                    e.kind(),
-                    format!("snapshot replaced but directory sync failed, check status: {e}"),
-                )
-            })?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(tmp);
-        }
-        result
+        storage::replace(dir, STATE, |out| self.write(out))
     }
+}
+
+// This is the shared admission predicate for analysis and live release.
+// Concrete input values never enter its queries.
+pub(super) fn check_sources<'a>(
+    rules: &str,
+    retained: impl Iterator<Item = &'a str>,
+    proposal: Option<&str>,
+    math_int: bool,
+    measure: bool,
+    verbose: bool,
+) -> Result<(bool, bool)> {
+    let (mut graph, mut contract) = policy::parse(rules)?;
+    for (i, source) in retained.enumerate() {
+        let step = parser(source)?.program()?;
+        contract
+            .link(&mut graph, step)
+            .map_err(|e| format!("history entry {}: {e}", i + 1))?;
+    }
+    let mut keep = false;
+    if let Some(source) = proposal {
+        let prior: Vec<_> = contract.scopes.iter().map(|s| s.trace.len()).collect();
+        let size = (graph.code.len(), graph.releases.len());
+        contract.link(&mut graph, parser(source)?.program()?)?;
+        keep = symbolic::refines_history(&graph, &contract, math_int, &prior, measure, verbose)?;
+        if !keep {
+            // The old trace has exactly the same equality classes in every
+            // scope. Recheck that smaller representative, even on a replay.
+            for (scope, n) in contract.scopes.iter_mut().zip(prior) {
+                scope.trace.truncate(n);
+                scope.gates.retain(|gate| gate.prefix < n);
+            }
+            graph.code.truncate(size.0);
+            graph.releases.truncate(size.1);
+        }
+    }
+    Ok((
+        symbolic::verify(&graph, &contract, math_int, verbose)?,
+        keep,
+    ))
 }
 
 fn init(policy: &str, dir: &Path, math_int: bool) -> Result<bool> {
@@ -145,17 +149,8 @@ fn init(policy: &str, dir: &Path, math_int: bool) -> Result<bool> {
         retained: vec![],
     };
     history.check(None, false)?;
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder
-        .create(dir)
-        .map_err(|e| format!("session requires a new directory: {e}"))?;
-    let lock = File::create_new(dir.join("session.lock")).map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| e.to_string())?;
+    let _lock =
+        storage::create(dir).map_err(|e| format!("session requires a new directory: {e}"))?;
     history.save(dir).map_err(|e| e.to_string())?;
     history.report();
     Ok(true)
@@ -164,12 +159,7 @@ fn init(policy: &str, dir: &Path, math_int: bool) -> Result<bool> {
 fn visit(dir: &Path, proposal: Option<String>, measure: bool) -> Result<bool> {
     // The lock has its own stable inode. Hold it across read, verification and
     // atomic replacement, so concurrent writers cannot both spend the same budget.
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(dir.join("session.lock"))
-        .map_err(|e| format!("cannot open session: {e}"))?;
-    lock.lock().map_err(|e| e.to_string())?;
+    let _lock = storage::lock(dir).map_err(|e| format!("cannot open session: {e}"))?;
     let data =
         fs::read_to_string(dir.join(STATE)).map_err(|e| format!("cannot read session: {e}"))?;
     let mut history = History::decode(&data)?;

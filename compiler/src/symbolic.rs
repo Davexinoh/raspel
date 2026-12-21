@@ -13,6 +13,13 @@ use std::{
 
 const MAX_COPIES: usize = 17;
 
+// Runtime admission never prints solver models to the output channel.
+macro_rules! report {
+    ($problem:expr, $($arg:tt)*) => {
+        if $problem.verbose { println!($($arg)*); }
+    };
+}
+
 fn sort(ty: Ty) -> &'static str {
     match ty {
         Ty::Bool => "Bool",
@@ -92,6 +99,7 @@ struct Problem<'a> {
     program: &'a Program,
     policy: &'a Policy,
     math_int: bool,
+    verbose: bool,
 }
 
 impl Problem<'_> {
@@ -150,7 +158,7 @@ impl Problem<'_> {
         writeln!(smt, "(assert {})\n(check-sat)", and(conditions)).unwrap();
         match solve(&smt)?.as_str() {
             "unsat" => Ok(None),
-            "sat" if !witness || names.is_empty() => Ok(Some(String::new())),
+            "sat" if !self.verbose || !witness || names.is_empty() => Ok(Some(String::new())),
             "sat" => {
                 writeln!(smt, "(get-value ({}))", names.join(" ")).unwrap();
                 let response = solve(&smt)?;
@@ -228,12 +236,13 @@ impl Problem<'_> {
             } else {
                 before.clone()
             };
-            println!(
+            report!(
+                self,
                 "{kind} {} | widths before={before} step={step} proposed={total}",
                 scope.name
             );
         } else {
-            println!("{kind} {}", scope.name);
+            report!(self, "{kind} {}", scope.name);
         }
         Ok(split)
     }
@@ -252,7 +261,7 @@ impl Problem<'_> {
             prior.extend_from_slice(&s.trace[..gate.prefix]);
             let decision = &s.trace[gate.prefix..=gate.prefix];
             if let Some(w) = self.distinct_traces(&prior, decision, 2, true)? {
-                println!(
+                report!(self,
                     "DENY {} | strategy at line {}: identical prior knowledge, different request decisions\n{w}",
                     s.name, gate.line
                 );
@@ -268,6 +277,9 @@ impl Problem<'_> {
         if let Some(w) = self.query(2, bad, true)? {
             // A missing message alone can be the witness, even if every
             // transmitted payload is a constant.
+            if !self.verbose {
+                return Ok(false);
+            }
             for gate in &s.gates {
                 let tag = s.trace[gate.prefix];
                 let presence = vec![
@@ -276,14 +288,15 @@ impl Problem<'_> {
                     format!("(not {})", equal(&[tag], 0, 1)),
                 ];
                 if let Some(pair) = self.query(2, presence, true)? {
-                    println!(
+                    report!(self,
                         "DENY {} | authority at line {}: presence versus silence reveals a forbidden distinction\n{pair}",
                         s.name, gate.line
                     );
                     return Ok(false);
                 }
             }
-            println!(
+            report!(
+                self,
                 "DENY {} | authority: same baseline and permission, different outputs\n{w}",
                 s.name
             );
@@ -332,7 +345,7 @@ impl Problem<'_> {
                 ));
             };
             if let Some(values) = self.distinct_traces(&s.known, &s.trace, copies, true)? {
-                println!(
+                report!(self,
                     "DENY {} | budget {} bits: {copies} distinct transcripts in one baseline cell\n{values}",
                     s.name, s.budget
                 );
@@ -351,14 +364,15 @@ impl Problem<'_> {
             ]);
             let missing = format!("(forall ({vars}) (not {}))", and(constraints));
             if let Some(w) = self.query(2, vec![baseline.clone(), missing], true)? {
-                println!(
+                report!(self,
                     "DENY {} | preserve: case0's transcript excludes case1's target (policy line {policy_line})\n{w}",
                     s.name
                 );
                 return Ok(false);
             }
         }
-        println!(
+        report!(
+            self,
             "PASS {} | releases={} | {} | protected={}",
             s.name,
             s.trace.len() - s.gates.len(),
@@ -370,7 +384,12 @@ impl Problem<'_> {
 }
 
 pub fn prove(program: &Program, policy: &Policy, math_int: bool) -> Result<bool> {
+    verify(program, policy, math_int, true)
+}
+
+pub fn verify(program: &Program, policy: &Policy, math_int: bool, verbose: bool) -> Result<bool> {
     let problem = Problem {
+        verbose,
         program,
         policy,
         math_int,
@@ -383,7 +402,8 @@ pub fn prove(program: &Program, policy: &Policy, math_int: bool) -> Result<bool>
             return Ok(false);
         }
     }
-    println!(
+    report!(
+        problem,
         "VERIFIED | {} inputs | {} | all declared scopes",
         policy.inputs.len(),
         if math_int {
@@ -403,8 +423,10 @@ pub fn refines_history(
     math_int: bool,
     prior: &[usize],
     measure: bool,
+    verbose: bool,
 ) -> Result<bool> {
     let problem = Problem {
+        verbose,
         program,
         policy,
         math_int,

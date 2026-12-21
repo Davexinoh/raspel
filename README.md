@@ -4,7 +4,7 @@
 
 [raspel.org](https://raspel.org) · [raspel.dev](https://raspel.dev)
 
-[Compiler](compiler/README.md) · [Persistent disclosure](docs/persistent.md) · [Adaptive questions](docs/adaptive.md) · [Type and effect calculus](docs/type-effects.md) · [Quickstart](#try-raspel) · [Language guide](docs/checker.md) · [Examples](examples) · [Foundations paper](output/pdf/foundations.pdf) · [Read online](paper/foundations.md)
+[Compiler](compiler/README.md) · [Runtime](docs/runtime.md) · [Persistent disclosure](docs/persistent.md) · [Adaptive questions](docs/adaptive.md) · [Type and effect calculus](docs/type-effects.md) · [Quickstart](#try-raspel) · [Language guide](docs/checker.md) · [Examples](examples) · [Foundations paper](output/pdf/foundations.pdf) · [Read online](paper/foundations.md)
 
 A program can reveal a secret without ever sending it. Two ordinary answers can give it away.
 
@@ -37,6 +37,12 @@ Raspel accepts each answer in isolation. Once facilities knows the building, the
 The [Rust session checker](compiler/README.md#check-multiple-programs-in-one-session) can link programs over the same symbolic inputs. It proves when repeating an answer in different words adds zero information. It can also reject a second program that would reveal too much in combination with the first.
 
 In the [age example](examples/session), two applications ask whether a person is at least 18 and at least 21. Together the answers distinguish three age ranges. A one-bit group budget allows two. Raspel can find a violating triple of ages over all nonnegative integers without reading a person's age.
+
+## Enforce a release locally
+
+The [Rust runtime](compiler/README.md#local-runtime) checks the proposed program against previous disclosures before making its answers available. A trusted host can prepare a question in advance and commit it without invoking the solver again. If another release commits first, the approval expires.
+
+The local prototype stores fixed inputs and committed messages in a private plaintext directory. Use synthetic data. [Read the runtime model](docs/runtime.md) for the trust boundary and recovery rules.
 
 ## Compile a program
 

@@ -9,6 +9,7 @@ The Rust compiler checks what each recipient can learn from a program's outputs.
 | Prove a deterministic policy | `raspelc prove` | `.rpl` predicates | Rust toolchain and Z3 |
 | Build a native executable for new inputs | `raspelc build` | `.rpl` predicates, signed 64-bit integers | Rust toolchain, native linker and Z3 |
 | Check programs across runs | `raspelc session` | Saved policy and retained programs | Rust 1.89+ and Z3 |
+| Enforce releases locally | `raspelc runtime` | Fixed inputs and recipient mailboxes | Unix, Rust 1.89+ and Z3 for new proofs |
 | Inspect typed registers | `raspelc PROGRAM.ras` | Source only | Rust toolchain |
 | Simulate cases or check posterior lift | `python3 raspelc.py` | `.rsp` finite model | Python 3.9+ and Rust toolchain |
 
@@ -48,6 +49,43 @@ reveal if covered { "covered" } else { "short" } to merchant;
 The first proof covers every pair of nonnegative mathematical integers. The build repeats verification on the signed 64-bit domain. The two runs print `merchant` followed by a tab and `"covered"` or `"short"`. Try replacing the last line with `reveal balance to merchant;` to see two inputs with identical permission and different observations.
 
 **Runtime boundary.** Supply one UTF-8 line per policy input, in declaration order, then EOF. Accepted values are `true` or `false`, signed decimal integers and raw text. Invalid inputs fail before any releases. The local executable prints every recipient's records to one console. Use synthetic inputs. The executable has no isolated delivery, cross-run history or timing protection.
+
+## Local runtime
+
+`raspelc runtime` runs verified programs on one fixed input tuple and commits the resulting messages to local mailboxes. The runtime and solver use the same typed register graph and signed 64-bit domain. Use Rust 1.89+, a Unix host with local file locking, and Z3 on your PATH or in `RASPEL_Z3`.
+
+**Use synthetic inputs only.** The private runtime directory stores plaintext inputs, source and messages. The CLI is for the trusted operator. The recipient argument selects a mailbox and provides no authentication.
+
+```sh
+cargo build --release --offline --locked --manifest-path compiler/Cargo.toml
+c=compiler/target/release/raspelc
+d="$(mktemp -d)/wallet"
+printf '19\n' | "$c" runtime init examples/symbolic/eligibility.rpl "$d"
+"$c" runtime prepare "$d" adult examples/session/adult.ras
+"$c" runtime commit "$d" adult
+"$c" runtime read "$d" adult app_a
+```
+
+The mailbox returns `true`. A second app asks whether the same person is at least 21. This command intentionally exits with status 1 because the two apps together would distinguish three age ranges under a one-bit cap.
+
+```sh
+"$c" runtime run "$d" second examples/session/over21.ras
+```
+
+Run `"$c" runtime status "$d"` to confirm `committed=1`. Repeating `commit` with the same ID recovers the original status. No message exists for `second`.
+
+| Command | Behavior |
+| --- | --- |
+| `init POLICY NEW_DIR` | Read one input per policy declaration from stdin, in order, then EOF. Validate types and assumptions. |
+| `prepare DIR ID PROGRAM` | Prove and pin the exact source for the current history. No delivery. |
+| `commit DIR ID` | Check freshness, evaluate and commit all recipients together without Z3. |
+| `run DIR ID PROGRAM` | Check and commit in one command. Existing matching approvals use the fast path. |
+| `read DIR ID RECIPIENT` | Read only this individual's committed records. Repeatable. |
+| `status DIR` | Report counts of committed, prepared and stale operations. |
+
+IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens. Every commit invalidates outstanding approvals. Use a fresh ID to resubmit a stale operation. Only `read` emits payloads on stdout. Each line is a Boolean, signed integer, quoted Rust debug string or the literal `absent` for an omitted slot. Diagnostics and counts go to stderr. Exit codes are 0 for success, 1 for policy denial and 2 for errors, stale approvals or inconclusive checks.
+
+[Runtime design and recovery](../docs/runtime.md) · [Rust implementation](src/runtime.rs) · [Latency benchmark](../benchmarks/runtime.py)
 
 ## Adaptive questions
 
