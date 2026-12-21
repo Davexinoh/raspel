@@ -141,7 +141,7 @@ struct Function {
     result: Reg,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Release {
     line: usize,
     reg: usize,
@@ -149,6 +149,7 @@ struct Release {
     via: Option<String>,
     enabled: Option<usize>,
     request: bool,
+    emit: bool,
 }
 
 #[derive(Default)]
@@ -347,7 +348,8 @@ impl Parser {
                 active = Some(main.conjunction(kind.line, active, continues));
                 continue;
             }
-            if matches!(kind.text.as_str(), "reveal" | "request") {
+            if matches!(kind.text.as_str(), "reveal" | "request" | "emit") {
+                let emit = kind.text == "emit";
                 let request = kind.text == "request";
                 let value = self.expr(&mut main, 0, 0)?;
                 self.expect(if request { "by" } else { "to" })?;
@@ -358,6 +360,12 @@ impl Parser {
                 } else {
                     None
                 };
+                if emit {
+                    require(&kind, value.ty, Ty::Bool)?;
+                    if via.is_none() {
+                        return Err(kind.error("emit requires an explicit capability"));
+                    }
+                }
                 let enabled = if request || self.peek() == "when" {
                     self.expect("when")?;
                     let guard = self.expr(&mut main, 0, 0)?;
@@ -388,6 +396,7 @@ impl Parser {
                     via,
                     enabled: enabled.map(|g| g.id),
                     request,
+                    emit,
                 });
                 continue;
             }
@@ -430,13 +439,18 @@ impl Parser {
                     );
                     continue;
                 }
-                _ => return Err(kind.error("expected input, fn, let, reveal, request or stop")),
+                _ => {
+                    return Err(kind.error("expected input, fn, let, reveal, request, emit or stop"))
+                }
             };
             self.expect(";")?;
             main.vars.insert(name.text, v);
         }
+        if releases.len() > 1 && releases.iter().any(|e| e.emit) {
+            return Err("emit must be the only release in this program".into());
+        }
         if releases.is_empty() {
-            return Err("1:1: program needs at least one reveal or request".into());
+            return Err("1:1: program needs at least one reveal, request or emit".into());
         }
         Ok(Program {
             code: main.code,
@@ -470,12 +484,13 @@ const USAGE: &str = "usage: raspelc prove [--math-int] POLICY.rpl PROGRAM.ras
        raspelc session init [--math-int] POLICY.rpl NEW_DIR
        raspelc session step [--measure] DIR PROGRAM.ras
        raspelc session status DIR
-       raspelc runtime init [--backend rust|wasm|wasm-process] [--require-capabilities] POLICY.rpl NEW_DIR < INPUTS
+       raspelc runtime init [--backend rust|wasm|wasm-process] [--require-capabilities] [--socket NAME PATH]... POLICY.rpl NEW_DIR < INPUTS
        raspelc runtime run DIR ID PROGRAM.ras [--grant NAME]...
        raspelc runtime prepare DIR ID PROGRAM.ras [--grant NAME]...
        raspelc runtime commit DIR ID [--grant NAME]...
        raspelc runtime revoke DIR NAME
        raspelc runtime read DIR ID RECIPIENT
+       raspelc runtime receipt DIR ID
        raspelc runtime status DIR
        raspelc PROGRAM.ras";
 

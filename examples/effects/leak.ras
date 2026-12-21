@@ -1,0 +1,2 @@
+input occupied: Bool;
+emit true to operator via alarm when occupied;

@@ -8,13 +8,15 @@ Suppose two applications can each ask one age question. A linked group has a lif
 
 This implementation uses a Rust interpreter, a symbolic admission check and local recipient mailboxes. The host owns the runtime directory and the CLI. A Raspel program can propose a release. It has no primitive for writing to a file, starting another process, or sending a network message directly.
 
-> Use synthetic data. The runtime stores its policy, immutable inputs, approved source and committed mailbox records in plaintext in a private directory. The host can read every record. The prototype has no recipient authentication, encrypted storage, external delivery service or rollback protection.
+> Use synthetic data. The runtime stores its policy, immutable inputs, approved source and committed mailbox records in plaintext in a private directory. The host can read every record. The prototype has no recipient authentication, encrypted storage, confirmed remote delivery or rollback protection.
 
 The [capability extension](capabilities.md) adds a host grant check before admission and again before publication. The runtime records revocations alongside the state below. Revoking a grant blocks pending uses even when the disclosure generation is unchanged.
 
 The optional [WebAssembly backend](wasm.md) adds a second evaluator. The backend is fixed for the lifetime of a directory. In Wasm mode, the host must also match every guest result against the Rust reference slots before committing.
 
 The [process isolation extension](process-isolation.md) optionally places Wasm validation and execution inside a fresh macOS worker. A failed worker exchange cannot consume an approval or publish a message.
+
+The [external effects extension](effects.md) adds a host-bound Unix datagram. It charges history and a separate attempt quota before contacting the socket. A failed send can leave a committed charge.
 
 ## 1. The state and the observation boundary
 

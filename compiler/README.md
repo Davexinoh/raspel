@@ -77,15 +77,16 @@ Run `"$c" runtime status "$d"` to confirm `committed=1`. Repeating `commit` with
 
 | Command | Behavior |
 | --- | --- |
-| `init [--backend rust\|wasm\|wasm-process] [--require-capabilities] POLICY NEW_DIR` | Read one input per policy declaration from stdin, in order, then EOF. Validate types and assumptions. |
+| `init [--backend rust\|wasm\|wasm-process] [--require-capabilities] [--socket NAME PATH]... POLICY NEW_DIR` | Read one input per policy declaration from stdin, in order, then EOF. Validate types and assumptions. |
 | `prepare DIR ID PROGRAM` | Prove and pin the exact source for the current history. No delivery. |
 | `commit DIR ID` | Check freshness, evaluate and commit all recipients together without Z3. |
 | `run DIR ID PROGRAM` | Check and commit in one command. Existing matching approvals use the fast path. |
+| `receipt DIR ID` | Inspect a datagram reservation or submission without sending it again. |
 | `read DIR ID RECIPIENT` | Read only this individual's committed records. Repeatable. |
 | `revoke DIR NAME` | Revoke one capability and block use of its descendants. |
 | `status DIR` | Report committed, prepared, stale and blocked operation counts along with the revocation count and backend. |
 
-IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens. Every commit invalidates outstanding approvals. Use a fresh ID to resubmit a stale operation. Only `read` emits payloads on stdout. Each line is a Boolean, signed integer, quoted Rust debug string or the literal `absent` for an omitted slot. Diagnostics and counts go to stderr. Exit codes are 0 for success, 1 for policy denial and 2 for errors, stale approvals or inconclusive checks.
+IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens. Every commit invalidates outstanding approvals. Use a fresh ID to resubmit a stale operation. Only `read` emits payloads on stdout. A datagram may also leave through the bound host socket. An error after reservation can leave a charge. Inspect `receipt` before choosing a new ID. Each line is a Boolean, signed integer, quoted Rust debug string or the literal `absent` for an omitted slot. Diagnostics and counts go to stderr. Exit codes are 0 for success, 1 for policy denial and 2 for errors, stale approvals or inconclusive checks.
 
 [Runtime design and recovery](../docs/runtime.md) · [Rust implementation](src/runtime.rs) · [Latency benchmark](../benchmarks/runtime.py)
 
@@ -152,6 +153,24 @@ Revocation blocks even a previously prepared operation. The last command intenti
 - `prove` and `session` check hypothetical use without delivering anything. Use the Rust runtime for execution. The native simulator and finite IR export do not accept capability programs.
 
 See the [confinement argument and trust boundary](../docs/capabilities.md). The host CLI controls all grants and reads. It must remain separate from untrusted callers.
+
+## External effects
+
+A grant can authorize a single kind of external action. In the [sensor policy](../examples/effects/temperature.rpl), the declaration `capability alarm from sensor budget 1 datagram 2;` allows two attempts with a shared one-bit disclosure limit. A program requests one optional Boolean observation.
+
+```text
+input temperature: Int;
+emit temperature >= 40 to operator via alarm;
+```
+
+Try a real local listener after fetching dependencies and configuring Z3.
+
+```sh
+cargo build --release --offline --locked --manifest-path compiler/Cargo.toml
+python3 examples/effects/demo.py --backend wasm
+```
+
+At initialization the trusted operator supplies `--socket alarm /absolute/private/path.sock` for a listening Unix datagram socket. The monitor requires `--grant alarm`, checks disclosure, records the attempt durably and then sends a single byte. A repeated ID never sends again. The mailbox and charge remain after a failed attempt. See [external effects](../docs/effects.md) for absence encoding, recovery, peer trust and the [benchmark](../benchmarks/effects.py).
 
 ## Adaptive questions
 
@@ -312,6 +331,7 @@ declaration::= "input" name ":" type ";"
              | "let" name "=" expr ";"
              | "reveal" expr "to" name ["via" name] ["when" expr] ";"
              | "request" expr "by" name ["via" name] "when" expr ";"
+             | "emit" expr "to" name "via" name ["when" expr] ";"
              | "stop" "when" expr ";"
 type       ::= "Bool" | "Int" | "Text"
 expr       ::= literal | name | name "(" expr ")" | "(" expr ")"
@@ -322,7 +342,7 @@ operator   ::= "||" | "&&" | "==" | "!=" | "<" | ">" | "<=" | ">="
 
 Operators above are grouped from low to high precedence as disjunction, conjunction, equality, ordering, then unary negation. Binary operators associate left. Source literals are `true`, `false`, nonnegative decimal integers within signed 64-bit range and double-quoted printable ASCII text without escapes. Use `#` for a line comment. Identifiers use ASCII letters, digits and underscores, starting with a letter or underscore.
 
-In finite mode an input name must match a view in the model. A Bool input uses `true` or `false`. Int accepts signed 64-bit decimal values with an optional leading minus. Text retains each model token verbatim. Functions are pure, single-argument, non-recursive and may call earlier functions. They do not capture top-level values. A program has at least one reveal or request. Potential messages have a fixed order and recipient. Their delivery may depend on earlier answers. Loops, external calls and persistent runtime sessions are outside this fragment.
+In finite mode an input name must match a view in the model. A Bool input uses `true` or `false`. Int accepts signed 64-bit decimal values with an optional leading minus. Text retains each model token verbatim. Functions are pure, single-argument, non-recursive and may call earlier functions. They do not capture top-level values. A program has at least one reveal or request, or exactly one Boolean emit as its sole release. Emit requires a datagram grant and is unavailable in the finite simulator. Potential messages have a fixed order and recipient. Their delivery may depend on earlier answers. There are no loops or arbitrary host calls in this fragment.
 
 ## Finite implementation
 

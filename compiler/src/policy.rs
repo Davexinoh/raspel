@@ -16,6 +16,7 @@ pub struct Scope {
     pub target: Option<usize>,
     parent: Option<usize>,
     pub budget: u32,
+    pub datagram_limit: Option<u32>,
     pub known: Vec<usize>,
     pub allowed: Vec<usize>,
     pub protected: Vec<(usize, usize)>, // (target register, policy line)
@@ -87,6 +88,12 @@ impl Policy {
                         return Err(format!(
                             "line {}: '{}' is not a capability for '{}'",
                             e.line, name, e.receiver
+                        ));
+                    }
+                    if self.scopes[c].datagram_limit.is_some() != e.emit {
+                        return Err(format!(
+                            "line {}: emit and datagram capability must be used together",
+                            e.line
                         ));
                     }
                     Some(c)
@@ -191,6 +198,9 @@ pub fn parse(source: &str) -> Result<(Program, Policy)> {
                     if policy.scopes[idx].target.is_none() {
                         return Err(key.error("expected a parent capability"));
                     }
+                    if policy.scopes[idx].datagram_limit.is_some() {
+                        return Err(key.error("a datagram capability must be a leaf"));
+                    }
                     Some(idx)
                 } else {
                     None
@@ -232,7 +242,21 @@ pub fn parse(source: &str) -> Result<(Program, Policy)> {
                     .text
                     .parse::<u32>()
                     .map_err(|_| k.error("expected a nonnegative integer budget"))?;
+                let datagram_limit = if op.text == "capability" && p.peek() == "datagram" {
+                    p.take();
+                    let n = p.take();
+                    Some(
+                        n.text
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|&x| x > 0)
+                            .ok_or_else(|| n.error("expected a positive datagram limit"))?,
+                    )
+                } else {
+                    None
+                };
                 policy.scopes.push(Scope {
+                    datagram_limit,
                     name: name.text,
                     members,
                     target,

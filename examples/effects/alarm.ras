@@ -1,0 +1,2 @@
+input temperature: Int;
+emit temperature >= 40 to operator via alarm;

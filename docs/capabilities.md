@@ -12,6 +12,8 @@ Raspel checks three questions independently.
 
 This follows the general capability principle of giving programs explicit access to resources. See [Capsicum](https://www.cl.cam.ac.uk/research/security/capsicum/papers/2010usenix-security-capsicum-website.pdf) on restricting ambient authority and [Wasmtime](https://docs.wasmtime.dev/security.html) on granting filesystem access. Here the resource is a constrained observation channel. A program can send only distinctions that pass a relational check.
 
+The [external effects extension](effects.md) gives a leaf grant an optional datagram attempt limit. Each `emit` is charged to the same recipient, coalition and capability histories described below.
+
 ## 1. Three separate authorities
 
 The trusted policy author defines a forest of capabilities. Each root targets exactly one individual. A child references an earlier parent and inherits its destination. The trusted host selects a set of grants for an operation. The untrusted program can name the authority it needs.

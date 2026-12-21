@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -11,6 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 Z3 = shutil.which(os.environ.get("RASPEL_Z3", "z3"))
+EFFECTS = ROOT / "examples/effects"
 PROGRAMS = ROOT / "examples/session"
 ADULT = PROGRAMS / "adult.ras"
 OVER21 = PROGRAMS / "over21.ras"
@@ -391,3 +393,118 @@ class Runtime(unittest.TestCase):
     def test_process_unavailable_fails_closed(self):
         self.call("init", "--backend", "wasm-process", WALLET, self.d, data="19\n", code=2)
         self.assertFalse(self.d.exists())
+
+    def effect_peer(self, filename="alarm.sock"):
+        path = str(self.root / filename)
+        peer = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(peer.close)
+        peer.bind(path)
+        peer.setblocking(False)
+        return peer, path
+
+    def effect_init(self, backend="rust", data="45\ntrue\n"):
+        peer, path = self.effect_peer()
+        self.call("init", "--backend", backend, "--socket", "alarm", path,
+                  EFFECTS / "temperature.rpl", self.d, data=data)
+        return peer, path
+
+    def test_effect_replay_compaction_quota_and_shared_history(self):
+        peer, _ = self.effect_init("wasm-process" if sys.platform == "darwin" else "wasm")
+        src = EFFECTS / "alarm.ras"
+        grant = ("--grant", "alarm")
+        self.call("prepare", "first", src, *grant)
+        self.call("receipt", "first", code=2)
+        self.call("commit", "first", code=1)
+        with self.assertRaises(BlockingIOError):
+            peer.recv(32)
+        self.call("commit", "first", *grant, env=self.offline)
+        self.assertEqual(peer.recv(32), b"\x02")
+        self.assertEqual(self.call("read", "first", "operator"), "true\n")
+        self.assertIn("status=submitted", self.call("receipt", "first"))
+        self.call("run", "first", src, *grant, env=self.offline)
+        self.call("commit", "first", *grant, env=self.offline)
+        self.call("run", "other", EFFECTS / "attendance.ras", "--grant", "attendance", code=1)
+        changed = self.source("different.ras", src.read_text() + "# changed source\n")
+        self.call("run", "repeat", changed, *grant, env=self.offline, code=2)
+        self.call("run", "repeat", src, code=1)
+        self.call("run", "repeat", src, *grant, env=self.offline)
+        self.assertEqual(peer.recv(32), b"\x02")
+        before = self.snapshot.read_bytes()
+        for cmd in ("run", "prepare"):
+            self.assertIn("limit exhausted", self.call(cmd, "extra", src, *grant, code=1, env=self.offline))
+        self.assertIn("charged=2 limit=2", self.call("status"))
+        self.assertEqual(before, self.snapshot.read_bytes())
+        with self.assertRaises(BlockingIOError):
+            peer.recv(32)
+
+    def test_effect_no_contact_on_denial_or_revocation(self):
+        peer, _ = self.effect_init()
+        grant = ("--grant", "alarm")
+        before = self.snapshot.read_bytes()
+        self.call("run", "x", EFFECTS / "alarm.ras", code=1)
+        self.call("run", "x", EFFECTS / "leak.ras", *grant, code=1)
+        self.call("run", "x", EFFECTS / "alarm.ras", "--grant", "sensor", code=1)
+        self.call("run", "x", EFFECTS / "alarm.ras", *grant, env=self.offline, code=2)
+        for invalid in [
+            "emit true to operator;",
+            "emit 10 to operator via alarm;",
+            "emit true to operator via sensor;",
+            "emit true to operator via alarm; reveal false to operator via alarm;",
+            "reveal true to operator via alarm;",
+            "request true by operator via alarm when true;",
+        ]:
+            self.call("run", "x", self.source("bad.ras", invalid), *grant, code=2)
+        self.assertEqual(before, self.snapshot.read_bytes())
+        self.call("prepare", "x", EFFECTS / "alarm.ras", *grant)
+        self.call("revoke", "sensor")
+        self.call("commit", "x", *grant, code=1)
+        self.assertIn("charged=0 limit=2", self.call("status"))
+        with self.assertRaises(BlockingIOError):
+            peer.recv(32)
+
+    def test_effect_false_and_silence_have_distinct_fixed_frames(self):
+        peer, _ = self.effect_init("wasm", "10\ntrue\n")
+        self.call("run", "low", EFFECTS / "alarm.ras", "--grant", "alarm")
+        self.assertEqual(peer.recv(32), b"\x01")
+        source = self.source("quiet.ras", "stop when true; emit true to operator via alarm;")
+        self.call("run", "quiet", source, "--grant", "alarm")
+        self.assertEqual(peer.recv(32), b"\x00")
+        self.assertEqual(self.call("read", "quiet", "operator"), "absent\n")
+
+    def test_effect_routes_are_fixed_by_host(self):
+        peer, path = self.effect_peer()
+        opts = ("--socket", "alarm", path)
+        for flags in [(), opts + opts, ("--socket", "sensor", path),
+                      ("--socket", "alarm", "relative"), ("--socket", "alarm", WALLET)]:
+            self.call("init", *flags, EFFECTS / "temperature.rpl", self.d, data="45\ntrue\n", code=2)
+            self.assertFalse(self.d.exists())
+        for extra in ["capability child from alarm budget 1;", "capability bad to operator budget 1 datagram 0;"]:
+            bad = self.source("bad.rpl", (EFFECTS / "temperature.rpl").read_text() + extra)
+            self.call("init", *opts, bad, self.d, data="45\ntrue\n", code=2)
+        self.call("init", *opts, EFFECTS / "temperature.rpl", self.d, data="45\ntrue\n")
+        os.rename(path, path + ".old")
+        other, _ = self.effect_peer()
+        self.call("run", "gone", EFFECTS / "alarm.ras", "--grant", "alarm", code=2)
+        self.assertIn("status=failed", self.call("receipt", "gone"))
+        os.unlink(path)
+        os.rename(path + ".old", path)
+        self.call("commit", "gone", "--grant", "alarm", code=2)
+        self.assertIn("charged=1 limit=2", self.call("status"))
+        self.call("run", "other", EFFECTS / "attendance.ras", "--grant", "attendance", code=1)
+        for listener in (peer, other):
+            with self.assertRaises(BlockingIOError):
+                listener.recv(32)
+
+    def test_effect_concurrent_commit_attempts_send_once(self):
+        peer, _ = self.effect_init()
+        self.call("prepare", "first", EFFECTS / "alarm.ras", "--grant", "alarm")
+        procs = [subprocess.Popen([*self.cli, "commit", self.d, "first", "--grant", "alarm"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.offline)
+                 for _ in range(6)]
+        for proc in procs:
+            out, err = proc.communicate(timeout=15)
+            self.assertEqual((proc.returncode, out), (0, b""), err)
+        self.assertEqual(peer.recv(32), b"\x02")
+        with self.assertRaises(BlockingIOError):
+            peer.recv(32)
+        self.assertIn("charged=1 limit=2", self.call("status"))

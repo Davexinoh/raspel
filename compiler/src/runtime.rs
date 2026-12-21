@@ -1,10 +1,13 @@
 //! Local reference monitor. The caller is a trusted host. Untrusted Raspel
-//! source has no filesystem or transport operations. Only read emits values.
+//! source has no filesystem or transport operations. Only read emits stdout payloads.
+//! A host-bound datagram is attempted only after a durable reservation.
+mod effects;
 use super::{
     capability::{self, BoundProgram, Grants},
     eval::{self, Backend, Mail},
     policy, read, session, storage, Result, USAGE,
 };
+use effects::{Receipt, Routes};
 use std::{
     collections::{BTreeSet, HashSet},
     fs,
@@ -12,6 +15,7 @@ use std::{
     path::Path,
 };
 
+const EFFECTS: &str = "raspel-runtime-v3-effects1";
 const STATE: &str = "state.rruntime";
 // Bump on incompatible semantics as well as incompatible encodings. Old
 // approvals cannot be used with a different interpretation of a program.
@@ -27,10 +31,12 @@ struct Operation {
     at: usize,
     keep: bool,
     mail: Option<Mail>,
+    receipt: Option<Receipt>,
 }
 
 struct State {
     backend: Backend,
+    routes: Routes,
     rules: String,
     inputs: String,
     revoked: BTreeSet<String>,
@@ -67,20 +73,27 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn frame(out: &mut impl Write, s: &str) -> io::Result<()> {
+    writeln!(out, "{}", s.len())?;
+    out.write_all(s.as_bytes())
+}
+
 impl State {
     fn write(&self, out: &mut impl Write) -> io::Result<()> {
-        fn frame(out: &mut impl Write, s: &str) -> io::Result<()> {
-            writeln!(out, "{}", s.len())?;
-            out.write_all(s.as_bytes())
-        }
         let version = match self.backend {
             Backend::Rust => MAGIC,
             Backend::Wasm => WASM,
             Backend::WasmProcess => PROCESS,
         };
+        if !self.routes.is_empty() {
+            writeln!(out, "{EFFECTS}")?;
+        }
         writeln!(out, "{version}")?;
         frame(out, &self.rules)?;
         frame(out, &self.inputs)?;
+        if !self.routes.is_empty() {
+            effects::write(&self.routes, out)?;
+        }
         writeln!(out, "{}", self.revoked.len())?;
         for name in &self.revoked {
             frame(out, name)?;
@@ -89,6 +102,13 @@ impl State {
         for op in &self.ops {
             writeln!(out, "{}\n{}\n{}", op.id, op.at, op.keep)?;
             frame(out, &op.source)?;
+            if !self.routes.is_empty() {
+                if let Some(receipt) = &op.receipt {
+                    receipt.write(out)?;
+                } else {
+                    writeln!(out, "-")?;
+                }
+            }
             // Every program has at least one slot, even if absent.
             writeln!(out, "{}", op.mail.as_ref().map_or(0, Mail::len))?;
             if let Some(mail) = &op.mail {
@@ -103,7 +123,12 @@ impl State {
 
     fn decode(data: &str) -> Result<Self> {
         let mut r = Reader(data);
-        let version = r.line()?;
+        let header = r.line()?;
+        let external = header == EFFECTS;
+        let version = if external { r.line()? } else { header };
+        if external && version == LEGACY {
+            return Err(invalid());
+        }
         let backend = match version {
             MAGIC | LEGACY => Backend::Rust,
             WASM => Backend::Wasm,
@@ -112,6 +137,11 @@ impl State {
         };
         let rules = r.text()?;
         let inputs = r.text()?;
+        let routes = if external {
+            effects::decode(&mut r, &policy::parse(&rules)?.1)?
+        } else {
+            Routes::new()
+        };
         let mut revoked = BTreeSet::new();
         // Version 1 predates capabilities. Only pure legacy policies
         // can use those snapshots, never a grant-bearing policy.
@@ -142,6 +172,11 @@ impl State {
             let at = r.number()?;
             let keep = r.line()?.parse().map_err(|_| invalid())?;
             let source = r.text()?;
+            let receipt = if external {
+                Receipt::decode(r.line()?)?
+            } else {
+                None
+            };
             let mut mail = Mail::new();
             for _ in 0..r.number()? {
                 let recipient = r.text()?;
@@ -168,12 +203,17 @@ impl State {
                 keep,
                 source,
                 mail,
+                receipt,
             });
         }
         if !r.0.is_empty() {
             return Err(invalid());
         }
+        if external {
+            effects::validate_receipts(&routes, &ops)?;
+        }
         Ok(Self {
+            routes,
             backend,
             rules,
             inputs,
@@ -202,7 +242,12 @@ impl State {
         if !prepare {
             // Evaluate the pinned source, never a second read of the caller's
             // path. Evaluation has no visible effects before the atomic save.
-            op.mail = Some(eval::deliver(bound, &self.inputs, self.backend)?);
+            let effect = bound.graph().releases.iter().find(|s| s.emit).cloned();
+            let mail = eval::deliver(bound, &self.inputs, self.backend)?;
+            op.mail = Some(mail);
+            if let Some(slot) = effect {
+                return self.dispatch(dir, op, &slot);
+            }
         }
         self.ops.push(op);
         self.save(dir)?;
@@ -215,6 +260,7 @@ impl State {
 // Drop the snapshot (including inputs) before starting the solver.
 #[derive(PartialEq)]
 struct Basis {
+    routes: Routes,
     backend: Backend,
     at: usize,
     rules: String,
@@ -225,6 +271,7 @@ impl Basis {
     fn from_state(state: &State) -> Self {
         Self {
             backend: state.backend,
+            routes: state.routes.clone(),
             at: state.generation(),
             rules: state.rules.clone(),
             history: state
@@ -280,6 +327,9 @@ fn submit(
                 return Err("operation ID already bound to another program".into());
             }
             if old.mail.is_some() {
+                if let Some(receipt) = &old.receipt {
+                    return receipt.result(id);
+                }
                 eprintln!("ALREADY COMMITTED {id}");
                 return Ok(true);
             }
@@ -297,6 +347,12 @@ fn submit(
             eprintln!("DENIED | missing, extra or revoked capability");
             return Ok(false);
         };
+        if let Some(slot) = bound.graph().releases.iter().find(|s| s.emit) {
+            if !state.has_capacity(slot)? {
+                eprintln!("DENIED | datagram attempt limit exhausted");
+                return Ok(false);
+            }
+        }
         if let Some(i) = prior {
             if prepare {
                 eprintln!("ALREADY PREPARED {id}");
@@ -306,6 +362,25 @@ fn submit(
             return state.publish(dir, op, false, bound);
         }
         let src = source.as_deref().ok_or("unknown operation ID")?;
+        // A previously charged, identical deterministic emit adds no new
+        // distinction to any scope. The concrete attempt still needs a fresh
+        // grant binding, capacity, evaluation and durable reservation.
+        if !prepare
+            && state
+                .ops
+                .iter()
+                .any(|o| o.receipt.is_some() && o.source == src)
+        {
+            let op = Operation {
+                id: id.into(),
+                source: src.to_owned(),
+                at: state.generation(),
+                keep: false,
+                mail: None,
+                receipt: None,
+            };
+            return state.publish(dir, op, false, bound);
+        }
         let basis = Basis::from_state(&state);
         if let Some((proved, keep)) = approval.take() {
             if proved == basis {
@@ -315,6 +390,7 @@ fn submit(
                     at: basis.at,
                     keep,
                     mail: None,
+                    receipt: None,
                 };
                 return state.publish(dir, op, prepare, bound);
             }
@@ -341,16 +417,24 @@ fn submit(
     }
 }
 
-fn init(policy_path: &str, dir: &Path, strict: bool, backend: Backend) -> Result<bool> {
+fn init(
+    policy_path: &str,
+    dir: &Path,
+    strict: bool,
+    backend: Backend,
+    sockets: Vec<(String, String)>,
+) -> Result<bool> {
     let rules = read(policy_path)?;
     let (graph, contract) = policy::parse(&rules)?;
     if strict && !contract.requires_grants() {
         return Err("expected at least one capability in the runtime policy".into());
     }
+    let routes = effects::bind(&contract, sockets)?;
     backend.probe()?;
     let inputs = io::read_to_string(io::stdin()).map_err(|_| "expected UTF-8 input")?;
     eval::validate(&graph, &contract, &inputs)?;
     let state = State {
+        routes,
         backend,
         rules,
         inputs,
@@ -382,11 +466,16 @@ pub fn driver(args: &[String]) -> Result<bool> {
         if cmd == "init" {
             let mut strict = false;
             let mut backend = None;
+            let mut sockets = vec![];
             let mut rest = flags;
             while !rest.is_empty() {
                 match rest {
                     [flag, tail @ ..] if flag == "--require-capabilities" && !strict => {
                         strict = true;
+                        rest = tail;
+                    }
+                    [flag, name, path, tail @ ..] if flag == "--socket" => {
+                        sockets.push((name.clone(), path.clone()));
                         rest = tail;
                     }
                     [flag, name, tail @ ..] if flag == "--backend" && backend.is_none() => {
@@ -401,7 +490,13 @@ pub fn driver(args: &[String]) -> Result<bool> {
                     _ => return Err(USAGE.into()),
                 }
             }
-            return init(p, Path::new(d), strict, backend.unwrap_or(Backend::Rust));
+            return init(
+                p,
+                Path::new(d),
+                strict,
+                backend.unwrap_or(Backend::Rust),
+                sockets,
+            );
         }
     }
     let [cmd, dir, rest @ ..] = args else {
@@ -454,6 +549,17 @@ pub fn driver(args: &[String]) -> Result<bool> {
             }
             let stale = state.ops.len() - generation - prepared - blocked;
             eprintln!("RUNTIME | committed={generation} prepared={prepared} stale={stale} blocked={blocked} revoked={} backend={}",state.revoked.len(), state.backend.name());
+            state.effect_status();
+            Ok(true)
+        }
+        ("receipt", [id]) => {
+            let receipt = state
+                .ops
+                .iter()
+                .find(|o| o.id == *id)
+                .and_then(|o| o.receipt.as_ref())
+                .ok_or("no effect receipt for this ID")?;
+            receipt.report(id);
             Ok(true)
         }
         ("read", [id, recipient]) => {
@@ -487,6 +593,7 @@ mod tests {
     fn snapshot_is_framed_and_fails_on_truncation() {
         let state = State {
             backend: Backend::Wasm,
+            routes: Routes::new(),
             inputs: "αβ\n".into(),
             rules: "rules\n".into(),
             revoked: BTreeSet::new(),
@@ -496,6 +603,7 @@ mod tests {
                     source: "program\n".into(),
                     at: 0,
                     keep: true,
+                    receipt: None,
                     mail: Some(Mail::from([("a".into(), "false\nabsent\n".into())])),
                 },
                 Operation {
@@ -504,6 +612,7 @@ mod tests {
                     at: 1,
                     keep: false,
                     mail: None,
+                    receipt: None,
                 },
             ],
         };

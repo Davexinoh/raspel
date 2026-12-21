@@ -1,0 +1,16 @@
+input temperature: Int;
+input occupied: Bool;
+
+observer operator budget 2;
+allow operator temperature >= 40;
+allow operator occupied;
+
+capability sensor to operator budget 1;
+allow sensor temperature >= 40;
+allow sensor occupied;
+
+capability alarm from sensor budget 1 datagram 2;
+allow alarm temperature >= 40;
+
+capability attendance from sensor budget 1;
+allow attendance occupied;
