@@ -1,0 +1,2 @@
+input member: Bool;
+reveal "ready" to merchant via coverage when member;

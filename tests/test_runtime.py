@@ -1,4 +1,5 @@
 """End-to-end checks of the Rust local runtime across separate OS processes."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
@@ -142,9 +143,8 @@ class Runtime(unittest.TestCase):
         self.assertTrue(all(not out for out, _ in results))
         self.assertIn("committed=1", self.call("status"))
 
-    def test_slow_proof_cannot_block_commit_or_publish_stale_result(self):
-        self.init()
-        self.call("prepare", "first", ADULT)
+    @contextmanager
+    def paused_submission(self, *args):
         marker, resume = self.root / "started", self.root / "resume"
         pause = self.source("paused-z3", '#!/bin/sh\ntouch "$STARTED"\n'
                             'while [ ! -e "$RESUME" ]; do sleep 0.02; done\n'
@@ -152,7 +152,7 @@ class Runtime(unittest.TestCase):
         pause.chmod(0o700)
         env = dict(os.environ, RASPEL_Z3=str(pause), SOLVER=str(Z3),
                    STARTED=str(marker), RESUME=str(resume))
-        child = subprocess.Popen([*self.cli, "run", self.d, "second", OVER21],
+        child = subprocess.Popen([*self.cli, "run", self.d, *args],
                                  env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             for _ in range(250):
@@ -160,12 +160,103 @@ class Runtime(unittest.TestCase):
                     break
                 time.sleep(0.02)
             self.assertTrue(marker.exists())
-            self.call("commit", "first", env=self.offline, timeout=4)
-            self.assertEqual(self.call("read", "first", "app_a", timeout=4), "true\n")
+            yield
         finally:
             resume.touch()
             out, err = child.communicate(timeout=30)
         self.assertEqual(child.returncode, 1, err)
         self.assertEqual(out, b"")
+
+    def test_slow_proof_cannot_block_commit_or_publish_stale_result(self):
+        self.init()
+        self.call("prepare", "first", ADULT)
+        with self.paused_submission("second", OVER21):
+            self.call("commit", "first", env=self.offline, timeout=4)
+            self.assertEqual(self.call("read", "first", "app_a", timeout=4), "true\n")
         self.call("read", "second", "app_b", code=2)
         self.assertIn("committed=1", self.call("status"))
+
+    def checkout(self):
+        examples = ROOT / "examples/capabilities"
+        self.call("init", "--require-capabilities", examples / "checkout.rpl", self.d,
+                  data="100\n20\ntrue\n")
+        return examples / "coverage.ras", examples / "loyalty.ras"
+
+    def test_required_grants_and_shared_parent_budget(self):
+        coverage, loyalty = self.checkout()
+        initial = self.snapshot.read_bytes()
+        for args in ([], ["--grant", "loyalty"], ["--grant", "checkout"],
+                     ["--grant", "coverage", "--grant", "loyalty"]):
+            self.call("run", "buy", coverage, *args, code=1)
+        self.call("prepare", "buy", coverage, "--grant", "coverage", "--grant", "coverage", code=2)
+        self.call("run", "buy", coverage.with_name("silence.ras"), "--grant", "coverage", code=1)
+        self.assertEqual(initial, self.snapshot.read_bytes())
+        self.call("prepare", "buy", coverage, "--grant", "coverage")
+        self.call("commit", "buy", code=1)
+        self.call("commit", "buy", "--grant", "checkout", code=1)
+        self.call("commit", "buy", "--grant", "coverage", env=self.offline)
+        self.assertEqual(self.call("read", "buy", "merchant"), '"covered"\n')
+        self.call("read", "buy", "coverage", code=2)
+        before = self.snapshot.read_bytes()
+        self.call("run", "loyal", loyalty, "--grant", "loyalty", code=1)
+        self.assertEqual(before, self.snapshot.read_bytes())
+
+    def test_revocation_survives_restart_and_blocks_prepared_operations(self):
+        coverage, loyalty = self.checkout()
+        self.call("prepare", "buy", coverage, "--grant", "coverage")
+        self.call("prepare", "loyal", loyalty, "--grant", "loyalty")
+        self.call("revoke", "merchant", code=2)
+        self.call("revoke", "coverage")
+        self.assertIn("prepared=1 stale=0 blocked=1", self.call("status"))
+        self.call("commit", "buy", "--grant", "coverage", code=1, env=self.offline)
+        self.call("revoke", "checkout")
+        self.call("revoke", "checkout")
+        self.assertIn("blocked=2 revoked=2", self.call("status"))
+        self.call("commit", "loyal", "--grant", "loyalty", code=1, env=self.offline)
+        self.call("run", "again", loyalty, "--grant", "loyalty", code=1)
+
+    def test_revoking_a_child_does_not_refund_parent_history(self):
+        coverage, loyalty = self.checkout()
+        self.call("run", "buy", coverage, "--grant", "coverage")
+        self.call("revoke", "coverage")
+        self.assertEqual(self.call("read", "buy", "merchant"), '"covered"\n')
+        self.call("run", "loyal", loyalty, "--grant", "loyalty", code=1)
+        self.assertIn("committed=1", self.call("status"))
+
+    def test_sibling_grants_cannot_be_swapped_or_union_their_permissions(self):
+        self.init(self.source("scope.rpl",
+            "input x: Bool; input y: Bool; observer a budget 2; allow a x; allow a y;"
+            "capability left to a budget 1; allow left x;"
+            "capability right to a budget 1; allow right y;"), "true\nfalse\n")
+        grants = ["--grant", "left", "--grant", "right"]
+        prefix = "input x: Bool; input y: Bool; "
+        ok = "reveal x to a via left; reveal y to a via right;"
+        swapped = "reveal y to a via left; reveal x to a via right;"
+        source = self.source("pair.ras", prefix + ok)
+        self.call("run", "pair", source, "--grant", "right", code=1)
+        self.call("run", "pair", source, *grants)
+        self.assertEqual(self.call("read", "pair", "a"), "true\nfalse\n")
+        self.call("run", "swap", self.source("swap.ras", prefix + swapped), *grants, code=1)
+        self.call("read", "swap", "a", code=2)
+
+    def test_revocation_during_proof_is_rechecked_under_publication_lock(self):
+        coverage, _ = self.checkout()
+        with self.paused_submission("race", coverage, "--grant", "coverage"):
+            self.call("revoke", "checkout", timeout=4)
+        self.assertIn("committed=0", self.call("status"))
+        self.call("read", "race", "merchant", code=2)
+
+    def test_legacy_snapshot_upgrade_preserves_history(self):
+        self.init()
+        self.call("run", "first", ADULT)
+        data = self.snapshot.read_bytes()
+        self.snapshot.write_bytes(data.replace(b"raspel-runtime-v2", b"raspel-runtime-v1", 1)
+                                  .replace(b"19\n0\n1\nfirst\n", b"19\n1\nfirst\n", 1))
+        self.call("run", "second", OVER21, code=1)
+        self.call("run", "duplicate", PROGRAMS / "repeat.ras")
+        self.assertTrue(self.snapshot.read_bytes().startswith(b"raspel-runtime-v2\n"))
+        self.assertEqual(self.call("read", "first", "app_a"), "true\n")
+
+    def test_strict_init_refuses_legacy_policy(self):
+        self.call("init", "--require-capabilities", WALLET, self.d, data="19\n", code=2)
+        self.assertFalse(self.d.exists())

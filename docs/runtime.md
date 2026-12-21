@@ -10,6 +10,8 @@ This implementation uses a Rust interpreter, a symbolic admission check and loca
 
 > Use synthetic data. The runtime stores its policy, immutable inputs, approved source and committed mailbox records in plaintext in a private directory. The host can read every record. The prototype has no recipient authentication, encrypted storage, external delivery service or rollback protection.
 
+The [capability extension](capabilities.md) adds a host grant check before admission and again before publication. The runtime records revocations alongside the state below. Revoking a grant blocks pending uses even when the disclosure generation is unchanged.
+
 ## 1. The state and the observation boundary
 
 Let $P$ be the trusted policy, $D_P$ its domain and $x \in D_P$ one input tuple bound at initialization. A program $p$ defines a deterministic function $E_{p,q}$ for each individual observer or declared group $q$. An observation includes the presence or absence of each scheduled answer.

@@ -76,7 +76,20 @@ fn eval<'a>(inst: &'a Inst, regs: &[Value<'a>]) -> Result<Value<'a>> {
     })
 }
 
-pub fn execute(program: &Program, policy: &Policy, inputs: &str) -> Result<Mail> {
+// Input validation at initialization cannot publish messages.
+pub fn validate(graph: &Program, contract: &Policy, inputs: &str) -> Result<()> {
+    if !graph.releases.is_empty() {
+        return Err("initialization cannot release values".into());
+    }
+    execute(graph, contract, inputs).map(|_| ())
+}
+
+pub fn deliver(bound: super::capability::BoundProgram, inputs: &str) -> Result<Mail> {
+    let (graph, contract) = bound.into_parts();
+    execute(&graph, &contract, inputs)
+}
+
+fn execute(program: &Program, policy: &Policy, inputs: &str) -> Result<Mail> {
     let mut fields = inputs.lines();
     let mut regs = Vec::with_capacity(program.code.len());
     for (idx, inst) in program.code.iter().enumerate() {

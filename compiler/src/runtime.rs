@@ -1,11 +1,12 @@
 //! Local reference monitor. The caller is a trusted host. Untrusted Raspel
 //! source has no filesystem or transport operations. Only read emits values.
 use super::{
+    capability::{self, BoundProgram, Grants},
     eval::{self, Mail},
-    parser, policy, read, session, storage, Result, USAGE,
+    policy, read, session, storage, Result, USAGE,
 };
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fs,
     io::{self, Write},
     path::Path,
@@ -14,7 +15,8 @@ use std::{
 const STATE: &str = "state.rruntime";
 // Bump on incompatible semantics as well as incompatible encodings. Old
 // approvals cannot be used with a different interpretation of a program.
-const MAGIC: &str = "raspel-runtime-v1";
+const MAGIC: &str = "raspel-runtime-v2";
+const LEGACY: &str = "raspel-runtime-v1";
 
 struct Operation {
     id: String,
@@ -28,6 +30,7 @@ struct Operation {
 struct State {
     rules: String,
     inputs: String,
+    revoked: BTreeSet<String>,
     // Committed entries stay in commit order. Prepared entries carry no mail.
     ops: Vec<Operation>,
 }
@@ -70,6 +73,10 @@ impl State {
         writeln!(out, "{MAGIC}")?;
         frame(out, &self.rules)?;
         frame(out, &self.inputs)?;
+        writeln!(out, "{}", self.revoked.len())?;
+        for name in &self.revoked {
+            frame(out, name)?;
+        }
         writeln!(out, "{}", self.ops.len())?;
         for op in &self.ops {
             writeln!(out, "{}\n{}\n{}", op.id, op.at, op.keep)?;
@@ -88,11 +95,31 @@ impl State {
 
     fn decode(data: &str) -> Result<Self> {
         let mut r = Reader(data);
-        if r.line()? != MAGIC {
+        let version = r.line()?;
+        if version != MAGIC && version != LEGACY {
             return Err(invalid());
         }
         let rules = r.text()?;
         let inputs = r.text()?;
+        let mut revoked = BTreeSet::new();
+        // Version 1 predates capabilities. Only pure legacy policies
+        // can use those snapshots, never a grant-bearing policy.
+        if version == LEGACY {
+            if policy::parse(&rules)?.1.requires_grants() {
+                return Err(invalid());
+            }
+        } else {
+            let n = r.number()?;
+            if n > 0 {
+                let (_, contract) = policy::parse(&rules)?;
+                for _ in 0..n {
+                    let name = r.text()?;
+                    if !contract.has_capability(&name) || !revoked.insert(name) {
+                        return Err(invalid());
+                    }
+                }
+            }
+        }
         let mut ops = Vec::new();
         let mut ids = HashSet::new();
         let mut generation = 0;
@@ -135,7 +162,12 @@ impl State {
         if !r.0.is_empty() {
             return Err(invalid());
         }
-        Ok(Self { rules, inputs, ops })
+        Ok(Self {
+            rules,
+            inputs,
+            revoked,
+            ops,
+        })
     }
 
     fn generation(&self) -> usize {
@@ -147,14 +179,18 @@ impl State {
             .map_err(|e| format!("runtime commit: {e}"))
     }
 
-    fn publish(&mut self, dir: &Path, mut op: Operation, prepare: bool) -> Result<bool> {
+    fn publish(
+        &mut self,
+        dir: &Path,
+        mut op: Operation,
+        prepare: bool,
+        bound: BoundProgram,
+    ) -> Result<bool> {
         let id = op.id.clone();
         if !prepare {
             // Evaluate the pinned source, never a second read of the caller's
             // path. Evaluation has no visible effects before the atomic save.
-            let (mut graph, mut contract) = policy::parse(&self.rules)?;
-            contract.link(&mut graph, parser(&op.source)?.program()?)?;
-            op.mail = Some(eval::execute(&graph, &contract, &self.inputs)?);
+            op.mail = Some(eval::deliver(bound, &self.inputs)?);
         }
         self.ops.push(op);
         self.save(dir)?;
@@ -209,7 +245,13 @@ fn load(dir: &Path) -> Result<(fs::File, State)> {
     Ok((lock, State::decode(&data)?))
 }
 
-fn submit(dir: &Path, id: &str, source: Option<String>, prepare: bool) -> Result<bool> {
+fn submit(
+    dir: &Path,
+    id: &str,
+    source: Option<String>,
+    prepare: bool,
+    grants: Grants,
+) -> Result<bool> {
     if !valid_id(id) {
         return Err("invalid operation ID".into());
     }
@@ -217,7 +259,8 @@ fn submit(dir: &Path, id: &str, source: Option<String>, prepare: bool) -> Result
     let mut tries = 0;
     loop {
         let (lock, mut state) = load(dir)?;
-        if let Some(i) = state.ops.iter().position(|op| op.id == id) {
+        let prior = state.ops.iter().position(|op| op.id == id);
+        if let Some(i) = prior {
             let old = &state.ops[i];
             if source.as_ref().is_some_and(|s| s != &old.source) {
                 return Err("operation ID already bound to another program".into());
@@ -229,12 +272,24 @@ fn submit(dir: &Path, id: &str, source: Option<String>, prepare: bool) -> Result
             if old.at != state.generation() {
                 return Err("stale approval: history advanced, submit under a new ID".into());
             }
+        }
+        // Rebind on every lock acquisition, including after the solver
+        // returns. Revocation need not advance the disclosure generation.
+        let src = prior
+            .map(|i| state.ops[i].source.as_str())
+            .or(source.as_deref())
+            .ok_or("unknown operation ID")?;
+        let Some(bound) = grants.bind(&state.rules, src, &state.revoked)? else {
+            eprintln!("DENIED | missing, extra or revoked capability");
+            return Ok(false);
+        };
+        if let Some(i) = prior {
             if prepare {
                 eprintln!("ALREADY PREPARED {id}");
                 return Ok(true);
             }
             let op = state.ops.remove(i);
-            return state.publish(dir, op, false);
+            return state.publish(dir, op, false, bound);
         }
         let src = source.as_deref().ok_or("unknown operation ID")?;
         let basis = Basis::from_state(&state);
@@ -247,11 +302,12 @@ fn submit(dir: &Path, id: &str, source: Option<String>, prepare: bool) -> Result
                     keep,
                     mail: None,
                 };
-                return state.publish(dir, op, prepare);
+                return state.publish(dir, op, prepare, bound);
             }
         }
         // A slow solver must not block a prepared commit or a mailbox read.
         // On return we must compare the exact proof context under the lock.
+        drop(bound);
         drop(state);
         drop(lock);
         if tries == 3 {
@@ -267,14 +323,18 @@ fn submit(dir: &Path, id: &str, source: Option<String>, prepare: bool) -> Result
     }
 }
 
-fn init(policy_path: &str, dir: &Path) -> Result<bool> {
+fn init(policy_path: &str, dir: &Path, strict: bool) -> Result<bool> {
     let rules = read(policy_path)?;
     let (graph, contract) = policy::parse(&rules)?;
+    if strict && !contract.requires_grants() {
+        return Err("expected at least one capability in the runtime policy".into());
+    }
     let inputs = io::read_to_string(io::stdin()).map_err(|_| "expected UTF-8 input")?;
-    eval::execute(&graph, &contract, &inputs)?;
+    eval::validate(&graph, &contract, &inputs)?;
     let state = State {
         rules,
         inputs,
+        revoked: BTreeSet::new(),
         ops: vec![],
     };
     let _lock = storage::create(dir)
@@ -298,33 +358,63 @@ pub fn driver(args: &[String]) -> Result<bool> {
     if !cfg!(unix) {
         return Err("local runtime requires Unix private file modes".into());
     }
-    if let [cmd, p, d] = args {
-        if cmd == "init" {
-            return init(p, Path::new(d));
+    match args {
+        [cmd, p, d] if cmd == "init" => return init(p, Path::new(d), false),
+        [cmd, flag, p, d] if cmd == "init" && flag == "--require-capabilities" => {
+            return init(p, Path::new(d), true)
         }
+        _ => {}
     }
     let [cmd, dir, rest @ ..] = args else {
         return Err(USAGE.into());
     };
     let dir = Path::new(dir);
     match (cmd.as_str(), rest) {
-        ("prepare" | "run", [id, path]) => {
-            return submit(dir, id, Some(read(path)?), cmd == "prepare")
+        ("prepare" | "run", [id, path, args @ ..]) => {
+            return submit(
+                dir,
+                id,
+                Some(read(path)?),
+                cmd == "prepare",
+                Grants::from_args(args)?,
+            )
         }
-        ("commit", [id]) => return submit(dir, id, None, false),
+        ("commit", [id, args @ ..]) => {
+            return submit(dir, id, None, false, Grants::from_args(args)?)
+        }
         _ => {}
     }
-    let (lock, state) = load(dir)?;
+    let (lock, mut state) = load(dir)?;
     match (cmd.as_str(), rest) {
+        ("revoke", [name]) => {
+            let (_, contract) = policy::parse(&state.rules)?;
+            if !contract.has_capability(name) {
+                return Err("expected a declared capability".into());
+            }
+            if state.revoked.insert(name.clone()) {
+                state.save(dir)?;
+            }
+            eprintln!("REVOKED {name}");
+            Ok(true)
+        }
         ("status", []) => {
             let generation = state.generation();
-            let prepared = state
+            let (mut prepared, mut blocked) = (0, 0);
+            for op in state
                 .ops
                 .iter()
                 .filter(|o| o.mail.is_none() && o.at == generation)
-                .count();
-            let stale = state.ops.len() - generation - prepared;
-            eprintln!("RUNTIME | committed={generation} prepared={prepared} stale={stale}");
+            {
+                let (mut graph, mut contract) = policy::parse(&state.rules)?;
+                contract.link(&mut graph, super::parser(&op.source)?.program()?)?;
+                if capability::uses_revoked(&contract, &state.revoked) {
+                    blocked += 1;
+                } else {
+                    prepared += 1;
+                }
+            }
+            let stale = state.ops.len() - generation - prepared - blocked;
+            eprintln!("RUNTIME | committed={generation} prepared={prepared} stale={stale} blocked={blocked} revoked={}",state.revoked.len());
             Ok(true)
         }
         ("read", [id, recipient]) => {
@@ -359,6 +449,7 @@ mod tests {
         let state = State {
             inputs: "αβ\n".into(),
             rules: "rules\n".into(),
+            revoked: BTreeSet::new(),
             ops: vec![
                 Operation {
                     id: "accepted".into(),

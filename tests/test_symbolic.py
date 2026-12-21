@@ -363,3 +363,66 @@ class Symbolic(unittest.TestCase):
         self.assertIn("budget 1", self.invoke(
             "input a: Bool; input b: Bool; observer r budget 1; allow r a; allow r b;",
             "input a: Bool; input b: Bool; reveal b to r when a;", 1))
+
+    def test_capabilities_preserve_authority_and_aggregate_budgets(self):
+        prefix = "input x: Bool; input y: Bool; "
+        policy = prefix + ("observer r budget 2; allow r x; allow r y;"
+                           "capability root to r budget 1; allow root x; allow root y;"
+                           "capability left from root budget 1; allow left x;"
+                           "capability right from root budget 1; allow right y;")
+        left, right = "reveal x to r via left;", "reveal y to r via right;"
+        self.invoke(policy, prefix + left)
+        self.invoke(policy, prefix + right)
+        self.assertIn("DENY root | budget", self.invoke(policy, prefix + left + right, 1))
+        self.assertIn("DENY left | authority", self.invoke(policy, prefix + "reveal y to r via left;", 1))
+        wide = policy.replace("allow root y;", "").replace("budget 1;", "budget 2;")
+        self.assertIn("DENY root | authority", self.invoke(wide, prefix + right, 1))
+        self.assertIn("DENY r | budget", self.invoke(
+            policy.replace("r budget 2", "r budget 1").replace("to r budget 1", "to r budget 2"),
+            prefix + left + right, 1))
+        self.assertIn("DENY left | preserve", self.invoke(
+            policy + "preserve left x;", prefix + left, 1))
+
+    def test_capability_history_survives_observer_redundancy(self):
+        prefix = "input x: Bool; input y: Bool; "
+        self.new_session(prefix + "observer r budget 0; knows r x; knows r y; "
+                         "capability q to r budget 1; allow q x; allow q y;")
+        self.assertIn("retained=1", self.propose(prefix + "reveal x to r via q;"))
+        self.assertIn("DENY q | budget", self.propose(prefix + "reveal y to r via q;", 1))
+
+    def test_request_decisions_are_checked_inside_each_capability(self):
+        prefix = "input x: Bool; "
+        policy = prefix + ("observer r budget 1; allow r x; capability first to r budget 1; "
+                           "allow first x; capability next to r budget 1;")
+        question = "request true by r via next when x;"
+        self.assertIn("strategy", self.invoke(policy, prefix + question, 1))
+        src = prefix + "reveal x to r via first;" + question
+        self.assertIn("DENY next | authority", self.invoke(policy, src, 1))
+        self.invoke(policy + "allow next x;", src)
+
+    def test_capability_routes_have_no_unchecked_backend(self):
+        rules = "observer a budget 0; capability c to a budget 0;"
+        src = "reveal false to a via c;"
+        path = self.root / "forbidden-build"
+        self.invoke(rules, src, 2, output=path)
+        self.assertFalse(path.exists())
+        raw = subprocess.run([self.compiler, self.root / "in.ras"], capture_output=True)
+        self.assertEqual(raw.returncode, 2)
+        self.assertEqual(raw.stdout, b"")
+
+    def test_grants_cannot_bypass_coalition_preservation(self):
+        examples = ROOT / "examples/symbolic"
+        rules = ((examples / "team.rpl").read_text() +
+                 "capability a to facilities budget 1; allow a north;"
+                 "capability b to scheduler budget 1; allow b day;")
+        src = ((examples / "team.ras").read_text()
+               .replace("to facilities;", "to facilities via a;")
+               .replace("to scheduler;", "to scheduler via b;"))
+        self.assertIn("DENY shared | preserve", self.invoke(rules, src, 1))
+
+    def test_coverage_does_not_preserve_every_possible_balance(self):
+        policy = ("input balance: Int; assume balance >= 0; observer merchant budget 1; "
+                  "allow merchant balance >= 20; capability pay to merchant budget 1; "
+                  "allow pay balance >= 20; preserve pay balance;")
+        source = "input balance: Int; reveal balance >= 20 to merchant via pay;"
+        self.assertIn("DENY pay | preserve", self.invoke(policy, source, 1))

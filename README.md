@@ -44,6 +44,16 @@ The [Rust runtime](compiler/README.md#local-runtime) checks the proposed program
 
 The local prototype stores fixed inputs and committed messages in a private plaintext directory. Use synthetic data. [Read the runtime model](docs/runtime.md) for the trust boundary and recovery rules.
 
+## Limit each program’s authority
+
+A merchant may be allowed to learn both payment coverage and loyalty status. A checkout program granted only `coverage` may release the first fact. Even a constant message sent only to members would disclose the second fact through silence.
+
+```text
+reveal balance >= price to merchant via coverage;
+```
+
+The host supplies the grant separately. The checker applies the channel's rules, its parent budgets and the recipient's overall policy. [Run the example](compiler/README.md#capability-enforcement) or read the [capability design](docs/capabilities.md).
+
 ## Compile a program
 
 The [finite compiler](compiler/README.md#finite-reference-compiler) accepts typed inputs, pure functions, local bindings, conditionals and ordered releases. It infers each output over a finite set of cases and checks the resulting history for every declared observer and group.

@@ -1,0 +1,19 @@
+input balance: Int;
+input price: Int;
+input member: Bool;
+assume balance >= 0 && price >= 0;
+
+observer merchant budget 2;
+allow merchant balance >= price;
+allow merchant member;
+
+# Either feature is allowed on its own. Only one bit across this family.
+capability checkout to merchant budget 1;
+allow checkout balance >= price;
+allow checkout member;
+
+capability coverage from checkout budget 1;
+allow coverage balance >= price;
+
+capability loyalty from checkout budget 1;
+allow loyalty member;

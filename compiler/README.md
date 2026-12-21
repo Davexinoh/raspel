@@ -81,11 +81,66 @@ Run `"$c" runtime status "$d"` to confirm `committed=1`. Repeating `commit` with
 | `commit DIR ID` | Check freshness, evaluate and commit all recipients together without Z3. |
 | `run DIR ID PROGRAM` | Check and commit in one command. Existing matching approvals use the fast path. |
 | `read DIR ID RECIPIENT` | Read only this individual's committed records. Repeatable. |
-| `status DIR` | Report counts of committed, prepared and stale operations. |
+| `revoke DIR NAME` | Revoke one capability and block use of its descendants. |
+| `status DIR` | Report committed, prepared, stale and blocked operation counts and the number of explicit revocations. |
 
 IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens. Every commit invalidates outstanding approvals. Use a fresh ID to resubmit a stale operation. Only `read` emits payloads on stdout. Each line is a Boolean, signed integer, quoted Rust debug string or the literal `absent` for an omitted slot. Diagnostics and counts go to stderr. Exit codes are 0 for success, 1 for policy denial and 2 for errors, stale approvals or inconclusive checks.
 
 [Runtime design and recovery](../docs/runtime.md) · [Rust implementation](src/runtime.rs) · [Latency benchmark](../benchmarks/runtime.py)
+
+## Capability enforcement
+
+Give a program a specific channel to an individual. The [checkout policy](../examples/capabilities/checkout.rpl) defines two narrower grants under a shared one-bit limit.
+
+```text
+capability checkout to merchant budget 1;
+allow checkout balance >= price;
+allow checkout member;
+
+capability coverage from checkout budget 1;
+allow coverage balance >= price;
+
+capability loyalty from checkout budget 1;
+allow loyalty member;
+```
+
+The [payment program](../examples/capabilities/coverage.ras) requests `coverage` by adding `via coverage` to its release. Run from the repository root with the local runtime prerequisites above.
+
+```sh
+cargo build --release --offline --locked --manifest-path compiler/Cargo.toml
+c=compiler/target/release/raspelc
+a=examples/capabilities
+d="$(mktemp -d)/checkout"
+printf '100\n20\ntrue\n' | "$c" runtime init --require-capabilities "$a/checkout.rpl" "$d"
+"$c" runtime run "$d" order "$a/coverage.ras" --grant coverage
+"$c" runtime read "$d" order merchant
+```
+
+The result is `"covered"`. Try these denials individually.
+
+```sh
+"$c" runtime run "$d" missing "$a/coverage.ras"
+"$c" runtime run "$d" extra "$a/loyalty.ras" --grant loyalty
+"$c" prove "$a/checkout.rpl" "$a/silence.ras"
+```
+
+The first has no host grant. The second exceeds the shared `checkout` budget. The third shows how sending a constant only to members leaks loyalty status through a channel restricted to coverage.
+
+Revocation blocks even a previously prepared operation. The last command intentionally fails.
+
+```sh
+"$c" runtime prepare "$d" retry "$a/coverage.ras" --grant coverage
+"$c" runtime revoke "$d" checkout
+"$c" runtime commit "$d" retry --grant coverage
+```
+
+- A policy declaring any capability requires `via NAME` on every reveal and request. Use `--require-capabilities` at initialization to reject policies without grants.
+- The trusted host supplies the exact set of required names, one `--grant NAME` per distinct name on `run`, `prepare` and `commit`. Never derive host authorization from untrusted source alone.
+- Each child inherits its destination. The checker enforces its own rules, every ancestor, the individual and declared groups. Capabilities accept `allow` and `preserve` but no `knows`. Only the policy author may define grants.
+- Revocation is permanent in this runtime. It applies to descendants and leaves existing messages and budget charges intact.
+- `prove` and `session` check hypothetical use without delivering anything. Use the Rust runtime for execution. The native simulator and finite IR export do not accept capability programs.
+
+See the [confinement argument and trust boundary](../docs/capabilities.md). The host CLI controls all grants and reads. It must remain separate from untrusted callers.
 
 ## Adaptive questions
 
@@ -244,8 +299,8 @@ program    ::= declaration+
 declaration::= "input" name ":" type ";"
              | "fn" name "(" name ":" type ")" "->" type "{" expr "}"
              | "let" name "=" expr ";"
-             | "reveal" expr "to" name ["when" expr] ";"
-             | "request" expr "by" name "when" expr ";"
+             | "reveal" expr "to" name ["via" name] ["when" expr] ";"
+             | "request" expr "by" name ["via" name] "when" expr ";"
              | "stop" "when" expr ";"
 type       ::= "Bool" | "Int" | "Text"
 expr       ::= literal | name | name "(" expr ")" | "(" expr ")"

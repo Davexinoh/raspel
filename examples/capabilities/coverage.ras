@@ -1,0 +1,4 @@
+input price: Int;
+input balance: Int;
+let covered = !(balance < price);
+reveal if covered { "covered" } else { "short" } to merchant via coverage;

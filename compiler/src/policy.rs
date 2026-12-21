@@ -11,12 +11,34 @@ pub struct Gate {
 pub struct Scope {
     pub name: String,
     pub members: Vec<usize>,
+    // A capability projects a subset of one observer's trace. It has
+    // its own contract and cannot receive messages or join a coalition.
+    pub target: Option<usize>,
+    parent: Option<usize>,
     pub budget: u32,
     pub known: Vec<usize>,
     pub allowed: Vec<usize>,
     pub protected: Vec<(usize, usize)>, // (target register, policy line)
     pub trace: Vec<usize>,
     pub gates: Vec<Gate>,
+}
+
+impl Scope {
+    fn record(&mut self, e: &super::Release) {
+        if let Some(tag) = e.enabled {
+            self.gates.push(Gate {
+                line: e.line,
+                prefix: self.trace.len(),
+                request: e.request,
+            });
+            self.trace.push(tag);
+        }
+        self.trace.push(e.reg);
+    }
+
+    pub fn individual(&self) -> bool {
+        self.target.is_none() && self.members.is_empty()
+    }
 }
 
 #[derive(Default)]
@@ -27,33 +49,68 @@ pub struct Policy {
 }
 
 impl Policy {
+    pub fn requires_grants(&self) -> bool {
+        self.scopes.iter().any(|s| s.target.is_some())
+    }
+
+    pub fn has_capability(&self, name: &str) -> bool {
+        self.scopes
+            .iter()
+            .any(|s| s.name == name && s.target.is_some())
+    }
+
     fn index(&self, name: &str) -> Result<usize> {
         self.scopes
             .iter()
             .position(|s| s.name == name)
-            .ok_or_else(|| format!("unknown observer or group '{name}'"))
+            .ok_or_else(|| format!("unknown observer, group or capability '{name}'"))
     }
 
     fn route(&mut self, releases: &[super::Release]) -> Result<()> {
+        let restricted = self.requires_grants();
         for e in releases {
             let i = self
                 .index(&e.receiver)
                 .map_err(|s| format!("release line {}: {s}", e.line))?;
-            if !self.scopes[i].members.is_empty() {
-                return Err(format!("line {}: cannot send to a coalition", e.line));
+            if !self.scopes[i].individual() {
+                return Err(format!(
+                    "line {}: recipient must be an individual observer",
+                    e.line
+                ));
             }
+            let cap = match &e.via {
+                Some(name) => {
+                    let c = self
+                        .index(name)
+                        .map_err(|e2| format!("line {}: {e2}", e.line))?;
+                    if self.scopes[c].target != Some(i) {
+                        return Err(format!(
+                            "line {}: '{}' is not a capability for '{}'",
+                            e.line, name, e.receiver
+                        ));
+                    }
+                    Some(c)
+                }
+                None if restricted => {
+                    return Err(format!(
+                        "line {}: expected 'via NAME' on every release under a capability policy",
+                        e.line
+                    ))
+                }
+                None => None,
+            };
             for (j, s) in self.scopes.iter_mut().enumerate() {
                 if j == i || s.members.contains(&i) {
-                    if let Some(tag) = e.enabled {
-                        s.gates.push(Gate {
-                            line: e.line,
-                            prefix: s.trace.len(),
-                            request: e.request,
-                        });
-                        s.trace.push(tag);
-                    }
-                    s.trace.push(e.reg)
+                    s.record(e);
                 }
+            }
+            // Derivation never resets history. Siblings charge one common
+            // ancestor even if a recipient already knows the answer.
+            let mut next = cap;
+            while let Some(c) = next {
+                let scope = &mut self.scopes[c];
+                scope.record(e);
+                next = scope.parent;
             }
         }
         Ok(())
@@ -121,17 +178,46 @@ pub fn parse(source: &str) -> Result<(Program, Policy)> {
                 require(&op, r.ty, Ty::Bool)?;
                 policy.assumptions.push(r.id);
             }
-            "observer" | "coalition" => {
+            "observer" | "coalition" | "capability" => {
                 let name = p.name()?;
                 if policy.index(&name.text).is_ok() {
                     return Err(name.error("duplicate scope"));
                 }
+                // Parents must exist already. This keeps the chain acyclic.
+                let parent = if op.text == "capability" && p.peek() == "from" {
+                    p.take();
+                    let key = p.name()?;
+                    let idx = policy.index(&key.text).map_err(|e| key.error(&e))?;
+                    if policy.scopes[idx].target.is_none() {
+                        return Err(key.error("expected a parent capability"));
+                    }
+                    Some(idx)
+                } else {
+                    None
+                };
+                let target = if let Some(idx) = parent {
+                    policy.scopes[idx].target
+                } else if op.text == "capability" {
+                    p.expect("to")?;
+                    let receiver = p.name()?;
+                    let i = policy
+                        .index(&receiver.text)
+                        .map_err(|e| receiver.error(&e))?;
+                    if !policy.scopes[i].individual() {
+                        return Err(
+                            receiver.error("a capability must target an individual observer")
+                        );
+                    }
+                    Some(i)
+                } else {
+                    None
+                };
                 let mut members = vec![];
                 if op.text == "coalition" {
                     while p.peek() != "budget" {
                         let member = p.name()?;
                         let i = policy.index(&member.text).map_err(|e| member.error(&e))?;
-                        if !policy.scopes[i].members.is_empty() || members.contains(&i) {
+                        if !policy.scopes[i].individual() || members.contains(&i) {
                             return Err(member.error("expected distinct individual observers"));
                         }
                         members.push(i);
@@ -149,6 +235,8 @@ pub fn parse(source: &str) -> Result<(Program, Policy)> {
                 policy.scopes.push(Scope {
                     name: name.text,
                     members,
+                    target,
+                    parent,
                     budget,
                     ..Scope::default()
                 });
@@ -161,7 +249,10 @@ pub fn parse(source: &str) -> Result<(Program, Policy)> {
                 match op.text.as_str() {
                     "allow" => s.allowed.push(r.id),
                     "preserve" => s.protected.push((r.id, op.line)),
-                    _ if s.members.is_empty() => s.known.push(r.id),
+                    _ if s.individual() => s.known.push(r.id),
+                    _ if s.target.is_some() => {
+                        return Err(op.error("capabilities have no implicit baseline"))
+                    }
                     _ => return Err(op.error("coalitions inherit member baselines")),
                 }
             }

@@ -1,5 +1,6 @@
 //! Raspel's typed expression core, symbolic verifier and native compiler.
 //! Pure non-recursive functions are checked at definition and inlined at calls.
+mod capability;
 mod eval;
 mod native;
 mod policy;
@@ -145,6 +146,7 @@ struct Release {
     line: usize,
     reg: usize,
     receiver: String,
+    via: Option<String>,
     enabled: Option<usize>,
     request: bool,
 }
@@ -350,6 +352,12 @@ impl Parser {
                 let value = self.expr(&mut main, 0, 0)?;
                 self.expect(if request { "by" } else { "to" })?;
                 let receiver = self.name()?;
+                let via = if self.peek() == "via" {
+                    self.take();
+                    Some(self.name()?.text)
+                } else {
+                    None
+                };
                 let enabled = if request || self.peek() == "when" {
                     self.expect("when")?;
                     let guard = self.expr(&mut main, 0, 0)?;
@@ -377,6 +385,7 @@ impl Parser {
                     line: kind.line,
                     reg: payload.id,
                     receiver: receiver.text,
+                    via,
                     enabled: enabled.map(|g| g.id),
                     request,
                 });
@@ -445,7 +454,11 @@ fn parser(source: &str) -> Result<Parser> {
 }
 
 fn compile(source: &str) -> Result<String> {
-    Ok(parser(source)?.program()?.ir())
+    let program = parser(source)?.program()?;
+    if program.releases.iter().any(|e| e.via.is_some()) {
+        return Err("capability releases require the Rust policy checker or runtime".into());
+    }
+    Ok(program.ir())
 }
 
 fn read(path: &str) -> Result<String> {
@@ -457,10 +470,11 @@ const USAGE: &str = "usage: raspelc prove [--math-int] POLICY.rpl PROGRAM.ras
        raspelc session init [--math-int] POLICY.rpl NEW_DIR
        raspelc session step [--measure] DIR PROGRAM.ras
        raspelc session status DIR
-       raspelc runtime init POLICY.rpl NEW_DIR < INPUTS
-       raspelc runtime run DIR ID PROGRAM.ras
-       raspelc runtime prepare DIR ID PROGRAM.ras
-       raspelc runtime commit DIR ID
+       raspelc runtime init [--require-capabilities] POLICY.rpl NEW_DIR < INPUTS
+       raspelc runtime run DIR ID PROGRAM.ras [--grant NAME]...
+       raspelc runtime prepare DIR ID PROGRAM.ras [--grant NAME]...
+       raspelc runtime commit DIR ID [--grant NAME]...
+       raspelc runtime revoke DIR NAME
        raspelc runtime read DIR ID RECIPIENT
        raspelc runtime status DIR
        raspelc PROGRAM.ras";
@@ -499,6 +513,9 @@ fn driver(args: &[String]) -> Result<bool> {
     contract
         .link(&mut program, step)
         .map_err(|e| format!("{src}:{e}"))?;
+    if output.is_some() && contract.requires_grants() {
+        return Err("capability policies require runtime execution, use prove for analysis".into());
+    }
     if !symbolic::prove(&program, &contract, unbounded)? {
         return Ok(false);
     }

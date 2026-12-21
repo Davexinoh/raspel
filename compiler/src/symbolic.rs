@@ -256,7 +256,7 @@ impl Problem<'_> {
         // observations. Even an authorized answer cannot justify asking itself.
         // Groups follow all their members in policy order. A group may
         // observe a request but may never make the choice for a member.
-        for gate in s.gates.iter().filter(|g| g.request && s.members.is_empty()) {
+        for gate in s.gates.iter().filter(|g| g.request && s.individual()) {
             let mut prior = s.known.clone();
             prior.extend_from_slice(&s.trace[..gate.prefix]);
             let decision = &s.trace[gate.prefix..=gate.prefix];
@@ -325,7 +325,9 @@ impl Problem<'_> {
         // keeping the tags in every exact query and in stored histories.
         let mut charged = Vec::with_capacity(s.trace.len());
         let mut start = 0;
-        for gate in s.gates.iter().filter(|g| g.request) {
+        // A capability sees only its own slots. Other grants may have
+        // supplied the knowledge behind a decision, so count its tag here.
+        for gate in s.gates.iter().filter(|g| g.request && s.target.is_none()) {
             charged.extend_from_slice(&s.trace[start..gate.prefix]);
             start = gate.prefix + 1;
         }
