@@ -712,6 +712,37 @@ pub fn prove(program: &Program, policy: &Policy, math_int: bool) -> Result<bool>
     verify(program, policy, math_int, true)
 }
 
+// Is there a legal initial tuple with no legal extension? The first
+// row of the two-state graph has the same register IDs as the base.
+pub(crate) fn total_transition(
+    base: (&Program, &Policy),
+    pair: (&Program, &Policy),
+) -> Result<bool> {
+    let initial = Problem {
+        program: base.0,
+        policy: base.1,
+        math_int: false,
+        verbose: false,
+    };
+    let step = Problem {
+        program: pair.0,
+        policy: pair.1,
+        math_int: false,
+        verbose: false,
+    };
+    let (vars, mut legal) = step.world(1, true, &step.dependencies(std::iter::empty()));
+    legal.push(equal(&base.1.inputs, 0, 1));
+    let dead_end = format!("(forall ({vars}) (not {}))", and(legal));
+    Ok(initial
+        .query(
+            1,
+            vec![dead_end],
+            false,
+            &initial.dependencies(std::iter::empty()),
+        )?
+        .is_none())
+}
+
 pub fn verify(program: &Program, policy: &Policy, math_int: bool, verbose: bool) -> Result<bool> {
     let problem = Problem {
         verbose,

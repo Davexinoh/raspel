@@ -1,0 +1,6 @@
+input balance: Int;
+input price: Int;
+assume balance >= 0 && price >= 0;
+observer merchant budget 1;
+knows merchant price;
+allow merchant balance >= price;

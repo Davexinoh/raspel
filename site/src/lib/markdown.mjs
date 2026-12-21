@@ -9,6 +9,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 
 // Repository files that have a page on the site.
 export const SITE_PAGES = {
+  "docs/use-cases.md": "/docs/use-cases/",
+  "docs/minimum-support.md": "/docs/minimum-support/",
+  "docs/changing-data.md": "/docs/changing-data/",
+  "apps/reserve/README.md": "/docs/reserve/",
+  "apps/reserve": "/docs/reserve/",
+  "examples/zcash/README.md": "/docs/zcash/",
+  "examples/zcash": "/docs/zcash/",
   "docs/alpha.md": "/docs/alpha/",
   "docs/type-effects.md": "/docs/type-effects/",
   "docs/symbolic.md": "/docs/symbolic/",

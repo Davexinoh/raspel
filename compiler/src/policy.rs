@@ -170,9 +170,22 @@ impl Policy {
 }
 
 pub fn parse(source: &str) -> Result<(Program, Policy)> {
+    let mut graph = Program {
+        code: vec![],
+        releases: vec![],
+    };
+    let policy = append(source, &mut graph)?;
+    Ok((graph, policy))
+}
+
+// Append one isolated policy namespace, allocating fresh SSA registers.
+pub(crate) fn append(source: &str, graph: &mut Program) -> Result<Policy> {
     let mut p = parser(source)?;
     let mut policy = Policy::default();
-    let mut b = Block::default();
+    let mut b = Block {
+        code: std::mem::take(&mut graph.code),
+        ..Block::default()
+    };
     while p.peek() != "<end>" {
         let op = p.take();
         match op.text.as_str() {
@@ -325,13 +338,8 @@ pub fn parse(source: &str) -> Result<(Program, Policy)> {
             policy.scopes[i].known.extend(known);
         }
     }
-    Ok((
-        Program {
-            code: b.code,
-            releases: Vec::new(),
-        },
-        policy,
-    ))
+    graph.code = b.code;
+    Ok(policy)
 }
 
 #[cfg(test)]

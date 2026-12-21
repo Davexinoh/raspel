@@ -8,7 +8,9 @@ Suppose two applications can each ask one age question. A linked group has a lif
 
 This implementation uses a Rust interpreter, a symbolic admission check and local recipient mailboxes. The host owns the runtime directory and the CLI. A Raspel program can propose a release. It has no primitive for writing to a file, starting another process, or sending a network message directly.
 
-> Use synthetic data. The runtime stores its policy, immutable inputs, approved source and committed mailbox records in plaintext in a private directory. The host can read every record. The prototype has no recipient authentication, encrypted storage, confirmed remote delivery or rollback protection.
+The model below describes the default fixed inputs. The [changing data extension](changing-data.md) adds an epoch to every observation and approval, and checks a declared transition before replacing the current inputs. See [use cases](use-cases.md) for runnable examples.
+
+> Use synthetic data. The runtime stores its policy, current inputs, approved source and committed mailbox records in plaintext in a private directory. The host can read every record. The prototype has no recipient authentication, encrypted storage, confirmed remote delivery or rollback protection.
 
 The [capability extension](capabilities.md) adds a host grant check before admission and again before publication. The runtime records revocations alongside the state below. Revoking a grant blocks pending uses even when the disclosure generation is unchanged.
 

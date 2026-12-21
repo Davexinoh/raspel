@@ -7,13 +7,13 @@ export const KEYWORDS = new Set([
   "input", "let", "fn", "if", "else", "reveal", "request", "emit", "to", "via", "by", "when",
   // policies
   "assume", "observer", "coalition", "capability", "from", "budget", "datagram",
-  "allow", "knows", "preserve", "max_lift", "weights",
+  "allow", "knows", "preserve", "retain", "values", "of", "max_lift", "weights",
 ]);
 export const TYPES = new Set(["Int", "Bool", "Text"]);
 export const CONSTANTS = new Set(["true", "false"]);
 
 // Statements a Raspel program or policy can open with. Used to recognise Raspel in plain docs fences.
-const OPENERS = new Set(["input", "let", "fn", "reveal", "request", "emit", "assume", "observer", "coalition", "capability", "allow", "preserve", "knows", "#", "//"]);
+const OPENERS = new Set(["input", "let", "fn", "reveal", "request", "emit", "assume", "observer", "coalition", "capability", "allow", "preserve", "retain", "knows", "#", "//"]);
 
 const TOKEN = /("(?:[^"\\]|\\.)*")|((?:\/\/|#).*$)|(\d+(?:\.\d+)?)|([A-Za-z_][A-Za-z0-9_]*)|(\s+)|(>=|<=|==|!=|&&|\|\||->|[-+*/%<>=!;:,.{}()[\]])|(.)/g;
 

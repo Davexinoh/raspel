@@ -1,0 +1,7 @@
+input balance: Int;
+assume balance >= 0 && balance <= 5;
+
+observer shop budget 2;
+allow shop balance >= 2;
+allow shop balance >= 3;
+retain shop 2 values of balance;

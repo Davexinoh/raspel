@@ -1,0 +1,3 @@
+input reading: Int;
+observer operator budget 1;
+allow operator reading >= 80;

@@ -1,0 +1,3 @@
+input reading: Int;
+let hot = reading >= 80;
+reveal hot to operator;

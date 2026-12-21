@@ -1,0 +1,5 @@
+input busy: Bool;
+input title: Text;
+observer agent budget 1;
+allow agent !busy;
+preserve agent title;

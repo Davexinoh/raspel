@@ -128,19 +128,33 @@ pub fn deliver(
         if backend != Backend::Rust || graph.releases.iter().any(|r| r.emit) {
             return Err("invalid specialized backend or effect".into());
         }
-        return evaluate(&graph, &contract, inputs, backend, Some(proof));
+        return evaluate(&graph, &contract, inputs.lines(), backend, Some(proof));
     }
     execute(&graph, &contract, inputs, backend)
 }
 
 fn execute(program: &Program, policy: &Policy, inputs: &str, backend: Backend) -> Result<Mail> {
-    evaluate(program, policy, inputs, backend, None)
+    evaluate(program, policy, inputs.lines(), backend, None)
 }
 
-fn evaluate(
+pub(crate) fn validate_pair(graph: &Program, policy: &Policy, old: &str, new: &str) -> Result<()> {
+    if !graph.releases.is_empty() {
+        return Err("transition cannot release values".into());
+    }
+    evaluate(
+        graph,
+        policy,
+        old.lines().chain(new.lines()),
+        Backend::Rust,
+        None,
+    )
+    .map(|_| ())
+}
+
+fn evaluate<'a>(
     program: &Program,
     policy: &Policy,
-    inputs: &str,
+    mut fields: impl Iterator<Item = &'a str>,
     backend: Backend,
     guard: Option<super::symbolic::SharedGuard>,
 ) -> Result<Mail> {
@@ -164,7 +178,6 @@ fn evaluate(
             .fold(g, usize::max)
             + 1
     });
-    let mut fields = inputs.lines();
     let mut regs = Vec::with_capacity(cut);
     for (idx, inst) in program.code[..cut].iter().enumerate() {
         let value = if inst.op.starts_with("input ") {
@@ -274,7 +287,7 @@ mod tests {
         policy.link(&mut graph, parser(src)?.program()?)?;
         let fast = |inputs: &str| {
             let proof = history.specialize().guard.expect("known to both");
-            evaluate(&graph, &policy, inputs, Backend::Rust, Some(proof))
+            evaluate(&graph, &policy, inputs.lines(), Backend::Rust, Some(proof))
         };
         for inputs in ["false\n1\n", "true\n0\n", "true\n1\n"] {
             assert_eq!(

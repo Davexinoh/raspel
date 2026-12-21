@@ -2,6 +2,7 @@
 //! source has no filesystem or transport operations. Only read emits stdout payloads.
 //! A host-bound datagram is attempted only after a durable reservation.
 mod effects;
+mod transition;
 use super::{
     capability::{self, BoundProgram, Grants},
     eval::{self, Backend, Mail},
@@ -17,6 +18,9 @@ use std::{
     path::Path,
 };
 
+use transition::Timeline;
+
+const EVOLVING: &str = "raspel-runtime-v4-transition1";
 const EFFECTS: &str = "raspel-runtime-v3-effects1";
 const STATE: &str = "state.rruntime";
 // Bump on incompatible semantics as well as incompatible encodings. Old
@@ -27,6 +31,7 @@ const PROCESS: &str = "raspel-runtime-v2-wasm-process1";
 const LEGACY: &str = "raspel-runtime-v1";
 
 struct Operation {
+    epoch: usize,
     id: String,
     source: String,
     // Number of prior commits when this exact source was approved.
@@ -37,6 +42,7 @@ struct Operation {
 }
 
 struct State {
+    timeline: Option<Timeline>,
     backend: Backend,
     routes: Routes,
     rules: String,
@@ -90,7 +96,12 @@ impl State {
         if !self.routes.is_empty() {
             writeln!(out, "{EFFECTS}")?;
         }
-        writeln!(out, "{version}")?;
+        if let Some(t) = &self.timeline {
+            writeln!(out, "{EVOLVING}\n{}", t.epoch)?;
+            frame(out, &t.edge)?;
+        } else {
+            writeln!(out, "{version}")?;
+        }
         frame(out, &self.rules)?;
         frame(out, &self.inputs)?;
         if !self.routes.is_empty() {
@@ -102,6 +113,9 @@ impl State {
         }
         writeln!(out, "{}", self.ops.len())?;
         for op in &self.ops {
+            if self.timeline.is_some() {
+                writeln!(out, "{}", op.epoch)?;
+            }
             writeln!(out, "{}\n{}\n{}", op.id, op.at, op.keep)?;
             frame(out, &op.source)?;
             if !self.routes.is_empty() {
@@ -128,14 +142,22 @@ impl State {
         let header = r.line()?;
         let external = header == EFFECTS;
         let version = if external { r.line()? } else { header };
-        if external && version == LEGACY {
+        if external && matches!(version, LEGACY | EVOLVING) {
             return Err(invalid());
         }
         let backend = match version {
-            MAGIC | LEGACY => Backend::Rust,
+            MAGIC | LEGACY | EVOLVING => Backend::Rust,
             WASM => Backend::Wasm,
             PROCESS => Backend::WasmProcess,
             _ => return Err(invalid()),
+        };
+        let timeline = if version == EVOLVING {
+            Some(Timeline {
+                epoch: r.number()?,
+                edge: r.text()?,
+            })
+        } else {
+            None
         };
         let rules = r.text()?;
         let inputs = r.text()?;
@@ -166,7 +188,18 @@ impl State {
         let mut ops = Vec::new();
         let mut ids = HashSet::new();
         let mut generation = 0;
+        let mut last_epoch = 0;
         for _ in 0..r.number()? {
+            let epoch = if let Some(t) = &timeline {
+                let n = r.number()?;
+                if n < last_epoch || n > t.epoch {
+                    return Err(invalid());
+                }
+                n
+            } else {
+                0
+            };
+            last_epoch = epoch;
             let id = r.line()?;
             if !valid_id(id) || !ids.insert(id) {
                 return Err(invalid());
@@ -200,6 +233,7 @@ impl State {
                 Some(mail)
             };
             ops.push(Operation {
+                epoch,
                 id: id.into(),
                 at,
                 keep,
@@ -215,6 +249,7 @@ impl State {
             effects::validate_receipts(&routes, &ops)?;
         }
         Ok(Self {
+            timeline,
             routes,
             backend,
             rules,
@@ -222,6 +257,10 @@ impl State {
             revoked,
             ops,
         })
+    }
+
+    fn epoch(&self) -> usize {
+        self.timeline.as_ref().map_or(0, |t| t.epoch)
     }
 
     fn generation(&self) -> usize {
@@ -267,12 +306,14 @@ struct Basis {
     backend: Backend,
     at: usize,
     rules: String,
-    history: Vec<String>,
+    timeline: Option<Timeline>,
+    history: Vec<(usize, String)>,
 }
 
 impl Basis {
     fn from_state(state: &State) -> Self {
         Self {
+            timeline: state.timeline.clone(),
             backend: state.backend,
             routes: state.routes.clone(),
             at: state.generation(),
@@ -280,16 +321,19 @@ impl Basis {
             history: state
                 .ops
                 .iter()
-                .filter(|op| op.mail.is_some() && op.keep)
-                .map(|op| op.source.clone())
+                .filter(|op| op.mail.is_some() && (state.timeline.is_some() || op.keep))
+                .map(|op| (op.epoch, op.source.clone()))
                 .collect(),
         }
     }
 
     fn authorize(&self, source: &str, specialize: bool) -> Result<(bool, bool, HistoryPlan)> {
+        if let Some(t) = &self.timeline {
+            return Ok((t.verify(self, Some(source))?, true, HistoryPlan::default()));
+        }
         let extension = session::Extension::link(
             &self.rules,
-            self.history.iter().map(String::as_str),
+            self.history.iter().map(|(_, s)| s.as_str()),
             Some(source),
         )?;
         let plan = if specialize {
@@ -334,6 +378,9 @@ fn submit(
     let mut tries = 0;
     loop {
         let (lock, mut state) = load(dir)?;
+        if specialize && state.timeline.is_some() {
+            return Err("--specialize-known requires fixed inputs".into());
+        }
         if specialize && (state.backend != Backend::Rust || !state.routes.is_empty()) {
             return Err(
                 "--specialize-known requires a Rust runtime without external effects".into(),
@@ -357,7 +404,7 @@ fn submit(
                     "--specialize-known requires a fresh run, use commit for a prepared ID".into(),
                 );
             }
-            if old.at != state.generation() {
+            if old.at != state.generation() || old.epoch != state.epoch() {
                 return Err("stale approval: history advanced, submit under a new ID".into());
             }
         }
@@ -396,6 +443,7 @@ fn submit(
                 .any(|o| o.receipt.is_some() && o.source == src)
         {
             let op = Operation {
+                epoch: state.epoch(),
                 id: id.into(),
                 source: src.to_owned(),
                 at: state.generation(),
@@ -409,6 +457,7 @@ fn submit(
         if let Some((proved, keep, plan)) = approval.take() {
             if proved == basis {
                 let op = Operation {
+                    epoch: state.epoch(),
                     id: id.into(),
                     source: src.to_owned(),
                     at: basis.at,
@@ -455,6 +504,7 @@ fn init(
     strict: bool,
     backend: Backend,
     sockets: Vec<(String, String)>,
+    edge: Option<String>,
 ) -> Result<bool> {
     let rules = read(policy_path)?;
     let (graph, contract) = policy::parse(&rules)?;
@@ -463,17 +513,29 @@ fn init(
     }
     // An absolute floor must already hold before the first operation.
     // Check every possible baseline without reading a concrete input.
-    if contract.scopes.iter().any(|s| !s.minimums.is_empty())
+    if (edge.is_some() || contract.scopes.iter().any(|s| !s.minimums.is_empty()))
         && !super::symbolic::verify(&graph, &contract, false, false)?
     {
         eprintln!("DENIED | minimum not met at baseline");
         return Ok(false);
     }
+    let timeline = if let Some(edge) = edge {
+        if backend != Backend::Rust
+            || !sockets.is_empty()
+            || contract.scopes.iter().any(|s| s.datagram_limit.is_some())
+        {
+            return Err("transitions require the Rust mailbox runtime".into());
+        }
+        Some(Timeline::new(&rules, edge, (&graph, &contract))?)
+    } else {
+        None
+    };
     let routes = effects::bind(&contract, sockets)?;
     backend.probe()?;
     let inputs = io::read_to_string(io::stdin()).map_err(|_| "expected UTF-8 input")?;
     eval::validate(&graph, &contract, &inputs)?;
     let state = State {
+        timeline,
         routes,
         backend,
         rules,
@@ -484,7 +546,11 @@ fn init(
     let _lock = storage::create(dir)
         .map_err(|e| format!("runtime requires a new private directory: {e}"))?;
     state.save(dir)?;
-    eprintln!("INITIALIZED | fixed inputs, local plaintext storage");
+    if state.timeline.is_some() {
+        eprintln!("INITIALIZED | epoch=0, local plaintext storage");
+    } else {
+        eprintln!("INITIALIZED | fixed inputs, local plaintext storage");
+    }
     Ok(true)
 }
 
@@ -507,11 +573,16 @@ pub fn driver(args: &[String]) -> Result<bool> {
             let mut strict = false;
             let mut backend = None;
             let mut sockets = vec![];
+            let mut edge = None;
             let mut rest = flags;
             while !rest.is_empty() {
                 match rest {
                     [flag, tail @ ..] if flag == "--require-capabilities" && !strict => {
                         strict = true;
+                        rest = tail;
+                    }
+                    [flag, path, tail @ ..] if flag == "--transition" && edge.is_none() => {
+                        edge = Some(read(path)?);
                         rest = tail;
                     }
                     [flag, name, path, tail @ ..] if flag == "--socket" => {
@@ -536,6 +607,7 @@ pub fn driver(args: &[String]) -> Result<bool> {
                 strict,
                 backend.unwrap_or(Backend::Rust),
                 sockets,
+                edge,
             );
         }
     }
@@ -544,6 +616,12 @@ pub fn driver(args: &[String]) -> Result<bool> {
     };
     let dir = Path::new(dir);
     match (cmd.as_str(), rest) {
+        ("advance", [expected]) => {
+            return transition::advance(
+                dir,
+                expected.parse().map_err(|_| "expected an epoch number")?,
+            );
+        }
         ("prepare" | "run", [id, path, args @ ..]) => {
             let specialize =
                 cmd == "run" && args.first().is_some_and(|arg| arg == "--specialize-known");
@@ -580,7 +658,7 @@ pub fn driver(args: &[String]) -> Result<bool> {
             for op in state
                 .ops
                 .iter()
-                .filter(|o| o.mail.is_none() && o.at == generation)
+                .filter(|o| o.mail.is_none() && o.at == generation && o.epoch == state.epoch())
             {
                 let (mut graph, mut contract) = policy::parse(&state.rules)?;
                 contract.link(&mut graph, super::parser(&op.source)?.program()?)?;
@@ -592,6 +670,9 @@ pub fn driver(args: &[String]) -> Result<bool> {
             }
             let stale = state.ops.len() - generation - prepared - blocked;
             eprintln!("RUNTIME | committed={generation} prepared={prepared} stale={stale} blocked={blocked} revoked={} backend={}",state.revoked.len(), state.backend.name());
+            if let Some(t) = &state.timeline {
+                eprintln!("TIMELINE | epoch={}", t.epoch);
+            }
             state.effect_status();
             Ok(true)
         }
@@ -635,6 +716,7 @@ mod tests {
     #[test]
     fn snapshot_is_framed_and_fails_on_truncation() {
         let state = State {
+            timeline: None,
             backend: Backend::Wasm,
             routes: Routes::new(),
             inputs: "αβ\n".into(),
@@ -642,6 +724,7 @@ mod tests {
             revoked: BTreeSet::new(),
             ops: vec![
                 Operation {
+                    epoch: 0,
                     id: "accepted".into(),
                     source: "program\n".into(),
                     at: 0,
@@ -650,6 +733,7 @@ mod tests {
                     mail: Some(Mail::from([("a".into(), "false\nabsent\n".into())])),
                 },
                 Operation {
+                    epoch: 0,
                     id: "candidate".into(),
                     source: "second".into(),
                     at: 1,

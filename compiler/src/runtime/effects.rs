@@ -333,6 +333,7 @@ mod tests {
             let path = dir.join("s").to_str().unwrap().to_owned();
             let routes = bind(&policy::parse(RULES).unwrap().1, vec![("c".into(), path)]).unwrap();
             let mut state = State {
+                timeline: None,
                 backend: Backend::Rust,
                 routes,
                 rules: RULES.into(),
@@ -341,6 +342,7 @@ mod tests {
                 ops: vec![],
             };
             let op = Operation {
+                epoch: 0,
                 id: "id".into(),
                 source: SOURCE.into(),
                 at: 0,

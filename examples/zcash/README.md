@@ -53,6 +53,10 @@ cd examples/zcash
 
 Expect two allowed programs and one denial, with exit status 1. The denied program contributes nothing to the next check. The compiler counts intervals bounded by the prices. It does not enumerate half a billion balances.
 
+## What if the allocation changes?
+
+The [top-up example](../../docs/changing-data.md) models six possible balances over time. It shows how a question today can expose yesterday’s balance. This ZEC demo keeps its allocation fixed. Its 50-million-value floor exceeds the general solver limit for coupled balances.
+
 ## Boundaries for a real wallet
 
 The [minimum support rule](../../docs/minimum-support.md) counts possible amounts within a declared domain. It cannot hide data already public on a chain, protect against timing and external priors, certify ownership, guarantee equal probabilities or guarantee transaction success. No wallet SDK or chain is connected. The host stores synthetic inputs and mail in plaintext.

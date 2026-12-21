@@ -1,0 +1,4 @@
+input balance: Int;
+input price: Int;
+let covered = balance >= price;
+reveal covered to merchant;

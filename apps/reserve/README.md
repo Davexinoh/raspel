@@ -13,32 +13,32 @@ node apps/reserve/server.mjs
 
 Open the printed loopback address. Use one tab. Set `RASPELC` to the full path to an alternative compiler or `RASPEL_Z3` to the solver path if necessary. Ctrl+C shuts down the demo and removes its temporary history.
 
-The initial example uses a synthetic $215 spending limit. The default [retention rule](protect.rpl) keeps at least 51 spending limits possible for the two shops together. Click **Store**, **Partner** at $240, then **Match the store**. Open **View code** to inspect the exact sources used by the runtime.
+The initial example uses a synthetic \$215 spending limit. The default [retention rule](protect.rpl) keeps at least 51 spending limits possible for the two shops together. Click **Store**, **Partner** at \$240, then **Match the store**. Open **View code** to inspect the exact sources used by the runtime.
 
 | Action | Recipient receives | What the pair can infer |
 | --- | --- | --- |
-| Store asks about $180 | Yes | The limit is $180–$500. |
-| Partner asks about $240 | No answer | The limit is still $180–$500. |
-| Partner matches $180 | Yes | The pair still knows only $180–$500. |
+| Store asks about \$180 | Yes | The limit is \$180–\$500. |
+| Partner asks about \$240 | No answer | The limit is still \$180–\$500. |
+| Partner matches \$180 | Yes | The pair still knows only \$180–\$500. |
 | Partner repeats that match | Yes | Even the individual recipient can derive the answer. Proof reuse applies. |
 
 Change the prices, or start over and try the partner first. A negative answer spends the same budget as a positive one.
 
 ## Why the second question is different
 
-On the domain of whole-dollar limits from $0 to $500, each question by itself divides the possibilities into two groups. If the shops could combine both answers, the pair would distinguish three groups.
+On the domain of whole-dollar limits from \$0 to \$500, each question by itself divides the possibilities into two groups. If the shops could combine both answers, the pair would distinguish three groups.
 
-| Possible limit | Fits $180 | Fits $240 |
+| Possible limit | Fits \$180 | Fits \$240 |
 | --- | --- | --- |
-| $0–$179 | No | No |
-| $180–$239 | Yes | No |
-| $240–$500 | Yes | Yes |
+| \$0–\$179 | No | No |
+| \$180–\$239 | Yes | No |
+| \$240–\$500 | Yes | Yes |
 
 [The policy](rules.rpl) allows both facts for the pair, but its one-bit lifetime budget permits at most two joint transcripts. The proof ranges over all inputs. The decision to deny the second price is the same even for someone whose first answer was no. The matching price can go through because it creates no new distinction for the pair. A first match can still teach the partner something, so the solver checks that recipient separately.
 
 ## Protect the smallest group
 
-A one-bit budget allows two outcomes, even when one outcome reveals the exact spending limit. A yes to a $500 offer identifies $500 as the only possible limit. Reserve adds this rule by default.
+A one-bit budget allows two outcomes, even when one outcome reveals the exact spending limit. A yes to a \$500 offer identifies \$500 as the only possible limit. Reserve adds this rule by default.
 
 ```raspel
 retain network 51 values of limit;
@@ -46,9 +46,9 @@ retain network 51 values of limit;
 
 For every possible history of answers shared by the shops, at least 51 distinct values of `limit` must remain consistent with that history. Raspel checks the rule before releasing an answer. It counts possible dollar amounts. It makes no claim about how many buyers have those limits or how likely each amount is.
 
-For a first offer of $t$ dollars, there are $t$ possible limits below the price and $501-t$ at or above it. Both counts must be at least 51, so the first offer can range from $51 through $450.
+For a first offer of $t$ dollars, there are $t$ possible limits below the price and $501-t$ at or above it. Both counts must be at least 51, so the first offer can range from \$51 through \$450.
 
-Try a $500 limit, a $450 store price and a $500 partner price. Ask **Partner** first. The request is blocked, leaving all 501 possibilities. **Store** can still get a yes, leaving exactly 51 possibilities from $450 through $500. Repeating **Partner** leaves those 51 intact. Reset with the checkbox cleared and ask **Partner** first again to see what one bit alone can reveal.
+Try a \$500 limit, a \$450 store price and a \$500 partner price. Ask **Partner** first. The request is blocked, leaving all 501 possibilities. **Store** can still get a yes, leaving exactly 51 possibilities from \$450 through \$500. Repeating **Partner** leaves those 51 intact. Reset with the checkbox cleared and ask **Partner** first again to see what one bit alone can reveal.
 
 ## Write the decision once
 

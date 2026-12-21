@@ -1,6 +1,6 @@
 # Raspel compiler
 
-[Reserve demo](../apps/reserve) · [Wallet example](../examples/zcash) · [Minimum support](../docs/minimum-support.md) · [Developer alpha](../docs/alpha.md) · [Native backend](../docs/native.md) · [Symbolic disclosure](../docs/symbolic.md) · [Type and effect calculus](../docs/type-effects.md) · [Source grammar](#grammar) · [Examples](../examples/symbolic)
+[Use cases](../docs/use-cases.md) · [Changing data](../docs/changing-data.md) · [Reserve demo](../apps/reserve) · [Wallet example](../examples/zcash) · [Minimum support](../docs/minimum-support.md) · [Developer alpha](../docs/alpha.md) · [Native backend](../docs/native.md) · [Symbolic disclosure](../docs/symbolic.md) · [Type and effect calculus](../docs/type-effects.md) · [Source grammar](#grammar) · [Examples](../examples/symbolic)
 
 The Rust compiler checks what each recipient can learn from a program's outputs. A separate policy defines the inputs, legal values, recipients, permitted facts and budgets. The same `.ras` source can also run against the finite reference model.
 
@@ -10,7 +10,7 @@ The Rust compiler checks what each recipient can learn from a program's outputs.
 | Build a native executable for new inputs | `raspelc build` | `.rpl` predicates, signed 64-bit integers | Rust toolchain, native linker and Z3 |
 | Emit a C-callable object or inspect LLVM IR | `raspelc object`, `raspelc llvm` | Bool and Int slots | Rust and Z3, plus Clang for objects |
 | Check programs across runs | `raspelc session` | Saved policy and retained programs | Rust 1.89+ and Z3 |
-| Enforce releases locally | `raspelc runtime` | Fixed inputs and recipient mailboxes | Unix, Rust 1.89+ and Z3 for new proofs |
+| Enforce releases locally | `raspelc runtime` | Fixed or changing inputs and recipient mailboxes | Unix, Rust 1.89+ and Z3 for new proofs |
 | Inspect typed registers | `raspelc PROGRAM.ras` | Source only | Rust toolchain |
 | Simulate cases or check posterior lift | `python3 raspelc.py` | `.rsp` finite model | Python 3.9+ and Rust toolchain |
 
@@ -69,7 +69,7 @@ The [native optimizer](../docs/native.md) proves that a simpler authorized predi
 
 ## Local runtime
 
-`raspelc runtime` runs verified programs on one fixed input tuple and commits the resulting messages to local mailboxes. The runtime and solver use the same typed register graph and signed 64-bit domain. Use Rust 1.89+, a Unix host with local file locking, and Z3 on your PATH or in `RASPEL_Z3`.
+`raspelc runtime` commits verified answers to local mailboxes. Inputs stay fixed by default. For changing data, initialize with `runtime init --transition EDGE.rpt POLICY.rpl NEW_DIR` and supply each new tuple on stdin to `runtime advance DIR EXPECTED_EPOCH`. Epochs start at zero. A successful advance invalidates outstanding approvals and preserves committed observations and lifetime budgets. The [worked example](../docs/changing-data.md) uses the Rust mailbox backend. The runtime and solver use the same typed register graph and signed 64-bit domain. Use Rust 1.89+, a Unix host with local file locking, and Z3 on your PATH or in `RASPEL_Z3`.
 
 **Use synthetic inputs only.** The private runtime directory stores plaintext inputs, source and messages. The CLI is for the trusted operator. The recipient argument selects a mailbox and provides no authentication.
 

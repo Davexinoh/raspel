@@ -45,6 +45,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_runtime.py' -v
           python3 -m unittest discover -s tests -p 'test_language.py' -v
           python3 -m unittest discover -s tests -p 'test_retain.py' -v
+          python3 -m unittest discover -s tests -p 'test_transitions.py' -v
       - name: Check synthetic wallet disclosure
         run: ./examples/zcash/demo.sh
       - name: Exercise Reserve with the release compiler

@@ -1,0 +1,1 @@
+assume next_balance >= prev_balance;
