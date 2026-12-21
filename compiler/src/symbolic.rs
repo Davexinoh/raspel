@@ -121,9 +121,19 @@ impl Problem<'_> {
     fn world(&self, w: usize, universal: bool) -> (String, Vec<String>) {
         let mut pre = String::new();
         let mut constraints = vec![];
+        // Without Text inputs every possible string originates at a literal.
+        // Assign IDs in register order, identically in every world (including
+        // the universal preservation copy). Only equality and select use Text.
+        let closed_text = !self
+            .policy
+            .inputs
+            .iter()
+            .any(|&r| self.program.code[r].ty == Ty::Text);
+        let mut labels = std::collections::HashMap::new();
         for (r, i) in self.program.code.iter().enumerate() {
             let name = reg(w, r);
-            let ty = sort(i.ty);
+            let atom = closed_text && i.ty == Ty::Text;
+            let ty = if atom { "Int" } else { sort(i.ty) };
             if universal {
                 write!(pre, "({name} {ty}) ").unwrap()
             } else {
@@ -135,6 +145,10 @@ impl Problem<'_> {
                         "(<= (- 9223372036854775808) {name} 9223372036854775807)"
                     ));
                 }
+            } else if atom && i.op.starts_with("const ") {
+                let next = labels.len();
+                let id = labels.entry(i.op.as_str()).or_insert(next);
+                constraints.push(format!("(= {name} {id})"));
             } else {
                 constraints.push(format!("(= {name} {})", term(i, w)));
             }

@@ -737,6 +737,35 @@ class Symbolic(unittest.TestCase):
                 self.assertEqual(f([reading, pivot, 20], 16), expected + [1, reading < 16])
         f([21, 0, 20], 16, code=2)
 
+    def test_closed_text_labels_have_exact_width_and_preservation(self):
+        # Seven transcript classes over eight rows. Encoding the labels
+        # as SMT strings exhausted the timeout on a five-copy query.
+        prefix = "input x: Bool; input y: Bool; input z: Bool; "
+        rules = prefix + "observer r budget 2; allow r x; allow r y; allow r z;"
+        src = prefix + """
+            reveal if z { if z { if y { "green" } else { "blue" } }
+                          else { if x { "white" } else { "white" } } }
+                   else { if x { if x { "white" } else { "green" } }
+                          else { if y { "green" } else { "white" } } } to r;
+            reveal if y { if y { if z { "green" } else { "blue" } } else { "green" } }
+                   else { if x { if z { "blue" } else { "blue" } }
+                          else { if y { "green" } else { "green" } } } to r;
+            reveal if y { if x { if z { "red" } else { "white" } } else { "green" } }
+                   else { if y { "green" } else { if y { "blue" } else { "white" } } } to r;
+        """
+        self.assertIn("5 distinct transcripts", self.invoke(rules, src, 1, math=True))
+        self.invoke(rules.replace("budget 2", "budget 3"), src)
+        protect = rules + ' preserve r if x { "alpha" } else { "beta" };'
+        self.invoke(protect, prefix + 'reveal if y { "alpha" } else { "beta" } to r;')
+        self.assertIn("DENY r | preserve", self.invoke(
+            protect, prefix + 'reveal if x { "beta" } else { "alpha" } to r;', 1))
+
+    def test_free_text_can_differ_from_all_literals(self):
+        prefix = "input t: Text; "
+        rules = prefix + 'assume t != "A" && t != "B"; observer r budget 0;'
+        self.invoke(rules, prefix + 'reveal t == "A" to r;')
+        self.assertIn("DENY r | authority", self.invoke(rules, prefix + "reveal t to r;", 1))
+
     def test_finite_branch_results_over_unbounded_inputs(self):
         prefix = "input x: Int; "
         rules = prefix + "observer r budget 5; allow r x;"
