@@ -243,6 +243,22 @@ impl Problem<'_> {
             return Ok(true);
         }
         let baseline = equal(&s.known, 0, 1);
+        // A requester can only choose a question from its own earlier
+        // observations. Even an authorized answer cannot justify asking itself.
+        // Groups follow all their members in policy order. A group may
+        // observe a request but may never make the choice for a member.
+        for gate in s.gates.iter().filter(|g| g.request && s.members.is_empty()) {
+            let mut prior = s.known.clone();
+            prior.extend_from_slice(&s.trace[..gate.prefix]);
+            let decision = &s.trace[gate.prefix..=gate.prefix];
+            if let Some(w) = self.distinct_traces(&prior, decision, 2, true)? {
+                println!(
+                    "DENY {} | strategy at line {}: identical prior knowledge, different request decisions\n{w}",
+                    s.name, gate.line
+                );
+                return Ok(false);
+            }
+        }
         let same_trace = equal(&s.trace, 0, 1);
         let bad = vec![
             baseline.clone(),
@@ -250,6 +266,23 @@ impl Problem<'_> {
             format!("(not {same_trace})"),
         ];
         if let Some(w) = self.query(2, bad, true)? {
+            // A missing message alone can be the witness, even if every
+            // transmitted payload is a constant.
+            for gate in &s.gates {
+                let tag = s.trace[gate.prefix];
+                let presence = vec![
+                    baseline.clone(),
+                    equal(&s.allowed, 0, 1),
+                    format!("(not {})", equal(&[tag], 0, 1)),
+                ];
+                if let Some(pair) = self.query(2, presence, true)? {
+                    println!(
+                        "DENY {} | authority at line {}: presence versus silence reveals a forbidden distinction\n{pair}",
+                        s.name, gate.line
+                    );
+                    return Ok(false);
+                }
+            }
             println!(
                 "DENY {} | authority: same baseline and permission, different outputs\n{w}",
                 s.name
@@ -273,7 +306,18 @@ impl Problem<'_> {
                 })
                 .fold(0, u64::saturating_add)
         };
-        let bound = width(&s.trace).min(width(&s.allowed));
+        // For fixed baseline, earlier columns uniquely determine each
+        // validated request tag. A coalition can reconstruct its member's
+        // prefix too. Remove just those positions from the static bound,
+        // keeping the tags in every exact query and in stored histories.
+        let mut charged = Vec::with_capacity(s.trace.len());
+        let mut start = 0;
+        for gate in s.gates.iter().filter(|g| g.request) {
+            charged.extend_from_slice(&s.trace[start..gate.prefix]);
+            start = gate.prefix + 1;
+        }
+        charged.extend_from_slice(&s.trace[start..]);
+        let bound = width(&charged).min(width(&s.allowed));
         let method = if bound <= s.budget.into() {
             format!("static bound <= {bound} bits")
         } else {
@@ -317,7 +361,7 @@ impl Problem<'_> {
         println!(
             "PASS {} | releases={} | {} | protected={}",
             s.name,
-            s.trace.len(),
+            s.trace.len() - s.gates.len(),
             method,
             s.protected.len()
         );

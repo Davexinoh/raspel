@@ -104,6 +104,7 @@ impl History {
                 // scope. Recheck that smaller representative, even on a replay.
                 for (scope, n) in contract.scopes.iter_mut().zip(prior) {
                     scope.trace.truncate(n);
+                    scope.gates.retain(|gate| gate.prefix < n);
                 }
                 graph.code.truncate(size.0);
                 graph.releases.truncate(size.1);

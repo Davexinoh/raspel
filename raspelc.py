@@ -8,7 +8,9 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from typing import Optional
 
+from check import split
 from raspel import Model
 
 MANIFEST = Path(__file__).resolve().parent / "compiler/Cargo.toml"
@@ -22,6 +24,9 @@ class Effect:
     receiver: str
     reg: int
     values: tuple
+    guard: Optional[int] = None
+    decisions: tuple = ()
+    request: bool = False
 
 
 def frontend(source):
@@ -58,10 +63,17 @@ def lower(ir, model):
     n = len(model.worlds)
     for row in ir.splitlines():
         where, ty, op, operands = row.split(" ", 3)
-        if ty == "reveal":
-            if operands not in model.initial:
-                raise ValueError(f"line {where}: unknown individual recipient {operands!r}")
-            effects.append(Effect(int(where), operands, int(op), registers[int(op)]))
+        if ty in ("reveal", "request"):
+            receiver, *extra = operands.split()
+            if receiver not in model.initial:
+                raise ValueError(f"line {where}: unknown individual recipient {receiver!r}")
+            guard = int(extra[0]) if extra else None
+            decisions = registers[guard] if guard is not None else (True,) * n
+            # None is outside the language's three payload types.
+            values = tuple(v if visible else None
+                           for v, visible in zip(registers[int(op)], decisions))
+            effects.append(Effect(int(where), receiver, int(op), values, guard,
+                                  decisions, ty == "request"))
             continue
         if op == "input":
             if operands not in model.views:
@@ -96,8 +108,16 @@ def check_effects(model, effects):
     """Start from the declared baseline and validate every prefix."""
     state, log = model.initial, []
     for event in effects:
+        if event.request:
+            pair = split(state[event.receiver], event.decisions)
+            if pair:
+                a, b = (model.worlds[i] for i in pair)
+                log.append(f"line {event.line}: DENY {event.receiver} | strategy: "
+                           f"cannot distinguish {a} and {b} before the request")
+                return False, "\n".join(log)
         state, ok, report = model.observe(state, event.values, [event.receiver])
-        log.append(f"line {event.line}: reveal r{event.reg} to {event.receiver}\n{report}")
+        kind = "request" if event.request else "reveal"
+        log.append(f"line {event.line}: {kind} r{event.reg} to {event.receiver}\n{report}")
         if not ok:
             return False, "\n".join(log)
     return True, "\n".join(log)
@@ -110,7 +130,11 @@ def build_native(path, model, effects, rust):
     n = len(model.worlds)
     lines = ["#![allow(unused_variables)]", "fn simulate(row: usize) {", *rust]
     for e in effects:
+        if e.guard is not None:
+            lines.append(f"if r{e.guard} {{")
         lines.append(f'println!("{e.receiver}\\t{{}}", r{e.reg});')
+        if e.guard is not None:
+            lines.append("}")
     lines += ["}", "fn main() {",
               "let arg = std::env::args().nth(1).unwrap_or_default();",
               f'if arg == "--all" {{ for i in 0..{n} {{simulate(i)}} return; }}',
@@ -125,7 +149,7 @@ def build_native(path, model, effects, rust):
         trace = subprocess.check_output([str(binary), "--all"])
         expected = "".join(
             f"{e.receiver}\t{str(e.values[i]).lower() if type(e.values[i]) is bool else e.values[i]}\n"
-            for i in range(n) for e in effects)
+            for i in range(n) for e in effects if e.values[i] is not None)
         if trace != expected.encode("utf-8"):
             raise ValueError("native trace mismatch, refusing to install output")
         os.link(binary, path)

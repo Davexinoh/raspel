@@ -1,0 +1,5 @@
+input score: Int;
+let high = score >= 50;
+reveal high to coach;
+request score >= 75 by coach when high;
+request score >= 25 by coach when !high;

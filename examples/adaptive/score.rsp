@@ -1,0 +1,5 @@
+worlds           zero   low    middle    upper    top
+view score       0      10     40        60       90
+view band        a      a      b         c        d
+observer coach budget 2
+  allow band

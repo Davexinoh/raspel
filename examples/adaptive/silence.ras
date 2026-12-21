@@ -1,0 +1,3 @@
+input score: Int;
+stop when score < 10;
+reveal "ready" to coach;

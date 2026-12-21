@@ -1,0 +1,2 @@
+input score: Int;
+request score >= 75 by coach when score >= 50;

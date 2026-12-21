@@ -2,6 +2,8 @@
 
 **Design note 01** · [Run the compiler](../compiler/README.md) · [Baseline semantics](../paper/foundations.md)
 
+This note develops the unconditional core. [Adaptive disclosure](adaptive.md) extends the effect with guarded messages, stops and recipient decisions.
+
 What is the smallest useful effect of a computation that may disclose information? Consider three expressions.
 
 ```text

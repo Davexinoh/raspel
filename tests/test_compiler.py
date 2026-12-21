@@ -87,3 +87,29 @@ reveal if same { north } else { !north } to courier;
         result = self.build(f)
         self.assertEqual(result.returncode, 1)
         self.assertIn("NW and NE", result.stdout)
+
+    def test_adaptive_finite_build_and_strategy_denial(self):
+        model = ROOT / "examples/adaptive/score.rsp"
+        standalone = self.build("../adaptive/followup.ras", model)
+        self.assertEqual(standalone.returncode, 1, standalone.stderr)
+        self.assertIn("strategy", standalone.stdout)
+        silence = self.build("../adaptive/silence.ras", model)
+        self.assertEqual(silence.returncode, 1, silence.stderr)
+        self.assertIn("zero and low", silence.stdout)
+        accepted = self.build("../adaptive/score.ras", model)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertEqual(subprocess.check_output([self.binary, "--all"], text=True),
+                         "coach\tfalse\ncoach\tfalse\n" + "".join(
+                             f"coach\t{a}\ncoach\t{b}\n"
+                             for a, b in itertools.product(("false", "true"), repeat=2)))
+
+    def test_finite_absence_is_distinct_from_false(self):
+        src = self.work / "silence.ras"
+        src.write_text("input east: Bool; reveal false to courier when east;")
+        result = self.build(src)
+        self.assertEqual(result.returncode, 1, result)
+        self.assertFalse(self.binary.exists())
+        src.write_text("input east: Bool; stop when true; reveal east to courier;")
+        result = self.build(src)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(subprocess.check_output([self.binary, "--all"]), b"")

@@ -112,6 +112,13 @@ struct Block {
 }
 
 impl Block {
+    fn conjunction(&mut self, line: usize, prior: Option<Reg>, guard: Reg) -> Reg {
+        match prior {
+            None => guard,
+            Some(prev) => self.emit(line, Ty::Bool, "&&", vec![prev.id, guard.id]),
+        }
+    }
+
     fn emit(&mut self, at: usize, ty: Ty, op: &str, args: Vec<usize>) -> Reg {
         let id = self.code.len();
         self.code.push(Inst {
@@ -135,6 +142,8 @@ struct Release {
     line: usize,
     reg: usize,
     receiver: String,
+    enabled: Option<usize>,
+    request: bool,
 }
 
 #[derive(Default)]
@@ -154,7 +163,9 @@ impl Program {
             records.push(output);
         }
         for e in &self.releases {
-            records.push(format!("{} reveal {} {}", e.line, e.reg, e.receiver));
+            let op = if e.request { "request" } else { "reveal" };
+            let guard = e.enabled.map(|id| format!(" {id}")).unwrap_or_default();
+            records.push(format!("{} {op} {} {}{guard}", e.line, e.reg, e.receiver));
         }
         records.join("\n")
     }
@@ -319,17 +330,52 @@ impl Parser {
     fn program(mut self) -> Result<Program> {
         let mut main = Block::default();
         let mut releases = vec![];
+        let mut active = None;
         while self.peek() != "<end>" {
             let kind = self.take();
-            if kind.text == "reveal" {
-                let value = self.expr(&mut main, 0, 0)?;
-                self.expect("to")?;
-                let receiver = self.name()?;
+            if kind.text == "stop" {
+                self.expect("when")?;
+                let test = self.expr(&mut main, 0, 0)?;
+                require(&kind, test.ty, Ty::Bool)?;
                 self.expect(";")?;
+                let continues = main.emit(kind.line, Ty::Bool, "!", vec![test.id]);
+                active = Some(main.conjunction(kind.line, active, continues));
+                continue;
+            }
+            if matches!(kind.text.as_str(), "reveal" | "request") {
+                let request = kind.text == "request";
+                let value = self.expr(&mut main, 0, 0)?;
+                self.expect(if request { "by" } else { "to" })?;
+                let receiver = self.name()?;
+                let enabled = if request || self.peek() == "when" {
+                    self.expect("when")?;
+                    let guard = self.expr(&mut main, 0, 0)?;
+                    require(&kind, guard.ty, Ty::Bool)?;
+                    Some(main.conjunction(kind.line, active, guard))
+                } else {
+                    active
+                };
+                self.expect(";")?;
+                // A public slot is an optional value. The separate tag makes
+                // absence distinguishable even from false, zero or empty text.
+                let payload = match enabled {
+                    None => value,
+                    Some(g) => {
+                        let empty = match value.ty {
+                            Ty::Bool => "const false",
+                            Ty::Int => "const 0",
+                            Ty::Text => "const \"\"",
+                        };
+                        let pad = main.emit(kind.line, value.ty, empty, vec![]);
+                        main.emit(kind.line, value.ty, "select", vec![g.id, value.id, pad.id])
+                    }
+                };
                 releases.push(Release {
                     line: kind.line,
-                    reg: value.id,
+                    reg: payload.id,
                     receiver: receiver.text,
+                    enabled: enabled.map(|g| g.id),
+                    request,
                 });
                 continue;
             }
@@ -372,13 +418,13 @@ impl Parser {
                     );
                     continue;
                 }
-                _ => return Err(kind.error("expected input, fn, let or reveal")),
+                _ => return Err(kind.error("expected input, fn, let, reveal, request or stop")),
             };
             self.expect(";")?;
             main.vars.insert(name.text, v);
         }
         if releases.is_empty() {
-            return Err("1:1: program needs at least one reveal".into());
+            return Err("1:1: program needs at least one reveal or request".into());
         }
         Ok(Program {
             code: main.code,
@@ -516,6 +562,17 @@ mod tests {
         ] {
             assert!(compile(s).is_err(), "accepted {s}");
         }
+    }
+
+    #[test]
+    fn guarded_ir_has_an_explicit_tag_and_typed_padding() {
+        let ir = compile("input g: Bool; request 5 by q when g;").unwrap();
+        assert_eq!(
+            ir,
+            "1 Bool input g\n1 Int const 5\n1 Int const 0\n1 Int select 0 1 2\n1 request 3 q 0"
+        );
+        assert!(compile("stop when 5; reveal true to r;").is_err());
+        assert!(compile("request true by r;").is_err());
     }
 
     #[test]

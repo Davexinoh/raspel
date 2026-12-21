@@ -56,7 +56,13 @@ fn main(){
         writeln!(code, "if !r{r} {{ fail() }}").unwrap();
     }
     for e in &program.releases {
+        if let Some(tag) = e.enabled {
+            writeln!(code, "if r{tag} {{").unwrap();
+        }
         writeln!(code, r#"println!("{}\t{{:?}}",r{});"#, e.receiver, e.reg).unwrap();
+        if e.enabled.is_some() {
+            code.push('}');
+        }
     }
     code.push('}');
     code

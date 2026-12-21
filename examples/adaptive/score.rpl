@@ -1,0 +1,6 @@
+input score: Int;
+assume score >= 0 && score <= 100;
+observer coach budget 2;
+allow coach score >= 25;
+allow coach score >= 50;
+allow coach score >= 75;

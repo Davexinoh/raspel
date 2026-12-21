@@ -4,7 +4,7 @@
 
 [raspel.org](https://raspel.org) · [raspel.dev](https://raspel.dev)
 
-[Compiler](compiler/README.md) · [Persistent disclosure](docs/persistent.md) · [Type and effect calculus](docs/type-effects.md) · [Quickstart](#try-raspel) · [Language guide](docs/checker.md) · [Examples](examples) · [Foundations paper](output/pdf/foundations.pdf) · [Read online](paper/foundations.md)
+[Compiler](compiler/README.md) · [Persistent disclosure](docs/persistent.md) · [Adaptive questions](docs/adaptive.md) · [Type and effect calculus](docs/type-effects.md) · [Quickstart](#try-raspel) · [Language guide](docs/checker.md) · [Examples](examples) · [Foundations paper](output/pdf/foundations.pdf) · [Read online](paper/foundations.md)
 
 A program can reveal a secret without ever sending it. Two ordinary answers can give it away.
 

@@ -256,3 +256,110 @@ class Symbolic(unittest.TestCase):
         replay = self.propose(prefix + "reveal x to a;", measure=True)
         self.assertIn("UNCHANGED a | widths before=2 step=1 proposed=2", replay)
         self.assertIn("accepted=3 retained=2", replay)
+
+    def test_adaptive_native_score_bands(self):
+        src = ROOT / "examples/adaptive"
+        path = self.root / "adaptive"
+        rules = (src / "score.rpl").read_text()
+        program = (src / "score.ras").read_text()
+        self.invoke(rules, program, output=path)
+        for n in (0, 24, 25, 49, 50, 74, 75, 100):
+            output = subprocess.check_output([path], input=f"{n}\n", text=True)
+            first = n >= 50
+            next_answer = n >= (75 if first else 25)
+            self.assertEqual(output, f"coach\t{first}\ncoach\t{next_answer}\n".lower())
+        self.assertIn("budget 1", self.invoke(rules.replace("budget 2", "budget 1"), program, 1))
+        self.assertIn("presence versus silence", self.invoke(
+            rules, (src / "silence.ras").read_text(), 1))
+
+    def test_request_uses_prefix_and_individual_knowledge(self):
+        p = ("input flag: Bool; observer a budget 1; allow a flag; "
+             "observer b budget 1; knows b flag; coalition both a b budget 0;")
+        start = "input flag: Bool; "
+        question = "request true by a when flag;"
+        for code in (question, "reveal flag to b; " + question, question + " reveal flag to a;"):
+            self.assertIn("DENY a | strategy", self.invoke(p, start + code, 1))
+        self.invoke(p, start + "reveal !flag to a; " + question)
+        self.invoke(p, start + "request true by b when flag;")
+        self.invoke(p, start + "reveal true to a when flag;")
+        self.invoke(p, start + "stop when true; " + question)
+
+    def test_session_adaptive_prefix_survives_restart_and_compaction(self):
+        demo = ROOT / "examples/adaptive"
+        self.new_session((demo / "score.rpl").read_text())
+        first = (demo / "first.ras").read_text()
+        followup = (demo / "followup.ras").read_text()
+        self.assertIn("strategy", self.propose(followup, 1))
+        self.propose(first)
+        self.assertIn("before=2 step=2 proposed=3", self.propose(followup, measure=True))
+        self.assertIn("accepted=3 retained=2", self.propose(followup))
+        hidden = "input score: Int; request true by coach when score >= 25;"
+        self.assertIn("strategy", self.propose(hidden, 1))
+        program = (demo / "score.ras").read_text()
+        self.assertIn("before=3 step=2 proposed=4", self.propose(program, measure=True))
+        self.assertIn("accepted=5 retained=3", self.propose(hidden))
+        self.assertIn("accepted=5 retained=3", self.session("status", self.state))
+
+    def test_silence_and_typed_defaults_are_distinct(self):
+        prefix = "input x: Bool; "
+        rules = prefix + "observer r budget 1;"
+        for constant in ("false", "0", '""'):
+            self.assertIn("presence versus silence", self.invoke(
+                rules, prefix + f"reveal {constant} to r when x;", 1))
+        self.invoke(rules, prefix + "reveal x to r when false;")
+        self.invoke(rules, prefix + "stop when x; stop when !x; reveal x to r;")
+        # Same value delivered in a different slot is visible in the slot model.
+        self.invoke(rules, prefix + "reveal 0 to r when x; reveal 0 to r when !x;", 1)
+        # Changes on only the absent branch must have no effect.
+        p = "input x: Bool; input data: Text; observer r budget 1; allow r x;"
+        s = ('input x: Bool; input data: Text; '
+             'reveal if x { "ok" } else { data } to r when x;')
+        out = self.root / "masked"
+        self.invoke(p, s, output=out)
+        for flag, expected in (("true", 'r\t"ok"\n'), ("false", "")):
+            self.assertEqual(subprocess.check_output(
+                [out], input=flag + "\nprivate\n", text=True), expected)
+
+    def test_session_silence_combines_across_observers(self):
+        self.new_session((ROOT / "examples/symbolic/team.rpl").read_text())
+        self.propose('input north: Bool; reveal "ok" to facilities when north;')
+        self.assertIn("DENY shared | preserve", self.propose(
+            'input day: Bool; stop when day; reveal "ok" to scheduler;', 1))
+
+    def test_guard_typing_and_request_syntax(self):
+        for s in ("reveal 0 to r when 1;", "request false by r;",
+                  "stop when 1; reveal true to r;", "request 0 by r when unknown;",
+                  "request 0 to r when true;", "reveal true to r when ;"):
+            self.invoke("observer r budget 1;", s, 2)
+
+    def test_adaptive_differential_all_boolean_guards(self):
+        # The oracle builds visible events independently of the compiler's mask.
+        oracle = Model("worlds a b c d\nview x 0 0 1 1\nview y 0 1 0 1\n"
+                       "observer r budget 1\nallow x y\n")
+        prefix = "input x: Bool; input y: Bool; "
+        policy = prefix + "observer r budget 1; allow r x; allow r y;"
+        for bits in range(16):
+            visible = [bool(bits & (1 << i)) for i in range(4)]
+            values = tuple((True, i % 2) if g else (False, None)
+                           for i, g in enumerate(visible))
+            _, ok, _ = oracle.observe(oracle.initial, values, ["r"])
+            a, b, c, d = map(lambda v: str(v).lower(), visible)
+            guard = f"if x {{ if y {{ {d} }} else {{ {c} }} }} else {{ if y {{ {b} }} else {{ {a} }} }}"
+            self.invoke(policy, prefix + f"reveal y to r when {guard};", 0 if ok else 1)
+
+    def test_valid_request_decisions_add_no_width_even_for_coalitions(self):
+        # Static bound 6 avoids a 65-copy query. The wide permission alone
+        # supplies no useful bound on mathematical integers.
+        policy = ("input n: Int; observer a budget 6; allow a n; observer b budget 0; "
+                  "coalition ab a b budget 6; allow ab n;")
+        source = "input n: Int; reveal n >= 1 to a; " + " ".join(
+            f"request n >= {i+1} by a when n >= {i};" for i in range(1, 6))
+        result = self.invoke(policy, source, math=True)
+        self.assertEqual(result.count("static bound <= 6 bits"), 2)
+        self.assertIn("DENY a | strategy", self.invoke(
+            policy, source.replace("when n >= 1;", "when n >= 8;"), 1, math=True))
+        # A sender's guard is a separate decision that can distinguish
+        # absence, a true payload and a false payload.
+        self.assertIn("budget 1", self.invoke(
+            "input a: Bool; input b: Bool; observer r budget 1; allow r a; allow r b;",
+            "input a: Bool; input b: Bool; reveal b to r when a;", 1))

@@ -49,6 +49,40 @@ The first proof covers every pair of nonnegative mathematical integers. The buil
 
 **Runtime boundary.** Supply one UTF-8 line per policy input, in declaration order, then EOF. Accepted values are `true` or `false`, signed decimal integers and raw text. Invalid inputs fail before any releases. The local executable prints every recipient's records to one console. Use synthetic inputs. The executable has no isolated delivery, cross-run history or timing protection.
 
+## Adaptive questions
+
+A program can choose a follow-up question from earlier answers. The [score example](../examples/adaptive/score.ras) learns one of four bands with two delivered answers.
+
+```text
+input score: Int;
+let high = score >= 50;
+reveal high to coach;
+request score >= 75 by coach when high;
+request score >= 25 by coach when !high;
+```
+
+A `request` must be decidable from the requester's own initial knowledge and earlier observations. A sender may use private facts to control `reveal value to recipient when condition;`. Recipients can distinguish a missing reply from a delivered value. A `stop when condition;` suppresses the remaining messages of this program when the condition holds. Each guard must be Boolean.
+
+```sh
+cargo build --offline --locked --manifest-path compiler/Cargo.toml
+c=compiler/target/debug/raspelc
+a=examples/adaptive
+"$c" prove "$a/score.rpl" "$a/score.ras"
+s="$(mktemp -d)/coach"
+"$c" session init "$a/score.rpl" "$s"
+"$c" session step "$s" "$a/first.ras"
+"$c" session step --measure "$s" "$a/followup.ras"
+```
+
+The follow-up is possible after the first answer. In isolation the same request fails, since the coach cannot yet decide whether to ask it. Run these two expected denials separately.
+
+```sh
+"$c" prove "$a/score.rpl" "$a/followup.ras"
+"$c" prove "$a/score.rpl" "$a/silence.ras"
+```
+
+The second program sends only `"ready"`, but its silence distinguishes scores that should stay indistinguishable. The [adaptive semantics](../docs/adaptive.md) explain why. Both simulators print only delivered records. The proof assumes the recipient can identify each expected slot, including omissions.
+
 ## Check multiple programs in one session
 
 The Rust session checker compares a proposed program with earlier programs under one fixed policy. Each command below starts a new process. Use stable Rust 1.89 or newer, a local filesystem with file locking, and Z3 as described above.
@@ -172,7 +206,9 @@ program    ::= declaration+
 declaration::= "input" name ":" type ";"
              | "fn" name "(" name ":" type ")" "->" type "{" expr "}"
              | "let" name "=" expr ";"
-             | "reveal" expr "to" name ";"
+             | "reveal" expr "to" name ["when" expr] ";"
+             | "request" expr "by" name "when" expr ";"
+             | "stop" "when" expr ";"
 type       ::= "Bool" | "Int" | "Text"
 expr       ::= literal | name | name "(" expr ")" | "(" expr ")"
              | "!" expr | expr operator expr
@@ -182,7 +218,7 @@ operator   ::= "||" | "&&" | "==" | "!=" | "<" | ">" | "<=" | ">="
 
 Operators above are grouped from low to high precedence as disjunction, conjunction, equality, ordering, then unary negation. Binary operators associate left. Source literals are `true`, `false`, nonnegative decimal integers within signed 64-bit range and double-quoted printable ASCII text without escapes. Use `#` for a line comment. Identifiers use ASCII letters, digits and underscores, starting with a letter or underscore.
 
-In finite mode an input name must match a view in the model. A Bool input uses `true` or `false`. Int accepts signed 64-bit decimal values with an optional leading minus. Text retains each model token verbatim. Functions are pure, single-argument, non-recursive and may call earlier functions. They do not capture top-level values. A program has at least one release. Its order and recipients are fixed. Conditional release, loops, external calls and persistent runtime sessions are outside this fragment.
+In finite mode an input name must match a view in the model. A Bool input uses `true` or `false`. Int accepts signed 64-bit decimal values with an optional leading minus. Text retains each model token verbatim. Functions are pure, single-argument, non-recursive and may call earlier functions. They do not capture top-level values. A program has at least one reveal or request. Potential messages have a fixed order and recipient. Their delivery may depend on earlier answers. Loops, external calls and persistent runtime sessions are outside this fragment.
 
 ## Finite implementation
 

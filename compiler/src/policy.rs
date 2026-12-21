@@ -1,6 +1,12 @@
 //! Trusted policy expressions may depend only on declared input registers.
 use super::{parser, require, Block, Program, Result, Ty};
 
+pub struct Gate {
+    pub line: usize,
+    pub prefix: usize, // Columns visible before this slot, excluding its own tag.
+    pub request: bool,
+}
+
 #[derive(Default)]
 pub struct Scope {
     pub name: String,
@@ -10,6 +16,7 @@ pub struct Scope {
     pub allowed: Vec<usize>,
     pub protected: Vec<(usize, usize)>, // (target register, policy line)
     pub trace: Vec<usize>,
+    pub gates: Vec<Gate>,
 }
 
 #[derive(Default)]
@@ -37,6 +44,14 @@ impl Policy {
             }
             for (j, s) in self.scopes.iter_mut().enumerate() {
                 if j == i || s.members.contains(&i) {
+                    if let Some(tag) = e.enabled {
+                        s.gates.push(Gate {
+                            line: e.line,
+                            prefix: s.trace.len(),
+                            request: e.request,
+                        });
+                        s.trace.push(tag);
+                    }
                     s.trace.push(e.reg)
                 }
             }
@@ -75,6 +90,7 @@ impl Policy {
         }
         for e in &mut step.releases {
             e.reg = ids[e.reg];
+            e.enabled = e.enabled.map(|r| ids[r]);
         }
         self.route(&step.releases)?;
         graph.releases.extend(step.releases);

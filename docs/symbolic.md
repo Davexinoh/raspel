@@ -100,6 +100,8 @@ The compiler asks Z3 for the negation. A violation gives x and y for which no z 
 
 Earlier traces are projections of the final trace in this fragment. If the final trace is a function of permitted data, every prefix is too. Projection can only merge output classes, so no prefix has larger width. Any z matching a final trace also matches each prefix. Thus final acceptance implies acceptance at every prefix, provided permissions, worlds, baselines and recipient identities are fixed.
 
+For [adaptive questions](adaptive.md), the final trace includes presence tags. Each request decision additionally requires a proof using only its strict prefix.
+
 This equivalence need not survive an observable change of policy, dynamic recipients or externally visible denials. The finite checker reports the first failing prefix. The symbolic checker reports a failing scope and obligation on the whole trace.
 
 ## 6. From registers to solver obligations
