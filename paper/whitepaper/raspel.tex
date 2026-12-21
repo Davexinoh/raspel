@@ -144,7 +144,7 @@
 \thispagestyle{empty}
 \newgeometry{left=1.1in,right=1.1in,top=1.1in,bottom=1in}
 \setlength{\rwm}{0.24mm}\setlength{\rsym}{0.188mm}% lockup rule: symbol height = ascender to baseline (94 of 120 units), gap 40 units
-\noindent{\sffamily\footnotesize\color{rsteel}\addfontfeature{LetterSpace=14}TECHNICAL WHITEPAPER\quad·\quad EDITION 0.3, REVISION 1\quad·\quad DECEMBER 2026}
+\noindent{\sffamily\footnotesize\color{rsteel}\addfontfeature{LetterSpace=14}TECHNICAL WHITEPAPER\quad·\quad EDITION 0.3, REVISION 2\quad·\quad DECEMBER 2026}
 
 \vspace{1.4in}
 \noindent\input{figures/symbol.tex}\hspace{40\rwm}\raisebox{-30\rwm}{\input{figures/wordmark.tex}}
@@ -174,7 +174,7 @@ Research preview. This edition treats the finite 0.3 model and its reference che
 \begin{center}
 \begin{minipage}{.86\textwidth}
 {\sffamily\bfseries\color{rblue}Abstract.}\enspace
-Raspel is a privacy-native programming language for humans and AI agents. It treats \emph{information disclosure} as a computational resource: every value that leaves a computation is a release to a named observer, and the language tracks what each observer, and each coalition of observers that can pool records, is able to infer. We define a finite core in which a program proposes observations and a policy constrains what each recipient can learn. The semantics retains, for every recipient, an initial partition and a cumulative partition of the possible worlds; coalitions combine histories over a common set of worlds. We derive a sequential bound on distinguishable transcripts, characterize the state required for exact replay across restarts, prove a lower bound on that state, and prove a safety invariant for serialized updates. Positive world weights extend the model to correlated and randomized observations, where we separate three measures of inference (average information, optimal one-guess success and worst-case posterior lift) and enforce the last with exact rational arithmetic. A worked example shows a second measurement raising posterior confidence from 75\% to 90\% while optimal guessing accuracy stays at 75\%. We describe an executable reference checker that implements the judgment, evaluate it against exhaustive finite cases, and set out a type-and-effect design and compiler architecture for general-purpose programs, stating which parts are proven, which are implemented, and which remain conjecture. This revision corrects the conditional rule of the proposed effect system, whose soundness conjecture was false as first stated, and strengthens the schedule assumption.
+Raspel is a privacy-native programming language for humans and AI agents. It treats \emph{information disclosure} as a computational resource: every value that leaves a computation is a release to a named observer, and the language tracks what each observer, and each coalition of observers that can pool records, is able to infer. We define a finite core in which a program proposes observations and a policy constrains what each recipient can learn. The semantics retains, for every recipient, an initial partition and a cumulative partition of the possible worlds; coalitions combine histories over a common set of worlds. We derive a sequential bound on distinguishable transcripts, characterize the state required for exact replay across restarts, prove a lower bound on that state, and prove a safety invariant for serialized updates. Positive world weights extend the model to correlated and randomized observations, where we separate three measures of inference (average information, optimal one-guess success and worst-case posterior lift) and enforce the last with exact rational arithmetic. A worked example shows a second measurement raising posterior confidence from 75\% to 90\% while optimal guessing accuracy stays at 75\%. We describe an executable reference checker that implements the judgment, evaluate it against exhaustive finite cases, and set out a type-and-effect design and compiler architecture for general-purpose programs, stating which parts are proven, which are implemented, and which remain conjecture. A worked example shows why limiting the number of possible answers and protecting the smallest group of possible secrets require separate checks.
 \end{minipage}
 \end{center}
 
@@ -323,7 +323,7 @@ Privacy obligations are usually enforced after the fact, by review, by access co
 
 \paragraph{Probability} A finite distribution with rational probabilities can be written as positive integer masses after excluding zero-mass outcomes. For events $X$, $M(X)=\sum_{w\in X}a(w)$ and $\Pr(X)=M(X)/M(\Omega)$. Bayes' rule, entropy $H(\cdot)$, conditional entropy and mutual information follow \citet{cover2006elements}. \Established
 
-\paragraph{Mutual information and relative entropy} For random variables $S,Y,Z$, $I(S;Y\mid Z)=\sum_{y,z}\Pr(y,z)\,\KL(P_{S\mid y,z}\,\|\,P_{S\mid z})$, which is nonnegative, vanishes exactly under conditional independence, and satisfies the chain rule $I(S;Y,Y'\mid Z)=I(S;Y\mid Z)+I(S;Y'\mid Y,Z)$ \citep{cover2006elements,duchi2019notes}. Also $I(S;Y\mid Z)\le H(Y\mid Z)$. \Established
+\paragraph{Mutual information and relative entropy} For random variables $S,Y,Z$, $I(S;Y\mid Z)=\sum_{y,z}\Pr(y,z)\,\KL(P_{S\mid y,z}\,\|\,P_{S\mid z})$, which is nonnegative, vanishes exactly under conditional independence, and satisfies the chain rule $I(S;Y,Y'\mid Z)=I(S;Y\mid Z)+I(S;Y'\mid Y,Z)$ \citep{cover2006elements,duchi2025notes}. Also $I(S;Y\mid Z)\le H(Y\mid Z)$. \Established
 
 \paragraph{Vulnerability and pointwise maximal leakage} The (Bayes) vulnerability of a secret is the probability that an adversary guesses it in one try; posterior vulnerability averages the optimal guess over outputs \citep{smith2009foundations,alvim2020science}. For a secret $X$ with prior $P_X$ and an output $y$, pointwise maximal leakage is $\ell(X\to y)=\log\max_{x}P_{X\mid Y=y}(x)/P_X(x)$, the maximum over $x$ in the support of $P_X$ \citep{saeidian2022pml}. \Established
 
@@ -660,7 +660,7 @@ Each factor is bounded by its maximum. Take the maximum over final cells and val
 \paragraph{Why the second factor is conditional} For two pooled records the second factor must account for the first. Two individual lifts of one can produce joint lift two, as in \cref{ex:schedule} under uniform weights. Individual unconditional bounds cannot be multiplied; the checker recomputes the joint risk from the coalition's partition.
 
 \setcounter{proposition}{2}
-\begin{proposition}[Information is bounded by lift and branching]\label{prop:infobound}
+\begin{proposition}[Information, lift and branching]\label{prop:infobound}
 \quad\Established\ \Proved\ \Tested{n=4}
 \begin{equation}\label{eq:infobound}
 0\le I(S;H\mid B)\le\min\{\log_2L(S;H\mid B),\ b(H\mid B)\}.
@@ -963,7 +963,7 @@ Find a contract form for functions that composes lift bounds across modules with
 
 \subsection{The proposed pipeline}
 
-\noindent\emph{Status since this edition.} The repository now contains a Rust compiler with a typed front end, symbolic checks with Z3, persistent sessions, adaptive questions, capabilities, a local runtime and native compilation through LLVM, described in its design notes 01 to 10. This section is kept as the 0.3 plan; it does not describe that implementation.
+\noindent\emph{Implementation status.} The Rust compiler now supports symbolic checks with Z3, persistent sessions, capabilities, a local WebAssembly runtime and native output through LLVM. Direct sBPF and EVM targets handle public computations. The proofs here concern the finite model. They do not establish correctness of these backends.
 
 \Proposed\quad (i) \emph{Front end}: a typed surface language with observer, coalition and policy declarations. (ii) \emph{View inference}: per-recipient summaries $U$ for each release site, computed symbolically (predicates over inputs rather than enumerated worlds) and widened when exact computation is too expensive; \cref{prop:coarsen} makes widening sound. (iii) \emph{Contract check}: the judgment of \cref{sec:semantics} on summaries, with the 0.3 checker as a reference oracle on finite instances. (iv) \emph{Runtime boundary}: tool calls, network effects and wallet interactions as explicit recipients with persistent, rollback-resistant histories.
 
@@ -1014,7 +1014,13 @@ The paired-observer test enumerates two baselines and two releases. The weighted
 
 \paragraph{What is not evaluated} No performance benchmarks are reported. The tests are exhaustive only on four worlds (five for \cref{ex:zerodelta}); the general statements rest on the proofs. No mechanized proof of the implementation exists. No claim is made about real deployments, whose observable behaviour may exceed the model.
 
-\paragraph{Reproduction} From the repository root: \code{python3 -m unittest discover -s tests -v}. The whitepaper builds with \code{tectonic -X compile whitepaper/raspel.tex}; figures regenerate with \code{python3 whitepaper/scripts/make\_figures.py}.
+\paragraph{Reproduction} Run the three finite test suites from the repository root. The remaining commands rebuild the figures and this paper with Python and Tectonic.
+\begin{lstlisting}[style=out,basicstyle=\ttfamily\small\color{rink},literate={-}{{\char45}}1{"}{{\char34}}1]
+PYTHONPATH=tests python3 -m unittest test_core test_persistence test_risk
+python3 paper/whitepaper/scripts/make_figures.py
+cd paper/whitepaper
+tectonic -X compile raspel.tex
+\end{lstlisting}
 
 % ================================================================== 19
 \section{Limitations}\label{sec:limits}
@@ -1057,7 +1063,7 @@ Model protocols that publish only successes, where the absence of a release is i
 % ================================================================== 21
 \section{Future work}\label{sec:future}
 
-In order: view inference for finite expressions and branches, validated against exhaustive execution (0.4); function contracts that compose across modules (0.5); a typed surface syntax with observers, disclosure effects and budget capabilities (0.6); a runtime boundary for tool calls, network effects and wallet interactions (0.7). In parallel: mechanization of \cref{thm:branching,thm:replay,thm:pooling,thm:product,thm:safety} in a proof assistant, and independent implementations of the judgment to cross-check the reference checker.
+Two questions remain open. Can a function contract summarize the distinctions made by a callee precisely enough for separate compilation? Can a proof of the revised branch rule be carried through to executable traces, including which releases never occur? A mechanization of \cref{thm:branching,thm:replay,thm:pooling,thm:product,thm:safety} would provide a foundation for checking such a correspondence.
 
 \paragraph{Conclusion} The algebra and the probabilistic measures Raspel uses have long antecedents. What this work adds is a single persistent transition that combines them per observer and per coalition, with exact decisions, a replay theorem, a state lower bound and a safety invariant, and an executable checker that makes every example in this paper reproducible. Turning it into a general-purpose language is a question of inferring sound summaries, and \cref{prop:coarsen} says exactly what such summaries must satisfy.
 
@@ -1150,6 +1156,67 @@ Engineering review of this edition, with an independent second reading, found on
 \item The epistemic-logic reference names its authors.
 \item Test counts refer to the 0.3 suite only.
 \end{itemize}
+
+\clearpage
+\section{Revision 2. A spending limit shared across shops}\label{app:reserve}
+
+A buyer wants to know whether an offer fits a private limit. In the
+\href{https://github.com/gloamlabs/raspel/tree/main/apps/reserve}{Reserve example},
+the limit $x$ is a whole number of dollars in $\{0,\ldots,500\}$. A shop quoting price $t$ requests just the Boolean $q_t(x)=[x\ge t]$. The two shops can pool their answers. Assume a constant baseline, fixed public prices and an unchanged limit across calls.
+
+\paragraph{How many answers can the shops distinguish?}
+The first shop quotes 180. Its answer leaves two cells, of sizes 180 and 321.
+A second shop quoting 240 would split the latter cell. The following table describes the proposed joint history, before any decision about the second release.
+
+\begin{center}
+\begin{tabular}{@{}lccr@{}}
+\toprule
+Possible limits & $q_{180}$ & $q_{240}$ & Distinct limits\\
+\midrule
+$0$ to $179$ & no & no & 180\\
+$180$ to $239$ & yes & no & 60\\
+$240$ to $500$ & yes & yes & 261\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+A one-bit coalition budget permits at most $2^1=2$ joint transcripts. The proposed history has three, so the second request is denied for \emph{every} limit, even when the first answer was negative. If the partner instead matches 180, the pair sees only $(0,0)$ or $(1,1)$. This adds no distinction for the coalition. The partner may still learn a new fact, so its own policy must also pass.
+
+\paragraph{How many limits remain possible?}
+A single question at 500 fits one bit, yet a positive answer identifies the limit exactly. Reserve adds a lower bound to the support of \cref{def:support}. With $S(x)=x$, the candidate history $H$ must satisfy
+\[
+   \min_{w\in\Omega} |\Poss(S,H,w)| \ge 51.
+\]
+For a first offer $1\le t\le 500$, the smaller cell has size $\min(t,501-t)$. Thus 450 passes with 51 possibilities on a positive answer, while 451 fails with 50. Conversely, the three-cell history above passes the support floor but exceeds the budget. Neither check implies the other.
+
+\paragraph{Scope}
+The floor counts distinct values. It gives no lower bound on the number of buyers or on posterior uncertainty. In the finite core, preservation requires equality with baseline support. The Rust policy below expresses the weaker cardinality requirement for this example.
+\begin{lstlisting}[style=out]
+retain network 51 values of limit;
+\end{lstlisting}
+
+\clearpage
+\subsection*{Reproducing the decision}
+
+The following experiment asks the Rust compiler to check all three requests before the buyer supplies a limit. From the repository root, with Rust and Z3 installed, build the compiler and combine the base policy with the support floor. The shell variable points to a temporary file.
+\begin{lstlisting}[style=out,basicstyle=\ttfamily\small\color{rink},literate={-}{{\char45}}1{"}{{\char34}}1]
+cargo build --locked --release --manifest-path compiler/Cargo.toml
+cd apps/reserve
+policy=$(mktemp)
+cat rules.rpl protect.rpl > "$policy"
+../../compiler/target/release/raspelc preview "$policy" store.ras partner.ras match.ras
+\end{lstlisting}
+
+\noindent Read the result as a sequence of proposed changes to a partition.
+\begin{enumerate}
+\item \textbf{Store.} The partition grows from one cell to two. Both cells meet the floor, and the first answer fits the joint budget.
+\item \textbf{Partner.} A third cell would be necessary. The denial leaves the two original cells intact.
+\item \textbf{Match.} The partner asks the original question. Its individual partition changes, but the coalition's partition remains unchanged.
+\end{enumerate}
+The preview exits with status 1 because the middle request failed. The solver's witnesses illustrate distinctions between possible inputs. They do not disclose an actual buyer's limit.
+
+\paragraph{What the experiment establishes}
+This is a check of one policy and one fixed sequence of requests. The program models a trusted host and simulated shops. It excludes side information, timing and price selection based on undisclosed data. Resetting the demo clears its history. A deployment would need to keep that history for as long as the shops remember their answers.
 
 \section{Colophon}
 

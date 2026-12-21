@@ -15,16 +15,16 @@ const status = [
   ["Conjecture", "Believed but not proved. Some are shown false, and say so."],
 ];
 ---
-<Base title="Paper" description="Raspel whitepaper: a computational theory of information disclosure. Edition 0.3, revision 1, under engineering review." section="paper">
+<Base title="Paper" description="Raspel whitepaper: a computational theory of information disclosure. Edition 0.3, revision 2." section="paper">
   <section class="paper-hero">
     <div class="wrap paper-grid">
       <div>
-        <p class="paper-kicker">Whitepaper, edition 0.3, revision 1</p>
+        <p class="paper-kicker">Whitepaper, edition 0.3, revision 2</p>
         <h1>A computational theory of information disclosure.</h1>
         <p class="lede">The finite core of Raspel: views as partitions, budgets in bits, histories, coalitions and posterior lift, with every result labelled by its status.</p>
         <div class="review-note" role="note">
           <span class="mark" aria-hidden="true"></span>
-          <p><strong>Under engineering review.</strong> This edition treats the finite 0.3 model. The Rust compiler, symbolic checks, capabilities, runtime and native output came later and are described in the <a href="/docs/">design notes</a>.</p>
+          <p><strong>Scope of the proofs.</strong> The proofs cover the finite model. Soundness of the revised type and effect system remains a conjecture. See the <a href="/docs/">design notes</a> for the Rust compiler and runtime.</p>
         </div>
         <div class="actions">
           <a class="btn btn-primary" href={paper.file} download="raspel-whitepaper.pdf" type="application/pdf"><Icon name="download" />Download PDF</a>
@@ -49,7 +49,7 @@ const status = [
         <p>Raspel treats disclosure as a computational resource. Every value that leaves a computation is a release to a named observer, and the language tracks what each observer, and each coalition of observers that can pool records, is able to infer.</p>
         <p>The paper defines a finite core in which a program proposes observations and a policy limits what each recipient can learn. It derives a sequential bound on distinguishable transcripts, characterizes the state needed for exact replay across restarts, proves a lower bound on that state, and proves a safety invariant for serialized updates.</p>
         <p>Positive world weights extend the model to correlated and randomized observations. The paper separates average information, optimal one-guess success and worst-case posterior lift, and enforces lift with exact rational arithmetic.</p>
-        <p>Revision 1 corrects the effect rule for conditionals, which was unsound as first written, and states the schedule assumption that the replay results need.</p>
+        <p>Revision 1 corrects the effect rule for conditionals, which was unsound as first written, and states the schedule assumption that the replay results need. Revision 2 uses the Reserve shopping demo to show why a one-bit budget can still let an answer identify an exact spending limit.</p>
       </div>
     </div>
   </section>
@@ -70,7 +70,7 @@ const status = [
     <div class="wrap policy-grid">
       <header class="section-head reveal">
         <h2>Rebuild it yourself.</h2>
-        <p>The LaTeX source, bibliography and figure scripts live in the repository. Every figure is generated from checker output.</p>
+        <p>The LaTeX source, bibliography and figure scripts live in the repository. The build instructions explain how to regenerate the figures and PDF.</p>
       </header>
       <div class="prose reveal">
         <p>The repository also holds an introductory essay, <a href={`${REPO}/blob/main/paper/foundations.md`}>Disclosure as a computational resource</a>.</p>

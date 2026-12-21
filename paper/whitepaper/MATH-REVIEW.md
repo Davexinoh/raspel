@@ -4,6 +4,8 @@ Prepared alongside the whitepaper for the Raspel authors. Every derivation in `p
 
 **No error was found in a theorem or a proof.** The items below are notation, hypotheses that are used but not stated, attribution wording, and repository issues. None of them changes a definition. The whitepaper handles each one as described and flags its own additions with a "New in this edition" chip.
 
+Sections A through F record the original review. Sections G and H track subsequent corrections and additions.
+
 ## A. Hypotheses used but not stated
 
 | # | Where | Issue | Suggested fix | Whitepaper |
@@ -66,7 +68,7 @@ These are new and should be checked by the authors before they are relied on.
 - **Section 15** (type-and-effect design). Marked *Proposed*. The SEND and IF rules are a sketch; **Conjecture 1** (effect soundness for a first-order fragment) is unproven, and the IF rule's treatment of control-flow disclosure is deliberately conservative.
 - **Open problems 1–6.** Framing only.
 
-## E. Revision 1: engineering review of the whitepaper
+## G. Revision 1: engineering review of the whitepaper
 
 Engineering reviewed the whitepaper itself, and a second reviewer read it independently. Their findings are corrected in place in revision 1 and marked "Revised" or "Shown false".
 
@@ -81,3 +83,9 @@ Engineering reviewed the whitepaper itself, and a second reviewer read it indepe
 | E7 | Example 7 and Appendix models | The rare badge was described as a thousand equal cases; the file has two worlds weighted 1 and 999. | Described as two weighted worlds, with the equivalent expansion noted. |
 | E8 | Bibliography | The SEP entry was attributed to the encyclopedia. | Authors: Rendsvig, Symons and Wang. |
 | E9 | §16 | The 33-test count is historical. | Labelled as the 0.3 suite; current tests are not counted. |
+
+## H. Revision 2
+
+Appendix E connects the finite model to the Rust Reserve example. On the inclusive domain 0 through 500, prices of 180 and 240 leave cells of sizes 180, 60 and 261. The minimum is above 51, yet the number of transcripts exceeds the one-bit budget. A first price of 451 gives the converse example.
+
+The command in the appendix was checked with the combined policy. The compiler accepted the first request, rejected the second and accepted the matching price. The original 33 finite tests and all six Reserve tests passed. These checks do not establish compiler soundness. The revision also updates the build paths, the implementation summary and the citation for [Duchi's lectures](https://web.stanford.edu/~jduchi/books.html).
