@@ -28,6 +28,22 @@ observer courier budget 1
 
 A northern courier can distinguish NW from NE by the gate code. The checker rejects the release and suggests classes `0 0 1 1`. Map A and B to one label and C to another before sending anything. In this example that preserves the authorized zone and satisfies the one-bit limit.
 
+## What a public wallet reveals
+
+Run `python3 check.py examples/linked-wallet.flow`. The final check intentionally fails. Two applications publish yes/no answers for the same person at the same reference date. A public reader can link both answers to one wallet in this model.
+
+| Possible age | At least 18 | At least 21 |
+| --- | --- | --- |
+| Under 18 | No | No |
+| 18 through 20 | Yes | No |
+| 21 or older | Yes | Yes |
+
+Each answer alone has two possibilities. Repeating the first answer still gives only two distinct transcripts. Publishing both answers creates three, so the joint cost is log2(3), about 1.585 bits. Both questions are authorized. Their combination exceeds the one-bit budget.
+
+**Keep the original baseline.** Moving the first answer into `knows` and granting a new one-bit budget measures only what the second answer adds. That check passes. To enforce a cumulative limit across transactions, carry both the initial view and the releases forward. An observer's current knowledge alone cannot tell us how much of the original budget was spent.
+
+This example assumes explicit results and a known link. It holds other observations constant. A protocol that publishes successful proofs only needs a separate model for absent transactions and what an observer can infer from them. The checker does not inspect a chain or infer wallet links.
+
 ## Reading a program
 
 - `worlds` lists distinct possible inputs. Each `view` supplies one label per world in that order. Identical labels inside a view mean indistinguishable observations.

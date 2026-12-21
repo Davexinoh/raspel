@@ -32,6 +32,10 @@ class Laws(TestCase):
             self.assertEqual(width(h, x) == 1, split(h, x) is None)
             self.assertLessEqual(width(h, join(x, y)), width(h, x) * width(hx, y))
             self.assertEqual(width(hx, x), 1)
+            # A more informative summary can only raise the joint bound
+            # when both programs are measured from the same baseline.
+            if split(y, x) is None:
+                self.assertLessEqual(width(h, x), width(h, y))
             # y is below the meet exactly when it is below both views.
             self.assertEqual(split(meet(h, x), y) is None,
                              split(h, y) is None and split(x, y) is None)
@@ -69,6 +73,27 @@ class Programs(TestCase):
         ok, report = self.example("uneven")
         self.assertTrue(ok)
         self.assertIn("joint 1.585", report)
+
+    def test_linked_wallet(self):
+        ok, report = self.example("linked-wallet")
+        self.assertFalse(ok)
+        isolated, linked = report.split("public_linked |")
+        self.assertEqual(isolated.count("PASS"), 3)
+        self.assertIn("step 0.000 bits | joint 1.000", isolated)
+        self.assertIn("joint 1.585 bits (3 branches)", linked)
+        self.assertIn("DENY budget", linked)
+        self.assertNotIn("DENY policy", report)
+
+    def test_prior_release_is_not_a_fresh_budget(self):
+        source = (EXAMPLES / "linked-wallet.flow").read_text()
+        # The second check in isolation measures only NEW disclosure.
+        second_only = source.replace("reveal at_least_18 at_least_21",
+                                     "knows at_least_18\n  reveal at_least_21")
+        ok, report = check(second_only)
+        self.assertTrue(ok)
+        self.assertIn("joint 1.000", report.split("public_linked |")[1])
+        # A cumulative check must retain the original baseline and history.
+        self.assertFalse(check(source)[0])
 
     def test_deny_by_default(self):
         self.assertFalse(check("worlds a b\nview x 0 1\nobserver o budget 4\nreveal x")[0])

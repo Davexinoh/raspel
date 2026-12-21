@@ -1,0 +1,26 @@
+# Both apps publish an explicit yes/no result about the same person,
+# using the same public wallet at a fixed reference date. Each world
+# represents one possible age band. Other observable data is held fixed.
+worlds                under18  18to20  21plus
+view at_least_18      no       yes     yes
+view at_least_21      no       no      yes
+
+# These blocks check each application in isolation.
+observer app_a budget 1
+  allow at_least_18
+  reveal at_least_18
+
+observer app_b budget 1
+  allow at_least_21
+  reveal at_least_21
+
+# A second copy of an earlier result introduces no new distinction.
+observer public_repeat budget 1
+  allow at_least_18
+  reveal at_least_18 at_least_18
+
+# A reader of both linked results sees three possible answer pairs.
+# Both questions are authorized, but together they exceed the limit.
+observer public_linked budget 1
+  allow at_least_18 at_least_21
+  reveal at_least_18 at_least_21
