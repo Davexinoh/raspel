@@ -14,6 +14,7 @@ pub(crate) mod worker {
 }
 
 mod order;
+mod selector;
 use super::{Backend, Program, Result, Ty, Value};
 use order::Order;
 use std::collections::BTreeMap;
@@ -276,7 +277,11 @@ fn reversed_guard(
     {
         return None;
     }
-    let inverse = match program.code[guard].op.as_str() {
+    Some((guard, complement(&program.code[guard].op)?))
+}
+
+fn complement(op: &str) -> Option<&'static str> {
+    Some(match op {
         "==" => "!=",
         "!=" => "==",
         "<" => ">=",
@@ -284,8 +289,19 @@ fn reversed_guard(
         ">" => "<=",
         ">=" => "<",
         _ => return None,
-    };
-    Some((guard, inverse))
+    })
+}
+
+fn comparison(op: &str) -> Result<I<'static>> {
+    Ok(match op {
+        "==" => I::I64Eq,
+        "!=" => I::I64Ne,
+        "<" => I::I64LtS,
+        "<=" => I::I64LeS,
+        ">" => I::I64GtS,
+        ">=" => I::I64GeS,
+        _ => return Err("unsupported Wasm instruction".into()),
+    })
 }
 
 // For canonical Boolean values, select(g, x, false) = g AND x
@@ -372,6 +388,9 @@ fn emit(
     root: usize,
 ) -> Result<()> {
     use Width::{Flag, Word};
+    if let Some(selector) = selector::plan(program, numbers, locals, root) {
+        return selector.emit(body);
+    }
     let Emission {
         delta,
         reversed,
@@ -426,13 +445,7 @@ fn emit(
         } else {
             let op = match reversed.get(&id).copied().unwrap_or(&inst.op) {
                 "!" => I::I64Eqz,
-                "==" => I::I64Eq,
-                "!=" => I::I64Ne,
-                "<" => I::I64LtS,
-                "<=" => I::I64LeS,
-                ">" => I::I64GtS,
-                ">=" => I::I64GeS,
-                _ => return Err("unsupported Wasm instruction".into()),
+                op => comparison(op)?,
             };
             body.instruction(&op);
         }

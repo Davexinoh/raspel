@@ -92,6 +92,15 @@ Two Boolean conditionals can use this same width selection. The emitter lowers `
 
 When the literal is on the opposite arm and the guard is a single-use comparison, the emitter complements the comparison and exchanges the arms. For example, `if x < y { false } else { b }` becomes `x >= y && b`. This also handles ties and signed limits without shifting either operand. The emitter counts uses after merging equivalent comparisons. If another use needs the original result, including a presence tag, the comparison keeps its original meaning.
 
+**Choosing between two words.** A chain of conditional expressions can return one of two local values many times. The [selector pass](../compiler/src/eval/wasm/selector.rs) recognizes a chain at a result or shared definition. Each step compares two available locals and either returns a local word or continues down the chain. The comparison must be unshared. The pass identifies the two alternatives by local index, so two inputs with the same runtime value still count as distinct locals.
+
+Let $A$ and $B$ denote the two words, with $B$ at the end of the chain. Orient each comparison so that a hit $h$ returns its immediate leaf. Let $s$ mean that the remaining suffix chooses $A$. The empty suffix has $s=0$. Working from the inside out,
+
+- A hit returning $A$ updates the flag to $h \lor s$.
+- A hit returning $B$ updates the flag to $\neg h \land s$.
+
+Induction on the suffix shows that one final `select` on this flag returns the original word. The proof also covers equal words, integer order codes and text IDs. A suffix that can only return $B$ needs no comparisons. For $n \ge 2$ choices, two leaf loads replace $n+1$ loads. At most $n-1$ flag operations and one `select` replace $n$ selects. Complementing a comparison costs the same as the original test. This strictly reduces fuel without adding locals, branches or guest instructions outside the allowlist. The input, register and slot limits still apply to the original graph.
+
 For other conditionals, the emitter puts the two alternatives on the stack before the guard, as required by Wasm `select`. All expressions in this fragment are pure and total. Literal IDs are assigned before this traversal, so their order stays independent of emission order.
 
 To see why the lowering should agree, proceed in register order. Inputs and constants have their assigned encodings. Each comparison uses the source type's equality or signed ordering. Boolean operations preserve the two valid encodings. A `select` chooses the encoded value of the same arm as Rust. Thus the claim for each register follows from its operands. Lookup of the final slots preserves their order. This is a design argument for the current fragment. The executable cross-check remains mandatory.

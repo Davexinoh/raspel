@@ -487,33 +487,36 @@ class Runtime(unittest.TestCase):
                 self.assertEqual(self.call("read", "mixed", "r").splitlines(), expected)
 
     def test_wasm_preflight_counts_execution_as_well_as_translation(self):
-        names = [f"x{i}" for i in range(126)]
-        prefix = "input a: Bool; input b: Bool; " + "".join(f"input {x}: Int; " for x in names)
-        rules = prefix + "observer r budget 64; allow r a; allow r b; " + "".join(
+        names = [f"x{i}" for i in range(125)]
+        prefix = "input a: Bool; input b: Bool; input c: Bool; " + "".join(
+            f"input {x}: Int; " for x in names)
+        rules = prefix + "observer r budget 64; allow r a; allow r b; allow r c; " + "".join(
             f"allow r {x}; " for x in names)
         policy = self.source("fuel.rpl", rules)
         values = [(i // 4) % 2 for i in range(len(names))]
-        data = "true\nfalse\n" + "".join(f"{x}\n" for x in values)
+        data = "true\nfalse\ntrue\n" + "".join(f"{x}\n" for x in values)
 
-        def choices(depth):
+        def choices(depth, leaves):
             src, expected = prefix, []
             for i in range(64):
                 expr, answer = "a", True
                 for j in reversed(range(depth)):
                     left = (2 * i + j % 2) % len(names)
                     right = (left + j + 1) % len(names)
-                    other = "b" if j % 2 else "a"
+                    other = leaves[j % len(leaves)]
                     expr = f"if x{left} >= x{right} {{ {expr} }} else {{ {other} }}"
                     if values[left] < values[right]:
-                        answer = other == "a"
+                        answer = other != "b"
                 src += f"reveal {expr} to r; "
                 expected.append(str(answer).lower())
-            return self.source(f"fuel{depth}.ras", src), expected
+            return self.source(f"fuel{depth}-{leaves}.ras", src), expected
 
-        # At depth 26 translation alone fits. At depth 28 even translation
-        # exceeds the limit. Neither should save an unusable approval.
-        too_large = [choices(depth)[0] for depth in (26, 28)]
-        fits, expected = choices(25)
+        # Three distinct leaves prevent the two-word optimization, even
+        # when a and c happen to hold the same value. At depth 26 only
+        # translation fits. At 28 even translation exceeds the limit.
+        too_large = [choices(depth, "abc")[0] for depth in (26, 28)]
+        # With two leaves the selector fits even at depth 31.
+        accepted = [choices(25, "abc"), choices(31, "ab")]
         backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
         for backend in backends:
             self.d = self.root / backend
@@ -527,9 +530,14 @@ class Runtime(unittest.TestCase):
                     self.assertEqual(snapshot.read_bytes(), before)
             self.call("commit", "op", code=2)
             self.call("read", "op", "r", code=2)
-            self.call("prepare", "op", fits)
-            self.call("commit", "op", env=self.offline)
-            self.assertEqual(self.call("read", "op", "r").splitlines(), expected)
+            # Each accepted program has its own 64-bit disclosure budget.
+            for i, (fits, expected) in enumerate(accepted):
+                if i:
+                    self.d = self.root / f"{backend}-pair"
+                    self.call("init", "--backend", backend, policy, self.d, data=data)
+                self.call("prepare", "op", fits)
+                self.call("commit", "op", env=self.offline)
+                self.assertEqual(self.call("read", "op", "r").splitlines(), expected)
 
     def test_wasm_resource_failure_cannot_commit_or_downgrade(self):
         policy = self.source("slots.rpl", "observer r budget 0;")
