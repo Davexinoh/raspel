@@ -321,7 +321,7 @@ impl Basis {
             history: state
                 .ops
                 .iter()
-                .filter(|op| op.mail.is_some() && (state.timeline.is_some() || op.keep))
+                .filter(|op| op.mail.is_some() && op.keep)
                 .map(|op| (op.epoch, op.source.clone()))
                 .collect(),
         }
@@ -329,7 +329,8 @@ impl Basis {
 
     fn authorize(&self, source: &str, specialize: bool) -> Result<(bool, bool, HistoryPlan)> {
         if let Some(t) = &self.timeline {
-            return Ok((t.verify(self, Some(source))?, true, HistoryPlan::default()));
+            let (allowed, keep) = t.release(self, source)?;
+            return Ok((allowed, keep, HistoryPlan::default()));
         }
         let extension = session::Extension::link(
             &self.rules,
@@ -671,7 +672,17 @@ pub fn driver(args: &[String]) -> Result<bool> {
             let stale = state.ops.len() - generation - prepared - blocked;
             eprintln!("RUNTIME | committed={generation} prepared={prepared} stale={stale} blocked={blocked} revoked={} backend={}",state.revoked.len(), state.backend.name());
             if let Some(t) = &state.timeline {
-                eprintln!("TIMELINE | epoch={}", t.epoch);
+                let retained = state
+                    .ops
+                    .iter()
+                    .filter(|o| o.mail.is_some() && o.keep)
+                    .count();
+                eprintln!(
+                    "TIMELINE | epoch={} retained={} reused={}",
+                    t.epoch,
+                    retained,
+                    generation - retained
+                );
             }
             state.effect_status();
             Ok(true)

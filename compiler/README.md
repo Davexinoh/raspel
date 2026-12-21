@@ -71,6 +71,8 @@ The [native optimizer](../docs/native.md) proves that a simpler authorized predi
 
 `raspelc runtime` commits verified answers to local mailboxes. Inputs stay fixed by default. For changing data, initialize with `runtime init --transition EDGE.rpt POLICY.rpl NEW_DIR` and supply each new tuple on stdin to `runtime advance DIR EXPECTED_EPOCH`. Epochs start at zero. A successful advance invalidates outstanding approvals and preserves committed observations and lifetime budgets. The [worked example](../docs/changing-data.md) uses the Rust mailbox backend. The runtime and solver use the same typed register graph and signed 64-bit domain. Use Rust 1.89+, a Unix host with local file locking, and Z3 on your PATH or in `RASPEL_Z3`.
 
+On a changing runtime, `runtime status DIR` reports `retained` and `reused` for committed operations. [Incremental verification](../docs/changing-data.md#reuse-a-proof-across-time) keeps all mailbox records and omits a program from future proofs only if every scope can already determine its observations.
+
 **Use synthetic inputs only.** The private runtime directory stores plaintext inputs, source and messages. The CLI is for the trusted operator. The recipient argument selects a mailbox and provides no authentication.
 
 ```sh

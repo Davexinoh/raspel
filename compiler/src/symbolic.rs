@@ -5,6 +5,8 @@ mod history_tests;
 mod minimum;
 mod order;
 mod support;
+mod temporal;
+pub(crate) use temporal::{check_advance, check_extension};
 mod tuple;
 mod width;
 use super::{
@@ -510,8 +512,12 @@ impl Problem<'_> {
     // One fresh batch per requester. Equality on the strict prefix grows
     // monotonically. The current tag, payload and all later observations
     // must remain unconstrained when we ask if this decision can differ.
-    fn strategy(&self, s: &Scope) -> Result<bool> {
-        let gates: Vec<_> = s.gates.iter().filter(|g| g.request).collect();
+    fn strategy(&self, s: &Scope, prior: usize) -> Result<bool> {
+        let gates: Vec<_> = s
+            .gates
+            .iter()
+            .filter(|g| g.request && g.prefix >= prior)
+            .collect();
         let Some(last) = gates.last() else {
             return Ok(true);
         };
@@ -608,10 +614,10 @@ impl Problem<'_> {
         Ok(())
     }
 
-    fn verify(&self, s: &Scope, values: &Values, unauthorized: bool) -> Result<bool> {
+    fn verify(&self, s: &Scope, values: &Values, unauthorized: bool, prior: usize) -> Result<bool> {
         // Only individual observers can choose a question. Neither a
         // coalition nor a capability can supply missing knowledge.
-        if s.individual() && !self.strategy(s)? {
+        if s.individual() && !self.strategy(s, prior)? {
             return Ok(false);
         }
         if unauthorized {
@@ -665,6 +671,28 @@ impl Problem<'_> {
             }
             format!("{copies}-copy budget proof")
         };
+        if !self.targets(s, values, &projected)? {
+            return Ok(false);
+        }
+        report!(
+            self,
+            "PASS {} | releases={} | {} | protected={}",
+            s.name,
+            s.trace.len() - s.gates.len(),
+            method,
+            s.protected.len()
+        );
+        Ok(true)
+    }
+    // Reuse the equality projection if a width proof already built it.
+    fn targets(
+        &self,
+        s: &Scope,
+        values: &Values,
+        projected: &std::cell::OnceCell<(Tuple, Tuple)>,
+    ) -> Result<bool> {
+        let projection =
+            || projected.get_or_init(|| values.tuples(self.program, &s.known, &s.trace));
         let needs_query = if s.protected.is_empty() {
             Vec::new()
         } else {
@@ -696,14 +724,6 @@ impl Problem<'_> {
                 return Ok(false);
             }
         }
-        report!(
-            self,
-            "PASS {} | releases={} | {} | protected={}",
-            s.name,
-            s.trace.len() - s.gates.len(),
-            method,
-            s.protected.len()
-        );
         Ok(true)
     }
 }
@@ -767,7 +787,7 @@ pub fn verify(program: &Program, policy: &Policy, math_int: bool, verbose: bool)
     let values = Values::new(program);
     let answers = problem.pairs(&values, checks)?;
     for (scope, unauthorized) in answers {
-        if !problem.verify(scope, &values, unauthorized)? {
+        if !problem.verify(scope, &values, unauthorized, 0)? {
             return Ok(false);
         }
     }

@@ -6,7 +6,7 @@ use crate::{
     policy::{self, Policy},
     require, symbolic, Block, Program, Reg, Result, Ty,
 };
-use std::{io, path::Path};
+use std::{collections::HashSet, io, path::Path};
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Timeline {
@@ -16,18 +16,99 @@ pub(super) struct Timeline {
 
 // Include the epoch in the actual IR operation: value numbering must never
 // treat identically named fields in different rows as one expression.
-fn stamp(graph: &mut Program, epoch: usize) {
+fn stamp(graph: &mut Program, epoch: usize, stable: &HashSet<String>) {
     for inst in &mut graph.code {
         if let Some(name) = inst.op.strip_prefix("input ") {
-            inst.op = format!("input e{epoch}_{name}");
+            let row = if stable.contains(name) { 0 } else { epoch };
+            inst.op = format!("input e{row}_{name}");
         }
     }
 }
 
-fn path(rules: &str, edge: &str, epoch: usize) -> Result<(Program, Policy)> {
+#[derive(Clone, Copy)]
+enum Targets {
+    All,
+    Successor,
+}
+
+// Prove two sufficient cases over the current row of the policy SSA.
+// STABLE transfers the previous target's proof. FREE can realize the
+// entire expression range independently of any predecessor and view.
+// A mixture of the two kinds requires the ordinary path proof.
+fn transferable(graph: &Program, policy: &Policy, fields: usize) -> (Vec<bool>, HashSet<String>) {
+    const STABLE: u8 = 1;
+    const FREE: u8 = 2;
+    let code = &graph.code;
+    let mut used = vec![false; code.len()];
+    let mut required = vec![false; code.len()];
+    for &root in &policy.assumptions {
+        used[root] = true;
+        required[root] = true;
+    }
+    let mut equalities = HashSet::new();
+    for (id, inst) in code.iter().enumerate().rev() {
+        if used[id] {
+            for &arg in &inst.args {
+                used[arg] = true;
+                if required[id] && inst.op == "&&" {
+                    required[arg] = true;
+                }
+            }
+        }
+        if required[id] && inst.op == "==" {
+            let a = inst.args[0];
+            let b = inst.args[1];
+            equalities.insert((a.min(b), a.max(b)));
+        }
+    }
+    let offset = policy.inputs.len() - 2 * fields;
+    let (prev, next) = policy.inputs[offset..].split_at(fields);
+    let mut proof = vec![0; code.len()];
+    let mut stable = HashSet::new();
+    for (index, (&a, &b)) in prev.iter().zip(next).enumerate() {
+        if equalities.contains(&(a, b)) {
+            proof[b] = STABLE;
+            // Each row instantiates the identical schema and relation.
+            // A mandatory self-equality therefore holds at every step.
+            let original = &code[policy.inputs[index]].op;
+            stable.insert(original.strip_prefix("input e0_").unwrap().to_owned());
+        } else if !used[b] {
+            proof[b] = FREE;
+        }
+    }
+    for (id, inst) in code.iter().enumerate() {
+        if inst.op.starts_with("const ") {
+            proof[id] = STABLE | FREE;
+        } else if !inst.args.is_empty() {
+            proof[id] = inst
+                .args
+                .iter()
+                .fold(STABLE | FREE, |flags, &arg| flags & proof[arg]);
+        }
+    }
+    (proof.into_iter().map(|bits| bits != 0).collect(), stable)
+}
+
+struct PathProof {
+    graph: Program,
+    contract: Policy,
+    stable: HashSet<String>,
+}
+
+impl PathProof {
+    fn link(&mut self, source: &str, epoch: usize) -> Result<()> {
+        let mut step = parser(source)?.program()?;
+        // Only the proof sees aliases. All epoch registers and all
+        // equalities stay in the domain. Delivery reads current inputs.
+        stamp(&mut step, epoch, &self.stable);
+        self.contract.link(&mut self.graph, step)
+    }
+}
+
+fn path(rules: &str, edge: &str, epoch: usize, targets: Targets) -> Result<PathProof> {
     let (mut graph, mut contract) = policy::parse(rules)?;
     let mut previous = contract.inputs.clone();
-    stamp(&mut graph, 0);
+    stamp(&mut graph, 0, &HashSet::new());
     for time in 1..=epoch {
         let row = policy::append(rules, &mut graph)?;
         let mut block = Block {
@@ -69,11 +150,30 @@ fn path(rules: &str, edge: &str, epoch: usize) -> Result<(Program, Policy)> {
         // is free. Never replace a scope or reset a lifetime budget.
         for (scope, fresh) in contract.scopes.iter_mut().zip(row.scopes) {
             scope.allowed.extend(fresh.allowed);
+            if matches!(targets, Targets::Successor) {
+                scope.protected.clear();
+                scope.minimums.clear();
+            }
             scope.protected.extend(fresh.protected);
             scope.minimums.extend(fresh.minimums);
         }
     }
-    Ok((graph, contract))
+    let mut stable = HashSet::new();
+    if epoch > 0 {
+        let (proved, fields) = transferable(&graph, &contract, previous.len());
+        stable = fields;
+        if matches!(targets, Targets::Successor) {
+            for s in &mut contract.scopes {
+                s.protected.retain(|&(r, _)| !proved[r]);
+                s.minimums.retain(|m| !proved[m.target]);
+            }
+        }
+    }
+    Ok(PathProof {
+        graph,
+        contract,
+        stable,
+    })
 }
 
 impl Timeline {
@@ -81,28 +181,39 @@ impl Timeline {
         if base.1.inputs.is_empty() {
             return Err("transition requires policy inputs".into());
         }
-        let (graph, contract) = path(rules, &edge, 1)?;
+        let PathProof {
+            graph, contract, ..
+        } = path(rules, &edge, 1, Targets::All)?;
         if !symbolic::total_transition(base, (&graph, &contract))? {
             return Err("transition is not total over the policy domain".into());
         }
         Ok(Self { edge, epoch: 0 })
     }
 
-    pub(super) fn verify(&self, basis: &Basis, candidate: Option<&str>) -> Result<bool> {
-        let (mut graph, mut contract) = path(&basis.rules, &self.edge, self.epoch)?;
-        let prior = basis.history.iter().map(|(t, s)| (*t, s.as_str()));
-        for (epoch, source) in prior.chain(candidate.map(|s| (self.epoch, s))) {
-            let mut step = parser(source)?.program()?;
-            stamp(&mut step, epoch);
-            contract.link(&mut graph, step)?;
+    fn history(&self, basis: &Basis, targets: Targets) -> Result<PathProof> {
+        let mut proof = path(&basis.rules, &self.edge, self.epoch, targets)?;
+        for (epoch, source) in &basis.history {
+            proof.link(source, *epoch)?;
         }
-        symbolic::verify(&graph, &contract, false, false)
+        Ok(proof)
+    }
+
+    pub(super) fn release(&self, basis: &Basis, source: &str) -> Result<(bool, bool)> {
+        let mut proof = self.history(basis, Targets::All)?;
+        let prior: Vec<_> = proof
+            .contract
+            .scopes
+            .iter()
+            .map(|s| s.trace.len())
+            .collect();
+        proof.link(source, self.epoch)?;
+        symbolic::check_extension(&proof.graph, &proof.contract, &prior)
     }
 }
 
 pub(super) fn advance(dir: &Path, expected: usize) -> Result<bool> {
     let inputs = io::read_to_string(io::stdin()).map_err(|_| "expected UTF-8 input")?;
-    let basis = {
+    let (basis, needs_proof) = {
         let (_lock, state) = load(dir)?;
         let timeline = state
             .timeline
@@ -111,17 +222,30 @@ pub(super) fn advance(dir: &Path, expected: usize) -> Result<bool> {
         if expected != timeline.epoch {
             return Err("stale epoch".into());
         }
-        let (graph, contract) = path(&state.rules, &timeline.edge, 1)?;
+        let PathProof {
+            graph, contract, ..
+        } = path(&state.rules, &timeline.edge, 1, Targets::Successor)?;
         eval::validate_pair(&graph, &contract, &state.inputs, &inputs)?;
-        Basis::from_state(&state)
+        // The two-row transfer test depends only on the pinned edge
+        // and schema. No path construction if every target transfers.
+        let pending = contract
+            .scopes
+            .iter()
+            .any(|s| !s.protected.is_empty() || !s.minimums.is_empty());
+        (Basis::from_state(&state), pending)
     };
     let mut next = basis.timeline.clone().ok_or("missing transition")?;
     next.epoch = expected.checked_add(1).ok_or("epoch overflow")?;
     // Even a silent step creates new protected targets. An old message
     // could already determine one of them through the declared relation.
-    if !next.verify(&basis, None)? {
-        eprintln!("DENIED | no transition committed");
-        return Ok(false);
+    if needs_proof {
+        let PathProof {
+            graph, contract, ..
+        } = next.history(&basis, Targets::Successor)?;
+        if !symbolic::check_advance(&graph, &contract)? {
+            eprintln!("DENIED | no transition committed");
+            return Ok(false);
+        }
     }
     let (_lock, mut state) = load(dir)?;
     if Basis::from_state(&state) != basis {

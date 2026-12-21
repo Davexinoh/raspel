@@ -110,11 +110,83 @@ The new coordinate has its own obligations. Suppose yesterday's public signal mu
 
 Totality does not guarantee that all future advances will be admitted. The guarantee covers each accepted prefix. A host that needs uninterrupted progress must also establish that its update policy can keep meeting the floor.
 
+## Reuse a proof across time
+
+Suppose a sensor alternates between two channels on a public schedule. An app already learned the starting channel. Tomorrow's answer flips, yet the app can predict it perfectly. Now suppose the sensor can pick either channel independently each day. Even if the actual channel happens to stay the same, a second answer can be a second bit.
+
+The question for proof reuse is **which histories can this recipient still tell apart?**
+
+For each scope $q$, let $K_q$ be the equivalence relation on legal paths that agree on the initial knowledge and all committed observations. Let $E_q$ be the proposed tuple for this scope, including request decisions, presence tags and masked values. At a fixed epoch the new relation is
+
+$$
+K'_q = K_q \cap \ker E_q.
+$$
+
+Here $\ker E_q$ pairs paths with the same proposed observation. If $K_q \subseteq \ker E_q$, the new relation is exactly the old one. Equivalently, no two paths satisfy
+
+$$
+V_q(w)=V_q(w') \quad\land\quad E_q(w)\ne E_q(w').
+$$
+
+Raspel first checks whether the old observations and baseline determine the extension by ordinary evaluation of pure expressions. Direct field equalities required by the transition can identify the same input across epochs. An equality inside an optional branch cannot. When the structural check cannot decide, the [incremental checker](../compiler/src/symbolic/temporal.rs) asks Z3 for such a pair of paths and checks the extension's authority in the same solver invocation.
+
+### Why a redundant answer can leave the proof history
+
+Assume the retained history and the full mailbox history induce identical relations for every scope. This holds at initialization. A new answer that splits no cell preserves this equality. A later observation intersects both relations with the same kernel. A silent update pulls both relations back along the same map that drops the last state. Each operation therefore preserves equality by induction, for any fixed continuation of the public schedule.
+
+The equivalence classes determine the following facts.
+
+- **Authority.** A new answer determined by a previously authorized view is itself determined by the permitted facts and initial knowledge.
+- **Lifetime budget.** The number of classes inside each baseline cell is unchanged, even when the new answer differs from the old answer.
+- **Historical support.** Identical cells project to identical sets of target values at every epoch.
+- **Request strategy.** A new decision already determined by the prior view is determined before that decision occurs. On a genuine split each new request must still follow from its own strict prefix.
+
+If **any** affected observer, coalition or capability gains a distinction, Raspel retains the whole admitted program. Each scope that gained information must satisfy its lifetime budget and all its historical target rules again. An observer's knowledge cannot justify treating a separate grant as informed. Failed or inconclusive checks publish nothing.
+
+### Which proofs transfer on a silent update?
+
+Totality preserves old cells under projection. The new state's targets need separate justification. The runtime uses two sufficient conditions.
+
+1. **Stable target.** All input fields used by the target must stay equal to their previous values. The target therefore has exactly its previous support in every extended cell.
+2. **Independent target.** All its input fields are absent from both domain assumptions and transition constraints on the new row. Any legal extension can vary these fields freely without affecting an old view. Its target range includes every value available at initialization, so the original floor still holds and the full new baseline support survives.
+
+Constants qualify for both rules. A mixture of stable and independent fields, an indirect constraint or an unrecognized dependency falls back to checking the outstanding targets over the legal paths. A stable secret can still be exposed by a later **message**. Transfer only applies to the silent step.
+
+### Inspect reuse yourself
+
+This example uses an alternating channel and an independent occupancy flag. The host runs the same program twice on different states.
+
+```sh
+c=compiler/target/release/raspelc
+work=$(mktemp -d)
+r="$work/state"
+cat > "$work/sensor.rpl" <<'POLICY'
+input channel: Bool;
+input occupied: Bool;
+observer app budget 1;
+allow app channel;
+retain app 2 values of occupied;
+POLICY
+echo 'assume next_channel != prev_channel;' > "$work/alternate.rpt"
+echo 'input channel: Bool; reveal channel to app;' > "$work/read.ras"
+printf 'false\ntrue\n' | "$c" runtime init --transition "$work/alternate.rpt" "$work/sensor.rpl" "$r"
+"$c" runtime run "$r" first "$work/read.ras"
+printf 'true\nfalse\n' | "$c" runtime advance "$r" 0
+"$c" runtime run "$r" second "$work/read.ras"
+"$c" runtime read "$r" first app
+"$c" runtime read "$r" second app
+"$c" runtime status "$r"
+```
+
+The app gets `false` then `true`. Status shows `committed=2` and `epoch=1 retained=1 reused=1`. Both IDs remain readable. Only one program is needed to represent what the app can distinguish. The counters count committed operations, not bits or solver calls. Pending approvals and rejected proposals contribute neither count.
+
+Run `python3 benchmarks/temporal.py --epochs 16 --samples 3` from the repository root to compare stable, alternating and freely changing signals. With `--reference /path/to/old/raspelc`, the [benchmark](../benchmarks/temporal.py) also runs the full-replay compiler from [69ba809](https://github.com/gloamlabs/raspel/commit/69ba80911cfcc08ae1a859d7af0aadfb642c56a4). It validates mailbox results and denial behavior before reporting timings. The fresh signal exhausts the one-bit budget after the first answer.
+
 ## What the Rust runtime enforces
 
 - Write one or more Boolean `assume` clauses in the transition file. Combine them by conjunction. Use `prev_NAME` and `next_NAME` for declared inputs. Unconstrained fields may change freely. Use equality to pin a field. The same policy domain applies at each epoch.
 - `knows` applies at epoch zero. Each epoch contributes its own `allow` expressions. `budget` counts lifetime transcripts per initial baseline. `preserve` protects the full baseline support of each epoch's target over legal paths. `retain` enforces an absolute floor even for idle observers.
-- Supply a complete tuple on stdin in policy input order. The host validates the actual pair locally. The [path builder](../compiler/src/runtime/transition.rs) creates distinct symbolic registers for each epoch and links each source to its original registers. The [solver](../compiler/src/symbolic.rs) checks those paths without receiving the actual balances.
+- Supply a complete tuple on stdin in policy input order. The host validates the actual pair locally. The [path builder](../compiler/src/runtime/transition.rs) creates distinct symbolic registers for each epoch and links retained observations to their recorded epochs. For fields proved equal across every step, the symbolic expression can use the initial register. Concrete evaluation always reads the current tuple. The [solver](../compiler/src/symbolic.rs) checks those paths without receiving the actual balances.
 - Proofs run outside the publication lock. The runtime checks the proof context again before atomically replacing the snapshot. An advance invalidates pending approvals, including when no message was committed. Committed IDs still recover their original results. Revocations persist.
 - A policy denial exits 1. Invalid inputs, stale epochs and inconclusive proofs exit 2. These failures leave the snapshot unchanged. After an I/O error inspect status before retrying, as described in [runtime recovery](runtime.md).
 
@@ -122,7 +194,7 @@ Totality does not guarantee that all future advances will be admitted. The guara
 
 Use the Rust mailbox backend. Wasm, datagrams and `--specialize-known` remain available for fixed inputs. The [synthetic Zcash example](../examples/zcash/README.md) is a separate fixed-allocation demo. Its 50-million-value floor exceeds the general quantified limit of 64 for coupled balances. Larger unsupported proofs and solver timeouts fail closed.
 
-Verification rebuilds the finite path prefix and rechecks every committed source. Cost grows with history. The snapshot contains the current tuple, policy, relation, epochs, operation sources, revocations and mail in plaintext. It keeps no separate log of past input tuples. Old mail can still contain sensitive data. The host must protect the directory against reads, rollback and forks.
+Only the trusted runtime reuses previously admitted proofs. It still builds a finite symbolic path for releases and unresolved updates. Time and storage can grow with epochs, retained programs and mailbox size. The snapshot contains the current tuple, policy, relation, epochs, operation sources, revocations and mail in plaintext. It keeps no separate log of past input tuples. Old mail can still contain sensitive data. The host must protect the directory against reads, rollback and forks.
 
 Model real relationships and side information carefully. A known deposit amount, a visible failed update, secret-dependent timing or a narrower real update rule can remove paths the proof counted as possible. Keep validation errors private to the trusted host. This model gives no probability bound, secure deletion, recipient authentication or enforcement across independently created histories.
 

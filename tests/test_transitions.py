@@ -42,11 +42,12 @@ class Transitions(unittest.TestCase):
         path.write_text(text)
         return path
 
-    def call(self, cmd, *args, data=None, code=0):
+    def call(self, cmd, *args, data=None, code=0, offline=False):
         paths = args if cmd == "init" else (self.d, *args)
         snapshot = self.d / "state.rruntime"
         before = snapshot.read_bytes() if code and cmd != "init" else None
-        result = subprocess.run([*self.cli, cmd, *paths], input=data, text=True,
+        env = dict(os.environ, RASPEL_Z3=str(self.root/"missing")) if offline else None
+        result = subprocess.run([*self.cli, cmd, *paths], input=data, text=True, env=env,
                                 capture_output=True, timeout=30)
         if isinstance(code, tuple):
             self.assertIn(result.returncode, code, result)
@@ -307,3 +308,128 @@ class Transitions(unittest.TestCase):
         self.d = self.root / "no-mail"
         self.init(policy, edge)
         self.call("advance", "0", data="true\nfalse\n")
+
+    def test_stable_answer_and_free_target_transfer_without_solver(self):
+        rules = POLICY + "retain r 2 values of fixed; preserve r fixed;"
+        self.init(rules, "assume true && prev_bit == next_bit;")
+        self.call("run", "seed", self.source)
+        derived = self.file("label.ras", "input bit: Bool; reveal !bit to r;")
+        for i in range(3):
+            self.call("advance", str(i), data="false\nfalse\n", offline=True)
+            self.call("run", f"repeat-{i}", derived, offline=True)
+        self.assertIn("epoch=3 retained=1 reused=3", self.call("status"))
+        self.assertEqual(self.call("read", "seed", "r"), "false\n")
+        self.assertEqual(self.call("read", "repeat-2", "r"), "true\n")
+        novel = self.file("novel.ras", "input fixed: Bool; reveal fixed to r;")
+        self.call("run", "novel", novel, code=2, offline=True)
+        self.call("run", "novel", novel, code=1)
+
+    def test_stable_target_transfers_but_new_observation_must_recheck_it(self):
+        rules = (INPUTS + "observer r budget 2; allow r fixed; allow r fixed == bit;"
+                 "retain r 2 values of bit; preserve r bit;")
+        self.init(rules, "assume next_bit == prev_bit && next_fixed == prev_fixed;")
+        first = self.file("fixed.ras", INPUTS + "reveal fixed to r;")
+        self.call("run", "first", first)
+        self.call("advance", "0", data=START, offline=True)
+        self.call("prepare", "other", first, offline=True)
+        self.call("commit", "other", offline=True)
+        self.assertIn("retained=1 reused=1", self.call("status"))
+        leak = self.file("compare.ras", INPUTS + "reveal bit == fixed to r;")
+        self.call("run", "leak", leak, code=1)
+
+    def test_conditional_equality_never_pins_a_field(self):
+        edge = "assume prev_bit == next_bit || !next_bit;"
+        self.init(edge=edge)
+        self.call("run", "first", self.source)
+        self.call("advance", "0", data=START)
+        # Actual bit and source are unchanged. Three transcripts are possible.
+        self.call("run", "new", self.source, code=2, offline=True)
+        self.call("run", "new", self.source, code=1)
+        self.d = self.root / "floor"
+        self.init(POLICY + "retain r 2 values of bit;", edge + "assume !next_bit;")
+        self.call("advance", "0", data=START, code=2, offline=True)
+        self.call("advance", "0", data=START, code=1)
+
+    def test_novel_to_one_recipient_even_when_coalition_knows(self):
+        policy = (POLICY + "observer s budget 1; allow s bit; allow s fixed;"
+                  "coalition group r s budget 2; allow group bit; allow group fixed;")
+        self.init(policy, "assume prev_bit == next_bit;")
+        self.call("run", "first", self.source)
+        self.call("advance", "0", data=START)
+        second = self.file("second.ras", INPUTS + "reveal bit to s;")
+        self.call("run", "second", second)
+        self.assertIn("retained=2 reused=0", self.call("status"))
+        self.call("run", "third", self.file("other.ras", INPUTS + "reveal fixed to s;"), code=1)
+
+    def test_solver_proved_repeat_omitted_before_later_split(self):
+        self.init(edge="assume next_bit != prev_bit;")
+        self.call("run", "first", self.source)
+        self.call("advance", "0", data=NEXT)
+        self.call("run", "second", self.source)
+        self.assertIn("retained=1 reused=1", self.call("status"))
+        self.assertEqual(self.call("read", "second", "r"), "true\n")
+        self.call("advance", "1", data=START)
+        request = self.file("request.ras", INPUTS + "request true by r when bit;")
+        self.call("run", "known", request)
+        self.assertEqual(self.call("read", "known", "r"), "absent\n")
+        self.assertIn("retained=1 reused=2", self.call("status"))
+        leak = self.file("hidden.ras", INPUTS + "reveal true to r when fixed;")
+        self.call("run", "leak", leak, code=1)
+
+    def test_capability_cannot_inherit_observer_knowledge(self):
+        policy = (POLICY + "capability a to r budget 1; allow a bit;"
+                  "capability b to r budget 0; allow b bit;")
+        self.init(policy, "assume prev_bit == next_bit;")
+        for name, code in (("a", 0), ("b", 1)):
+            if name == "b":
+                self.call("advance", "0", data=START)
+            src = self.file(name, INPUTS + f"reveal bit to r via {name};")
+            self.call("run", name, src, "--grant", name, code=code)
+
+    def test_compressed_views_match_full_three_epoch_paths(self):
+        # Keep every column in this oracle, including exact repeats. The
+        # runtime omits redundant columns between separate CLI processes.
+        from itertools import product
+        states = list(product((False, True), repeat=2))
+        data = lambda state: "".join(f"{str(x).lower()}\n" for x in state)
+        relations = [
+            ("true", lambda a, b: True),
+            ("prev_bit == next_bit", lambda a, b: a[0] == b[0]),
+            ("prev_bit != next_bit", lambda a, b: a[0] != b[0]),
+            ("prev_fixed == next_bit", lambda a, b: a[1] == b[0]),
+            ("prev_bit == next_fixed", lambda a, b: a[0] == b[1]),
+            ("prev_bit == next_bit || !next_bit", lambda a, b: a[0] == b[0] or not b[0]),
+        ]
+        rules = INPUTS + "observer r budget 2; allow r bit; allow r fixed;"
+        for rule in ("retain r 2 values of bit;", "preserve r bit;"):
+            for i, (edge, legal) in enumerate(relations):
+                with self.subTest(rule=rule, edge=edge):
+                    self.d = self.root / f"{rule.split()[0]}-{i}"
+                    self.init(rules + rule, f"assume {edge};", data(states[0]))
+                    paths = [(x,) for x in states]
+                    history = []
+
+                    def safe(worlds, columns):
+                        cells = {}
+                        for w in worlds:
+                            cells.setdefault(tuple(w[t][k] for t, k in columns), []).append(w)
+                        # Both secret values occur at every epoch for all
+                        # these relations, so preserve and retain 2 coincide.
+                        return len(cells) <= 4 and all(
+                            len({row[0] for row in rows}) == 2
+                            for cell in cells.values() for rows in zip(*cell))
+
+                    for epoch in range(3):
+                        if epoch:
+                            paths = [w + (x,) for w in paths for x in states if legal(w[-1], x)]
+                            ok = safe(paths, history)
+                            self.call("advance", str(epoch-1), data=data(paths[0][-1]), code=int(not ok))
+                            if not ok:
+                                break
+                        for attempt in range(2):
+                            proposal = history + [(epoch, 1)]
+                            ok = safe(paths, proposal)
+                            source = self.file("signal.ras", INPUTS + "reveal fixed to r;")
+                            self.call("run", f"{epoch}-{attempt}", source, code=int(not ok))
+                            if ok:
+                                history = proposal
