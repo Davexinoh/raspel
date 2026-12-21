@@ -55,6 +55,7 @@ jobs:
           python3 benchmarks/bounded.py --bits 8
           ./examples/zcash/temporal.sh
           python3 benchmarks/regions.py --epochs 8
+          python3 benchmarks/solana.py
       - name: Check synthetic wallet disclosure
         run: ./examples/zcash/demo.sh
       - name: Exercise Reserve with the release compiler

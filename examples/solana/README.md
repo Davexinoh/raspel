@@ -51,6 +51,25 @@ Consider a possible yes to the [original order](order.ras) followed by a no to t
 
 Together these ranges contain only 20,000,000 distinct amounts. One unsafe answer pair is enough to block the request for everyone, even though the sample’s first answer was no. [Matching the original price](match.ras) rules out that yes-then-no sequence. The remaining answer pairs all satisfy the [minimum support rule](../../docs/minimum-support.md).
 
+## Can one lamport change the decision?
+
+Keep the shop price at 1 SOL. Try four **separate policies**, each authorizing a different partner price. The [boundary test](../../benchmarks/solana.py) changes the partner price in both the policy and the proposed program before starting each synthetic session. Each trial keeps its entire history through the top-up.
+
+```sh
+python3 benchmarks/solana.py
+```
+
+| Partner price | Possible amounts on each day given yes then no | Decision |
+| --- | ---: | --- |
+| 1.010000000 SOL | 20,000,000 | Block |
+| 1.024999999 SOL | 49,999,998 | Block |
+| 1.025000000 SOL | 50,000,000 | Allow |
+| 1.025000001 SOL | 50,000,002 | Allow |
+
+Why does one lamport add two possibilities? For these prices the two hold settings give disjoint ranges. In each range, the number of possible amounts equals the price difference in lamports. Increasing the quote by one lamport extends each range by one. At 1.025 SOL their union reaches the floor exactly. The other answer pairs already satisfy it.
+
+The script computes the table's counts from this formula and checks the actual Rust decisions against them. These results apply to this specific model. A live app cannot switch its trusted policy between quotes.
+
 ## Limits
 
 Use synthetic replies on a trusted host. Slot order alone cannot establish authenticity, finality or that the samples refer to the same account. The policy assumes the apps cannot independently read the balance. It cannot hide public chain data or certify ownership, fees, rent, spendability or payment success.
