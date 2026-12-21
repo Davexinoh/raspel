@@ -241,7 +241,12 @@ class Symbolic(unittest.TestCase):
         proof = self.invoke(rules, src + release * 80, env=env)
         self.assertIn("PASS r | releases=80", proof)
         repeated = capture.read_text()
-        for token in ("(declare-const ", "(= ", "(check-sat)"):
+        # Only input registers are solver variables. Derived names are
+        # definitions in dependency order in each of the two worlds.
+        self.assertEqual(script.count("(declare-const "), 6)
+        self.assertIn("(define-fun w0_", script)
+        self.assertIn("(define-fun w1_", script)
+        for token in ("(declare-const ", "(define-fun ", "(= ", "(check-sat)"):
             self.assertEqual(script.count(token), repeated.count(token))
         denial = self.invoke(rules, src + release + "reveal y > 3 to r;", 1)
         self.assertIn("DENY r | authority", denial)
@@ -278,6 +283,10 @@ class Symbolic(unittest.TestCase):
         self.invoke(rules, src, env=env)
         script = capture.read_text()
         self.assertIn("(forall ", script)
+        self.assertIn("(define-fun w0_", script)
+        self.assertIn("(define-fun w1_", script)
+        self.assertNotIn("(define-fun w2_", script)
+        self.assertIn("(= w2_", script)
         self.assertNotIn("9876", script)
         denial = self.invoke(rules + " knows r z;", src, 1, env=env)
         self.assertIn("DENY r | preserve", denial)

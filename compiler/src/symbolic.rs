@@ -200,23 +200,32 @@ impl Problem<'_> {
             let name = reg(w, r);
             let atom = closed_text && i.ty == Ty::Text;
             let ty = if atom { "Int" } else { sort(i.ty) };
+            let input = i.op.starts_with("input ");
             if universal {
                 write!(pre, "({name} {ty}) ").unwrap()
-            } else {
+            } else if input {
                 writeln!(pre, "(declare-const {name} {ty})").unwrap()
             }
-            if i.op.starts_with("input ") {
+            if input {
                 if !self.math_int && i.ty == Ty::Int {
                     constraints.push(format!(
                         "(<= (- 9223372036854775808) {name} 9223372036854775807)"
                     ));
                 }
-            } else if atom && i.op.starts_with("const ") {
+                continue;
+            }
+            let rhs = if atom && i.op.starts_with("const ") {
                 let next = labels.len();
-                let id = labels.entry(i.op.as_str()).or_insert(next);
-                constraints.push(format!("(= {name} {id})"));
+                labels.entry(i.op.as_str()).or_insert(next).to_string()
             } else {
-                constraints.push(format!("(= {name} {})", term(i, w)));
+                term(i, w)
+            };
+            if universal {
+                constraints.push(format!("(= {name} {rhs})"));
+            } else {
+                // Every derived register is total and SSA order guarantees
+                // its arguments have already been defined in this world.
+                writeln!(pre, "(define-fun {name} () {ty} {rhs})").unwrap();
             }
         }
         constraints.extend(self.policy.assumptions.iter().map(|&idx| reg(w, idx)));
