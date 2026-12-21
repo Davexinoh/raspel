@@ -80,7 +80,15 @@ The compiler can write $v'$ directly because it already has the correct padding 
 
 The compiler considers up to 16 candidates per root from the recipient's allowed facts, known views and earlier computed roots, plus Boolean constants. It batches at most 64 typed equality queries with a 250 ms solver timeout per optional query. The budget constrains search, so some profitable rewrites can be missed. No assumptions or intermediate graph definitions are rewritten. Each candidate is checked against the original graph.
 
-When the candidates exceed the query budget, the planner visits the first candidate of each root before the second candidates, and so on. A guarded candidate can use two queries. The planner gives priority to typed expressions already present among the first 32 distinct subexpressions visited by a depth-first walk from each root. It reuses the [value numbers](symbolic.md) from the width analysis to recognize those expressions. This order is a search heuristic. Every replacement still needs its own equality proof. For the sixteen-output bands program, this spreads 64 queries over all sixteen thresholds and removes the pivot load.
+When the candidates exceed the query budget, the planner visits the first candidate of each root before the second candidates, and so on. A guarded candidate can use two queries. The planner gives priority to typed expressions already present among the first 32 distinct subexpressions visited by a depth-first walk from each root. It reuses the [value numbers](symbolic.md) from the width analysis to recognize those expressions. This order is a search heuristic. Every replacement still needs an equality proof.
+
+For an oversubscribed search with unconditional slots and at least two candidate roots, the planner can try a joint replacement when all the targeted roots are conditional expressions. It first checks the cost of replacing the tuple. For original values $v_i$, candidates $u_i$ and domain $D$, it asks whether
+
+$$
+D \land \bigvee_i (v_i \ne u_i)
+$$
+
+is satisfiable. An unsatisfiable answer proves every proposed equality at once. The sixteen-output bands program needs just one optional query to eliminate the pivot this way. A satisfiable or unknown answer authorizes none of the tuple. The planner then searches individually with at most 63 queries left. A failed speculation adds solver startup time and can leave a profitable candidate unchecked. Guarded releases keep their separate presence and masking obligations.
 
 Repeated uses of the same register for the same recipient, role (presence or payload) and guard share one candidate search. The planner evaluates the cost of replacing those uses together. Otherwise even a profitable substitution can appear too expensive because every remaining use keeps the old computation live. For example, issuing the auction decision 64 times still takes three candidate queries. All 64 output slots remain in order. Recomputing the same expression into separate registers is outside this grouping rule.
 

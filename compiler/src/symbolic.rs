@@ -438,6 +438,52 @@ pub(crate) struct Rewrite {
     pub when: Option<usize>,
 }
 
+fn rewrite_domain(program: &Program, policy: &Policy) -> String {
+    let problem = Problem {
+        program,
+        policy,
+        math_int: false,
+        verbose: false,
+    };
+    let (defs, domain) = problem.world(0, false);
+    format!(
+        "(set-option :timeout 250)\n{defs}(assert {})\n",
+        and(domain)
+    )
+}
+
+fn difference(program: &Program, p: &Rewrite) -> Result<String> {
+    if program.code[p.original].ty != program.code[p.replacement].ty {
+        return Err("native rewrite type mismatch".into());
+    }
+    let guard = p.when.map(|id| reg(0, id)).unwrap_or_else(|| "true".into());
+    Ok(format!(
+        "(and {guard} (distinct {} {}))",
+        reg(0, p.original),
+        reg(0, p.replacement)
+    ))
+}
+
+// One legal input falsifying any pair invalidates the entire proposed tuple.
+// Never infer which individual pairs hold from a satisfiable disjunction.
+pub(crate) fn check_joint_rewrite(
+    program: &Program,
+    policy: &Policy,
+    proposals: &[Rewrite],
+) -> Result<bool> {
+    let mut smt = rewrite_domain(program, policy);
+    smt.push_str("(assert (or");
+    for p in proposals {
+        write!(smt, " {}", difference(program, p)?).unwrap();
+    }
+    smt.push_str("))\n(check-sat)\n");
+    match solve(&smt)?.as_str() {
+        "unsat" => Ok(true),
+        "sat" | "unknown" => Ok(false),
+        _ => Err("unexpected joint rewrite result".into()),
+    }
+}
+
 pub(crate) fn check_rewrites(
     program: &Program,
     policy: &Policy,
@@ -446,27 +492,12 @@ pub(crate) fn check_rewrites(
     if proposals.is_empty() {
         return Ok(vec![]);
     }
-    let problem = Problem {
-        program,
-        policy,
-        math_int: false,
-        verbose: false,
-    };
-    let (defs, domain) = problem.world(0, false);
-    let mut smt = format!(
-        "(set-option :timeout 250)\n{defs}(assert {})\n",
-        and(domain)
-    );
+    let mut smt = rewrite_domain(program, policy);
     for p in proposals {
-        if program.code[p.original].ty != program.code[p.replacement].ty {
-            return Err("native rewrite type mismatch".into());
-        }
-        let guard = p.when.map(|id| reg(0, id)).unwrap_or_else(|| "true".into());
         writeln!(
             smt,
-            "(push 1)\n(assert (and {guard} (distinct {} {})))\n(check-sat)\n(pop 1)",
-            reg(0, p.original),
-            reg(0, p.replacement)
+            "(push 1)\n(assert {})\n(check-sat)\n(pop 1)",
+            difference(program, p)?
         )
         .unwrap();
     }

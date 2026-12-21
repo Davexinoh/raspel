@@ -170,8 +170,55 @@ impl Plan {
         if values.is_some() {
             order.sort_by_key(|item| item.0);
         }
+        // Try the leading candidates together on wide, unconditional
+        // tuples. A failed attempt consumes one query from the same cap.
+        // Limit speculation to routing decisions. A negated predicate, for
+        // example, often contains the best candidate with opposite polarity.
+        if values.is_some()
+            && plan.slots.iter().all(|s| s.tag.is_none())
+            && order
+                .iter()
+                .take_while(|item| item.0 == 0)
+                .all(|item| program.code[item.1].op == "select")
+        {
+            let mut slots = plan.slots.clone();
+            let mut joint = Vec::new();
+            for &(rank, original, is_tag, when, members, replacement) in &order {
+                if rank != 0 || is_tag || when.is_some() {
+                    break;
+                }
+                joint.push(Rewrite {
+                    original,
+                    replacement,
+                    when: None,
+                });
+                for &index in members {
+                    slots[index].value = replacement;
+                }
+            }
+            if joint.len() >= 2 {
+                let live = slice(program, policy, &slots);
+                if count(&live) < plan.before
+                    && policy.inputs.iter().all(|&id| !live[id] || plan.live[id])
+                {
+                    plan.queries += 1;
+                    if symbolic::check_joint_rewrite(program, policy, &joint)? {
+                        plan.live = live;
+                        plan.slots = slots;
+                        plan.rewrites = plan
+                            .slots
+                            .iter()
+                            .zip(&program.releases)
+                            .filter(|(new, old)| new.value != old.reg)
+                            .count();
+                        return Ok(plan);
+                    }
+                }
+            }
+        }
+        let remaining = MAX_QUERIES - plan.queries;
         for (_, original, is_tag, when, members, replacement) in order {
-            if proposals.len() == MAX_QUERIES {
+            if proposals.len() == remaining {
                 break;
             }
             let check = proposals.len();
@@ -183,7 +230,7 @@ impl Plan {
             // An unconditional equality also proves that the candidate
             // is zero on absent worlds, even if that follows only from
             // domain assumptions. Otherwise we must reapply the mask.
-            let full = if when.is_some() && proposals.len() < MAX_QUERIES {
+            let full = if when.is_some() && proposals.len() < remaining {
                 proposals.push(Rewrite {
                     original,
                     replacement,
@@ -196,7 +243,7 @@ impl Plan {
             targets.push((members, is_tag, check, full));
         }
 
-        plan.queries = proposals.len();
+        plan.queries += proposals.len();
         let proved = symbolic::check_rewrites(program, policy, &proposals)?;
         let mut cost = plan.before;
         // Recompute the whole slice for each proven alternative to account

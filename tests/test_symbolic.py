@@ -633,7 +633,7 @@ class Symbolic(unittest.TestCase):
         reversed_policy = prefix + "\n".join(reversed(("allow " + cuts).splitlines()))
         for index, rules in enumerate((policy, reversed_policy)):
             ir, summary = self.native_artifact(rules, src, f"bands{index}.ll", mode="llvm")
-            self.assertIn("live_before=181 live_after=35 queries=64 rewrites=16", summary)
+            self.assertIn("live_before=181 live_after=35 queries=1 rewrites=16", summary)
             text = ir.read_text()
             self.assertNotIn("%r1 = load", text)
             self.assertEqual(text.count("store i64"), 32)
@@ -650,6 +650,23 @@ class Symbolic(unittest.TestCase):
         self.assertIn("queries=64 rewrites=0", log)
         for x in range(18):
             self.assertEqual(f([x], 16), [v for i in range(1, 17) for v in (1, x < i)])
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_joint_search_falls_back_after_one_false_equality(self):
+        example = ROOT / "examples/native"
+        policy = (example / "bands.rpl").read_text()
+        src = (example / "bands.ras").read_text().splitlines()
+        # One incorrect leading candidate invalidates the entire tuple.
+        # The fallback still has room for the other fifteen correct proofs.
+        src[-1] = ("reveal if upper { !(reading >= 16) } "
+                   "else { !(reading >= 16) } to panel;")
+        f, summary = self.kernel(policy, "\n".join(src), "mixed")
+        self.assertIn("queries=64 rewrites=15", summary)
+        for reading in range(18):
+            expected = [v for i in range(1, 16) for v in (1, reading >= i)]
+            for pivot in (-1, 20):
+                self.assertEqual(f([reading, pivot, 20], 16), expected + [1, reading < 16])
+        f([21, 0, 20], 16, code=2)
 
     def test_threshold_width_respects_sources_and_literal_cut_points(self):
         example = ROOT / "examples/native"
