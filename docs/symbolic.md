@@ -124,6 +124,12 @@ The Rust front end expands pure calls into a typed immutable register graph. For
 
 The compiler uses the [SMT-LIB interface to Z3](https://microsoft.github.io/z3guide/docs/logic/basiccommands/). Each query has a five-second solver timeout. Model printing repeats a satisfiable query to extract witnesses. Failure to obtain a conclusive solver result prevents binary generation. `VERIFIED` is a solver verdict under the model, not a portable proof certificate.
 
+### Sharing the legal input domain
+
+Authority checks in one verification share one fresh solver process. The compiler first checks the domain on two independent copies, or just one if there are no active scopes. Two copies can be identical, so this succeeds exactly when the original domain is nonempty. For each scope with observations the compiler then pushes its violation formula, checks satisfiability and pops the formula. Only the domain and register definitions remain for the next scope. A contradiction in one scope cannot hide a violation in the next.
+
+A separate batch tests history refinement. It uses each scope’s own baseline, retained prefix and proposed observations. The compiler keeps a proposal whenever any scope gains a distinction. Both batches require exactly one conclusive response for the domain and one per submitted scope. Missing, unexpected, extra or unknown responses stop the operation. Request strategy, exact width, preservation and diagnostic witness queries retain their separate obligations. No solver process or answers survive the operation.
+
 ## 7. Mathematical integers and real execution
 
 Default proofs and builds restrict Int inputs to the signed 64-bit range. `prove --math-int` removes these input bounds. Literals still use the source language's range. The native backend always repeats its own machine-domain analysis. For example, `x > 9223372036854775807` is constant for machine integers and informative over mathematical integers.

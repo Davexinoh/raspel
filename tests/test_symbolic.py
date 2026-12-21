@@ -169,6 +169,75 @@ class Symbolic(unittest.TestCase):
             self.assertEqual(self.snapshot.read_bytes(), saved)
         return result
 
+    def test_paired_checks_isolate_nonempty_scopes_and_preserve_witnesses(self):
+        prefix = "input x: Bool; input y: Bool; "
+        rules = prefix + ("observer a budget 1; allow a x; observer idle budget 0; "
+                          "observer b budget 1; allow b y; coalition both a b budget 2; "
+                          "allow both x; allow both y;")
+        # The first violation is impossible. Its constraints must be popped
+        # before b's check or they would mask the second violation.
+        src = prefix + "reveal x to a; reveal x to b;"
+        result = self.invoke(rules, src, 1)
+        self.assertIn("PASS a", result)
+        self.assertNotIn("PASS idle", result)
+        self.assertIn("DENY b | authority", result)
+        self.assertIn("case0_x", result)
+        self.assertIn("case1_x", result)
+        # A later coalition can fail even though both members passed.
+        src = prefix + "reveal x to a; reveal y to b;"
+        denial = self.invoke(rules.replace("allow both y;", ""), src, 1)
+        self.assertIn("DENY both | authority", denial)
+        self.assertIn("empty input domain", self.invoke(rules + " assume x && !x;", src, 2))
+
+    def test_paired_history_uses_each_scopes_own_prefix(self):
+        prefix = "input x: Bool; input y: Bool; "
+        self.new_session(prefix + "observer a budget 1; allow a x; observer idle budget 0; "
+                         "observer b budget 1; allow b y; coalition both a b budget 2; "
+                         "allow both x; allow both y;")
+        self.propose(prefix + "reveal x to a;")
+        step = prefix + "reveal !x to a; reveal y to b;"
+        result = self.propose(step)
+        self.assertIn("UNCHANGED a", result)
+        self.assertIn("REFINES b", result)
+        self.assertIn("REFINES both", result)
+        self.assertIn("accepted=2 retained=2", result)
+        self.assertIn("accepted=3 retained=2", self.propose(step))
+        self.assertIn("DENY b | authority", self.propose(prefix + "reveal x to b;", 1))
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_paired_solver_requires_exactly_one_conclusive_answer_per_check(self):
+        prefix = "input x: Bool; "
+        policy = prefix + "observer a budget 1; allow a x; observer b budget 1; allow b x;"
+        src = prefix + "reveal x to a; reveal x to b;"
+        self.new_session(policy)
+        wrapper = self.state.parent / "answers"
+        wrapper.write_text('#!/bin/sh\ncat >/dev/null\nprintf "%s" "$REPLIES"\n')
+        wrapper.chmod(0o700)
+        artifact = self.state.parent / "unchecked"
+        for reply in ["sat\nunsat", "sat\nunsat\nunsat\nsat", "sat\nunknown\nunsat",
+                      "unknown\nunsat\nunsat", "sat\nunsat\nbroken"]:
+            env = dict(os.environ, RASPEL_Z3=str(wrapper), REPLIES=reply)
+            with self.subTest(reply=reply):
+                self.invoke(policy, src, 2, output=artifact, env=env)
+                self.assertFalse(artifact.exists())
+                self.propose(src, 2, env=env)
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_solver_starts_once_for_domain_and_all_authority_pairs(self):
+        counter = self.root / "solver-starts"
+        wrapper = self.root / "count-z3"
+        wrapper.write_text('#!/bin/sh\necho start >> "$COUNTER"\nexec "$SOLVER" "$@"\n')
+        wrapper.chmod(0o700)
+        env = dict(os.environ, RASPEL_Z3=str(wrapper), COUNTER=str(counter),
+                   SOLVER=shutil.which(os.environ.get("RASPEL_Z3", "z3")))
+        base = ROOT / "examples/capabilities"
+        proof = self.invoke((base / "checkout.rpl").read_text(),
+                            "input balance: Int; input price: Int; "
+                            "reveal balance >= price to merchant via coverage;", env=env)
+        for scope in ("merchant", "coverage", "checkout"):
+            self.assertIn("PASS " + scope, proof)
+        self.assertEqual(counter.read_text().splitlines(), ["start"])
+
     def test_session_repeat_and_lifetime_width(self):
         self.new_session((ROOT / "examples/symbolic/eligibility.rpl").read_text(), math=True)
         files = ROOT / "examples/session"
