@@ -68,7 +68,7 @@ python3 raspel.py step "$session/home.sqlite" first meter
 python3 raspel.py step "$session/home.sqlite" second display
 ```
 
-The last proposal is denied. For the corresponding [typed program](../examples/programs/occupancy.ras), see the [compiler guide](../compiler/README.md). The compiler starts at the model baseline on each invocation, independently of these session files.
+The last proposal is denied. For the corresponding [typed program](../examples/programs/occupancy.ras), see the [compiler guide](../compiler/README.md). The finite compiler starts at the model baseline on each invocation, independently of these session files. The Rust [symbolic session checker](persistent.md) handles deterministic programs across calls using a separate history format.
 
 ## More experiments
 

@@ -2,6 +2,7 @@
 //! Pure non-recursive functions are checked at definition and inlined at calls.
 mod native;
 mod policy;
+mod session;
 mod symbolic;
 
 use std::{collections::HashMap, env, fs, process::ExitCode};
@@ -136,6 +137,7 @@ struct Release {
     receiver: String,
 }
 
+#[derive(Default)]
 struct Program {
     code: Vec<Inst>,
     releases: Vec<Release>,
@@ -403,9 +405,17 @@ fn read(path: &str) -> Result<String> {
 
 const USAGE: &str = "usage: raspelc prove [--math-int] POLICY.rpl PROGRAM.ras
        raspelc build POLICY.rpl PROGRAM.ras -o OUTPUT
+       raspelc session init [--math-int] POLICY.rpl NEW_DIR
+       raspelc session step [--measure] DIR PROGRAM.ras
+       raspelc session status DIR
        raspelc PROGRAM.ras";
 
 fn driver(args: &[String]) -> Result<bool> {
+    if let [cmd, rest @ ..] = args {
+        if cmd == "session" {
+            return session::driver(rest);
+        }
+    }
     if let [path] = args {
         if matches!(path.as_str(), "--help" | "-h") {
             println!("{USAGE}");
@@ -423,11 +433,14 @@ fn driver(args: &[String]) -> Result<bool> {
         [cmd, p, s, flag, o] if cmd == "build" && flag == "-o" => (p, s, Some(o), false),
         _ => return Err(USAGE.into()),
     };
-    let mut program = parser(&read(src)?)
+    let step = parser(&read(src)?)
         .and_then(Parser::program)
         .map_err(|e| format!("{src}:{e}"))?;
-    let contract =
-        policy::parse(&read(policy)?, &mut program).map_err(|e| format!("{policy}:{e}"))?;
+    let (mut program, mut contract) =
+        policy::parse(&read(policy)?).map_err(|e| format!("{policy}:{e}"))?;
+    contract
+        .link(&mut program, step)
+        .map_err(|e| format!("{src}:{e}"))?;
     if !symbolic::prove(&program, &contract, unbounded)? {
         return Ok(false);
     }

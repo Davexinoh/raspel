@@ -142,3 +142,117 @@ class Symbolic(unittest.TestCase):
         for value in ("north", "a very long text", "", "界"):
             r = subprocess.check_output([path], input=value+"\n", text=True)
             self.assertEqual(r, "r\t"+str(value != "north").lower()+"\n")
+
+    def session(self, *args, status=0, env=None):
+        result = subprocess.run([self.compiler, "session", *args], cwd=self.root,
+                                text=True, capture_output=True, timeout=30, env=env)
+        self.assertEqual(result.returncode, status, (args, result.stdout, result.stderr))
+        return result.stdout + result.stderr
+
+    def new_session(self, policy, math=False):
+        folder = self.root / self._testMethodName
+        folder.mkdir()
+        self.state = folder / "session"
+        self.snapshot = self.state / "history.rsession"
+        self.rules = folder / "policy.rpl"
+        self.rules.write_text(policy)
+        flags = ["--math-int"] if math else []
+        self.session("init", *flags, self.rules, self.state)
+
+    def propose(self, src, status=0, measure=False, env=None):
+        path = self.state.parent / "step.ras"
+        path.write_text(src)
+        saved = self.snapshot.read_bytes()
+        flags = ["--measure"] if measure else []
+        result = self.session("step", *flags, self.state, path, status=status, env=env)
+        if status:
+            self.assertEqual(self.snapshot.read_bytes(), saved)
+        return result
+
+    def test_session_repeat_and_lifetime_width(self):
+        self.new_session((ROOT / "examples/symbolic/eligibility.rpl").read_text(), math=True)
+        files = ROOT / "examples/session"
+        self.propose((files / "adult.ras").read_text())
+        self.rules.unlink()  # Subsequent processes rely only on the committed snapshot.
+        repeat = self.propose((files / "repeat.ras").read_text(), measure=True)
+        self.assertIn("UNCHANGED public | widths before=2 step=1 proposed=2", repeat)
+        self.assertIn("accepted=2 retained=1", repeat)
+        denial = self.propose((files / "over21.ras").read_text(), 1, measure=True)
+        self.assertIn("REFINES public | widths before=2 step=2 proposed=3", denial)
+        self.assertIn("DENY public | budget", denial)
+        status = self.session("status", self.state)
+        self.assertIn("mathematical integers", status)
+        self.assertIn("accepted=2 retained=1", status)
+
+    def test_session_atomic_group_preservation(self):
+        self.new_session((ROOT / "examples/symbolic/team.rpl").read_text())
+        a = "input north: Bool; reveal north to facilities;"
+        b = "input day: Bool; reveal day to scheduler;"
+        self.assertIn("DENY shared | preserve", self.propose(a + b, 1))
+        self.assertIn("accepted=0", self.session("status", self.state))
+        self.propose(b)
+        self.assertIn("DENY shared | preserve", self.propose(a, 1))
+
+    def test_session_correlations_baseline_and_recipient_specific_replay(self):
+        self.new_session("input first: Int; input later: Int; assume later >= first;"
+                         "observer a budget 0; knows a first >= 1;"
+                         "observer b budget 1; allow b first >= 1; allow b later >= 1;"
+                         "coalition both a b budget 1; allow both later >= 1;")
+        no_change = self.propose("input first: Int; reveal first >= 1 to a;")
+        self.assertIn("accepted=1 retained=0", no_change)
+        changed = self.propose("input first: Int; reveal first >= 1 to b;")
+        self.assertIn("UNCHANGED both", changed)
+        self.assertIn("REFINES b", changed)
+        self.assertIn("accepted=2 retained=1", changed)
+        new = self.propose("input later: Int; reveal later >= 1 to b;", 1, measure=True)
+        self.assertIn("REFINES b | widths before=2 step=2 proposed=3", new)
+
+    def test_session_pins_policy_and_rejects_corruption(self):
+        self.new_session("input x: Int; observer a budget 0;")
+        self.rules.write_text("input x: Int; observer a budget 64; allow a x;")
+        self.session("init", self.rules, self.state, status=2)
+        self.assertIn("authority", self.propose("input x: Int; reveal x to a;", 1))
+        self.propose("input x: Bool; reveal x to a;", 2)
+        self.propose("input y: Bool; reveal y to a;", 2)
+        self.propose("reveal true to a;", 2, env=dict(os.environ, RASPEL_Z3="/missing-z3"))
+        self.snapshot.write_bytes(self.snapshot.read_bytes()[:-1])
+        self.assertIn("incomplete", self.propose("reveal true to a;", 2))
+
+    def test_session_inconclusive_does_not_commit(self):
+        self.new_session("input x: Int; observer a budget 5; allow a x;")
+        result = self.propose("input x: Int; reveal x to a;", 2, measure=True)
+        self.assertIn("proposed=17+", result)
+        self.assertIn("INCONCLUSIVE", result)
+
+    def test_session_concurrent_proposals(self):
+        self.new_session((ROOT / "examples/symbolic/eligibility.rpl").read_text())
+        jobs = [subprocess.Popen([self.compiler, "session", "step", self.state,
+                                  ROOT / "examples/session" / name],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                for name in ["adult.ras", "over21.ras"]]
+        results = [job.communicate(timeout=30) for job in jobs]
+        self.assertEqual(sorted(job.returncode for job in jobs), [0, 1], results)
+        self.assertIn("accepted=1 retained=1", self.session("status", self.state))
+
+    def test_session_matches_finite_oracle_across_restarts(self):
+        oracle = Model((ROOT / "examples/schedule.rsp").read_text())
+        state = oracle.initial
+        self.new_session((ROOT / "examples/symbolic/team.rpl").read_text())
+        for view, recipient, name in [
+            ("building", "facilities", "north"), ("shift", "scheduler", "day"),
+            ("building", "facilities", "north"), ("shift", "scheduler", "day")
+        ]:
+            state, ok, _ = oracle.evaluate(state, (view, [recipient]))
+            self.propose(f"input {name}: Bool; reveal {name} to {recipient};", 0 if ok else 1)
+        self.assertIn("accepted=2 retained=1", self.session("status", self.state))
+
+    def test_session_split_without_growth_in_maximum_width(self):
+        prefix = "input b: Bool; input x: Bool; "
+        self.new_session(prefix + "observer a budget 1; knows a b; allow a x;")
+        self.propose(prefix + "reveal b && x to a;")
+        split = self.propose(prefix + "reveal !b && x to a;", measure=True)
+        self.assertIn("REFINES a | widths before=2 step=2 proposed=2", split)
+        self.assertIn("accepted=2 retained=2", split)
+        replay = self.propose(prefix + "reveal x to a;", measure=True)
+        self.assertIn("UNCHANGED a | widths before=2 step=1 proposed=2", replay)
+        self.assertIn("accepted=3 retained=2", replay)

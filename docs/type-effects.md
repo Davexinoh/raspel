@@ -133,7 +133,7 @@ The proof concerns the mathematical fragment. It assumes the model covers all re
 
 ## 5. Limits and the next rule
 
-The driver analyzes one invocation from the model baseline. The persistent `raspel.py` session checker remains a separate tool. A repeated external call cannot safely assume the original budget has reset. Native simulation prints every recipient's record to its developer and embeds input cases. It does not enforce isolation, erase secret state or model timing and resource consumption.
+The finite compiler driver analyzes one invocation from the model baseline. The Rust [symbolic session checker](persistent.md) can check a sequence of typed programs against one fixed policy. The persistent `raspel.py` session checker remains a separate tool. A repeated external call cannot safely assume the original budget has reset. Native simulation prints every recipient's record to its developer and embeds input cases. It does not enforce isolation, erase secret state or model timing and resource consumption.
 
 A future conditional statement with effects needs a stronger rule. For example, an absent message can disclose a branch when a recipient knows an answer was due. Such a rule needs an explicit observation alphabet for silence, order and timing, plus a trace for each branch. The present grammar excludes conditional statements with effects rather than treating an absent record as free.
 

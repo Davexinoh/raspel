@@ -26,7 +26,7 @@ For observer or group $Q$, define three tuples of expressions.
 | $A_Q(x)$ | `allow` | Permitted distinctions, in addition to the baseline |
 | $T_Q(x)$ | `reveal` | Ordered trace visible to the recipient |
 
-Coalitions pool member baselines and observe the subsequence of all releases to their members. Their permissions and limits are declared independently. The histories from a previous invocation are not inferred. Encode known facts in the policy and include all releases charged to the same cumulative budget.
+Coalitions pool member baselines and observe the subsequence of all releases to their members. Their permissions and limits are declared independently. Standalone proofs start from the declared baseline. Encode known facts in the policy and include all releases charged to the same cumulative budget.
 
 ## 2. Authority is a relation on two executions
 
@@ -81,7 +81,7 @@ $$
 
 A repeated deterministic answer costs zero conditional bits. Two age thresholds give an example of strict inequality. Below age 18 only one second answer is possible. At age 18 or higher both second answers remain possible. The joint cost is $\log_2(1+2)\approx1.585$ bits, while the sum of the two worst-case bounds is two bits. Counting full traces recovers that difference.
 
-For persistent use, the prior trace $H$ becomes part of the next baseline when calculating *additional* distinctions. A lifetime cap still applies to $(H,T)$ relative to the original baseline. Resetting that cap after every call would let a sequence of yes/no questions disclose an entire value. A persistent symbolic implementation would need to link the inputs shared across calls and retain constraints describing each history. The current symbolic compiler checks one program at a time.
+For persistent use, the prior trace $H$ becomes part of the next baseline when calculating *additional* distinctions. A lifetime cap still applies to $(H,T)$ relative to the original baseline. Resetting that cap after every call would let a sequence of yes/no questions disclose an entire value. The [persistent session checker](persistent.md) links policy inputs across programs, checks lifetime obligations and compacts redundant steps. Standalone `prove` and `build` commands still analyze one program each.
 
 ## 4. Preservation needs a matching execution
 

@@ -4,7 +4,7 @@
 
 [raspel.org](https://raspel.org) · [raspel.dev](https://raspel.dev)
 
-[Compiler](compiler/README.md) · [Type and effect calculus](docs/type-effects.md) · [Quickstart](#try-raspel) · [Language guide](docs/checker.md) · [Examples](examples) · [Foundations paper](output/pdf/foundations.pdf) · [Read online](paper/foundations.md)
+[Compiler](compiler/README.md) · [Persistent disclosure](docs/persistent.md) · [Type and effect calculus](docs/type-effects.md) · [Quickstart](#try-raspel) · [Language guide](docs/checker.md) · [Examples](examples) · [Foundations paper](output/pdf/foundations.pdf) · [Read online](paper/foundations.md)
 
 A program can reveal a secret without ever sending it. Two ordinary answers can give it away.
 
@@ -32,9 +32,15 @@ In the [example schedule](examples/schedule.rsp), every building has both teams.
 
 Raspel accepts each answer in isolation. Once facilities knows the building, the next answer would let the two recipients identify the team. Raspel rejects it, even though the pair fits the two-bit budget.
 
+## Check what accumulates across programs
+
+The [Rust session checker](compiler/README.md#check-multiple-programs-in-one-session) can link programs over the same symbolic inputs. It proves when repeating an answer in different words adds zero information. It can also reject a second program that would reveal too much in combination with the first.
+
+In the [age example](examples/session), two applications ask whether a person is at least 18 and at least 21. Together the answers distinguish three age ranges. A one-bit group budget allows two. Raspel can find a violating triple of ages over all nonnegative integers without reading a person's age.
+
 ## Compile a program
 
-The [first Raspel compiler](compiler/README.md) accepts typed inputs, pure functions, local bindings, conditionals and ordered releases. It infers each output over a finite set of cases and checks the resulting history for every declared observer and group.
+The [finite compiler](compiler/README.md#finite-reference-compiler) accepts typed inputs, pure functions, local bindings, conditionals and ordered releases. It infers each output over a finite set of cases and checks the resulting history for every declared observer and group.
 
 ```text
 input north: Bool;
@@ -84,6 +90,6 @@ REJECTED | state unchanged
 
 The reference checker evaluates explicit tables of possible observations. It remembers prior releases in a local database, checks individual and group policies, and explains denials. It simulates releases without sending data. Its guarantees cover the observations and relationships you model.
 
-The [type and effect calculus](docs/type-effects.md) explains why a branch can leak a fact even when neither output contains it. The compiler currently checks one program from its declared baseline. Cross-run histories belong to the separate session checker.
+The [type and effect calculus](docs/type-effects.md) explains why a branch can leak a fact even when neither output contains it. The [Rust compiler](compiler/README.md) checks individual programs and persistent symbolic sessions using Z3. The native examples run locally and do not enforce session histories.
 
-Run `cargo test --locked --offline --manifest-path compiler/Cargo.toml` and `python3 -m unittest discover -s tests -v` to exercise both layers.
+Run `cargo test --locked --offline --manifest-path compiler/Cargo.toml` and `python3 -m unittest discover -s tests -v` to exercise both layers. The symbolic integration tests require Z3 on your PATH or an absolute executable path in `RASPEL_Z3`.

@@ -8,12 +8,13 @@ The Rust compiler checks what each recipient can learn from a program's outputs.
 | --- | --- | --- | --- |
 | Prove a deterministic policy | `raspelc prove` | `.rpl` predicates | Rust toolchain and Z3 |
 | Build a native executable for new inputs | `raspelc build` | `.rpl` predicates, signed 64-bit integers | Rust toolchain, native linker and Z3 |
+| Check programs across runs | `raspelc session` | Saved policy and retained programs | Rust 1.89+ and Z3 |
 | Inspect typed registers | `raspelc PROGRAM.ras` | Source only | Rust toolchain |
 | Simulate cases or check posterior lift | `python3 raspelc.py` | `.rsp` finite model | Python 3.9+ and Rust toolchain |
 
 ## Prove and run a program
 
-From the repository root on macOS or Linux, use stable Rust with Cargo and the [Z3 command-line solver](https://github.com/Z3Prover/z3/releases). Put `z3` on your PATH or set `RASPEL_Z3` to its absolute executable path. The Rust compiler has no external crate dependencies. The generated executable runs without Python or Z3.
+From the repository root on macOS or Linux, use stable Rust 1.89+ with Cargo and the [Z3 command-line solver](https://github.com/Z3Prover/z3/releases). Put `z3` on your PATH or set `RASPEL_Z3` to its absolute executable path. The Rust compiler has no external crate dependencies. The generated executable runs without Python or Z3.
 
 ```sh
 cargo build --offline --locked --manifest-path compiler/Cargo.toml
@@ -46,7 +47,33 @@ reveal if covered { "covered" } else { "short" } to merchant;
 
 The first proof covers every pair of nonnegative mathematical integers. The build repeats verification on the signed 64-bit domain. The two runs print `merchant` followed by a tab and `"covered"` or `"short"`. Try replacing the last line with `reveal balance to merchant;` to see two inputs with identical permission and different observations.
 
-**Runtime boundary.** Supply one UTF-8 line per policy input, in declaration order, then EOF. Accepted values are `true` or `false`, signed decimal integers and raw text. Invalid inputs fail before any releases. The local executable prints every recipient's records to one console. Use synthetic inputs. This version has no isolated delivery, cross-run history or timing protection.
+**Runtime boundary.** Supply one UTF-8 line per policy input, in declaration order, then EOF. Accepted values are `true` or `false`, signed decimal integers and raw text. Invalid inputs fail before any releases. The local executable prints every recipient's records to one console. Use synthetic inputs. The executable has no isolated delivery, cross-run history or timing protection.
+
+## Check multiple programs in one session
+
+The Rust session checker compares a proposed program with earlier programs under one fixed policy. Each command below starts a new process. Use stable Rust 1.89 or newer, a local filesystem with file locking, and Z3 as described above.
+
+```sh
+cargo build --offline --locked --manifest-path compiler/Cargo.toml
+c=compiler/target/debug/raspelc
+s="$(mktemp -d)/wallet"
+"$c" session init --math-int examples/symbolic/eligibility.rpl "$s"
+"$c" session step --measure "$s" examples/session/adult.ras
+"$c" session step --measure "$s" examples/session/repeat.ras
+"$c" session step --measure "$s" examples/session/over21.ras
+```
+
+The last command intentionally exits with status 1. The two recipients could distinguish three age ranges together. Their group budget allows two. Run `"$c" session status "$s"` to recheck the saved history. Expect `accepted=2 retained=1`. Answering the first question in different words adds no distinction, so the checker can discard the second program after proving it redundant.
+
+| Proposal | Prior group width | Largest split | Proposed group width | Result |
+| --- | ---: | ---: | ---: | --- |
+| At least 18 | 1 | 2 | 2 | Commit |
+| Same fact as text | 2 | 1 | 2 | Commit and compact |
+| At least 21 | 2 | 2 | 3 | Reject |
+
+Omit `--measure` to skip the extra width searches. Omit `--math-int` at initialization for signed 64-bit inputs. Each policy input denotes one shared value across programs. Model a changing reading with distinct policy inputs and explicit constraints. Each program has its own local definitions.
+
+**Scope.** This is a local analysis of proposed code. The session stores policy and program source. Use a trusted private directory. A fresh directory starts a fresh budget. Neither `build` nor the native executable enforces a session. See [persistent symbolic disclosure](../docs/persistent.md) for the compression proof, query bounds and operational assumptions.
 
 ## Writing a symbolic policy
 

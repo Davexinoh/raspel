@@ -164,6 +164,80 @@ impl Problem<'_> {
         }
     }
 
+    // At least n distinct traces within a single cell of the given baseline.
+    fn distinct_traces(
+        &self,
+        base: &[usize],
+        trace: &[usize],
+        n: usize,
+        witness: bool,
+    ) -> Result<Option<String>> {
+        let mut clauses = Vec::new();
+        for w in 1..n {
+            clauses.push(equal(base, 0, w));
+            for v in 0..w {
+                clauses.push(format!("(not {})", equal(trace, v, w)));
+            }
+        }
+        self.query(n, clauses, witness)
+    }
+
+    // Search for the first impossible width. Never report an exact cardinality
+    // when the last query merely gives a lower bound.
+    fn width(&self, base: &[usize], trace: &[usize]) -> Result<String> {
+        if trace.is_empty() {
+            return Ok("1".into());
+        }
+        let (mut lo, mut hi) = (1, 2);
+        while self.distinct_traces(base, trace, hi, false)?.is_some() {
+            if hi == MAX_COPIES {
+                return Ok(format!("{MAX_COPIES}+"));
+            }
+            lo = hi;
+            hi = (2 * hi).min(MAX_COPIES);
+        }
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if self.distinct_traces(base, trace, mid, false)?.is_some() {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Ok(lo.to_string())
+    }
+
+    fn refines(&self, scope: &Scope, prior: usize, measure: bool) -> Result<bool> {
+        let (history, next) = scope.trace.split_at(prior);
+        if next.is_empty() {
+            return Ok(false);
+        }
+        let mut current = scope.known.clone();
+        current.extend_from_slice(history);
+        let split = self.distinct_traces(&current, next, 2, false)?.is_some();
+        let kind = if split { "REFINES" } else { "UNCHANGED" };
+        if measure {
+            let before = self.width(&scope.known, history)?;
+            let step = if split {
+                self.width(&current, next)?
+            } else {
+                "1".into()
+            };
+            let total = if split {
+                self.width(&scope.known, &scope.trace)?
+            } else {
+                before.clone()
+            };
+            println!(
+                "{kind} {} | widths before={before} step={step} proposed={total}",
+                scope.name
+            );
+        } else {
+            println!("{kind} {}", scope.name);
+        }
+        Ok(split)
+    }
+
     fn verify(&self, s: &Scope) -> Result<bool> {
         if s.trace.is_empty() {
             return Ok(true);
@@ -213,14 +287,7 @@ impl Problem<'_> {
                     s.name
                 ));
             };
-            let mut clauses = vec![];
-            for w in 1..copies {
-                clauses.push(equal(&s.known, 0, w));
-                for v in 0..w {
-                    clauses.push(format!("(not {})", equal(&s.trace, v, w)))
-                }
-            }
-            if let Some(values) = self.query(copies, clauses, true)? {
+            if let Some(values) = self.distinct_traces(&s.known, &s.trace, copies, true)? {
                 println!(
                     "DENY {} | budget {} bits: {copies} distinct transcripts in one baseline cell\n{values}",
                     s.name, s.budget
@@ -248,7 +315,7 @@ impl Problem<'_> {
             }
         }
         println!(
-            "PASS {} | {} releases | {} | {} protected",
+            "PASS {} | releases={} | {} | protected={}",
             s.name,
             s.trace.len(),
             method,
@@ -282,4 +349,25 @@ pub fn prove(program: &Program, policy: &Policy, math_int: bool) -> Result<bool>
         }
     );
     Ok(true)
+}
+
+/// A proposal can be forgotten only when every observer and coalition
+/// can already determine it from their own baseline and history.
+pub fn refines_history(
+    program: &Program,
+    policy: &Policy,
+    math_int: bool,
+    prior: &[usize],
+    measure: bool,
+) -> Result<bool> {
+    let problem = Problem {
+        program,
+        policy,
+        math_int,
+    };
+    let mut changed = false;
+    for (scope, &len) in policy.scopes.iter().zip(prior) {
+        changed |= problem.refines(scope, len, measure)?;
+    }
+    Ok(changed)
 }

@@ -4,3 +4,8 @@ __pycache__/
 /tmp/
 *.sqlite
 *.sqlite-*
+
+# Local symbolic sessions
+*.rsession
+session.lock
+.pending-*

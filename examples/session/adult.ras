@@ -1,0 +1,3 @@
+input age: Int;
+let eligible = age >= 18;
+reveal eligible to app_a;
