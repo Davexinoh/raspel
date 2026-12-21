@@ -1,5 +1,6 @@
 //! Translate violations of disclosure contracts into satisfiability queries.
 //! Registers describe one execution. Only symbolic input values vary per copy.
+mod order;
 mod support;
 mod tuple;
 mod width;
@@ -142,7 +143,11 @@ impl Pair<'_> {
             if inst.args.is_empty() {
                 return false;
             }
-            pending.extend_from_slice(&inst.args);
+            if let Some(selected) = values.ordered_choice(program, id) {
+                pending.push(selected);
+            } else {
+                pending.extend_from_slice(&inst.args);
+            }
         }
         true
     }

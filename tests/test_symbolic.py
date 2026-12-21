@@ -1183,6 +1183,24 @@ class Symbolic(unittest.TestCase):
             ir, _ = self.native_artifact(rules, src, f"break{n}.ll", mode="llvm", rewrite=False)
             self.assertNotIn("!llvm.loop", ir.read_text())
 
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_ordered_choice_checks_bound_strictness_direction_and_both_arms(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Int; input y: Int; input k: Int; input z: Int; "
+        policy = prefix + "observer r budget 1; allow r x >= k;"
+        expr = "if x >= y { k <= y || x >= k } else { x >= k && k <= y }"
+        for math in (False, True):
+            self.invoke(policy, prefix + f"reveal {expr} to r;", env=env, math=math)
+            self.assertIn("(assert false)", capture.read_text())
+            bad = [expr.replace("k <= y", "k < y").replace("x >= y", "x > y"),
+                   expr.replace("k <= y", "z <= y"),
+                   expr.replace("x >= y", "x <= y"),
+                   expr.replace("&& k <= y", "&& k <= z"),
+                   expr.replace("x >= y", "x >= z")]
+            for other in bad:
+                result = self.invoke(policy, prefix + f"reveal {other} to r;", 1, math=math)
+                self.assertIn("DENY r | authority", result)
+
     def test_native_search_reaches_late_thresholds_in_either_policy_order(self):
         example = ROOT / "examples/native"
         policy = (example / "bands.rpl").read_text()
