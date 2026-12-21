@@ -129,9 +129,11 @@ int32_t raspel_eval(const int64_t *inputs, uint64_t input_count,
 python3 benchmarks/native.py --samples 30 --builds 5 --json "$d/native.json"
 ```
 
-Three kernels run through six implementations each. Raspel uses the same programs with and without the optional solver pass. The [C and Rust baselines](../benchmarks/native) implement both the source decision and a hand-simplified equivalent. They implement the same shape, domain and slot checks. They do not perform Raspel's compile-time policy proof.
+Four kernels run through six implementations each. Raspel uses the same programs with and without the optional solver pass. The [C and Rust baselines](../benchmarks/native) implement both the source decision and a hand-simplified equivalent. They implement the same shape, domain and slot checks. They do not perform Raspel's compile-time policy proof.
 
 The [bands program](../examples/native/bands.ras) computes sixteen distinct thresholds with a shared routing decision. It writes 32 output words per call. The [symbolic checker](symbolic.md) certifies a five-bit bound because the allowed thresholds produce at most seventeen joint answers. The driver tests each output against the direct mathematical comparison and includes signed extremes and a rejected domain input. This workload also exposes the effect of the optional 64-query search limit. Inspect the recorded rewrite counts before interpreting timing results.
+
+The `fanout` workload repeats the clearance decision 128 times under the same policy. Each implementation writes 256 words (2 KiB) per call. The driver checks every presence and payload word before timing. Run `python3 benchmarks/native.py --kernel fanout` to isolate output throughput. The reported nanoseconds cover the entire 128-slot call.
 
 Each target is built at optimization level 3. A common separately compiled C driver calls the same exported function without LTO. The driver validates every generated row before timing. One sample measures 512 passes over 8,192 rows, or 4,194,304 calls. The reported rate is the batch duration divided by that count. It is a hot-loop throughput measurement. It excludes process startup, the solver, durable state, sandboxing and I/O. Build measurements include compiler startup and object generation, with linking the driver excluded. The harness shuffles the order with a fixed seed, discards one warm-up per variant, and reports the median and nearest-rank p95.
 

@@ -5,7 +5,9 @@
 #include <time.h>
 
 enum { ROWS = 8192, PASSES = 512 };
-#if defined(BANDS)
+#if defined(FANOUT)
+enum { WORDS = 256 };
+#elif defined(BANDS)
 enum { WORDS = 32 };
 #elif defined(TEMPERATURE)
 enum { WORDS = 4 };
@@ -41,7 +43,9 @@ static int correct(const int64_t *in) {
     const int active = in[0] >= in[1];
     return out[1] == active && out[2] == active && out[3] == (active && in[0] > in[2]);
 #else
-    return out[1] == (in[0] >= in[1]);
+    for (int i = 0; i < WORDS; i += 2)
+        if (out[i] != 1 || out[i+1] != (in[0] >= in[1])) return 0;
+    return 1;
 #endif
 }
 
