@@ -20,7 +20,7 @@ A fresh address space separates ordinary memory. A child running with the operat
 | Candidate result | Checks every word against Rust | May return one bounded reply |
 | Commit | Rechecks authority and serializes publication | No operation for publication |
 
-A worker can see secret integers, Boolean values, text equality, literal IDs and program structure. A program can depend on every input. Slicing reduces what crosses the boundary and does not guarantee secrecy from the evaluator.
+A worker can see secret integers or their [order codes](wasm.md#3-a-scalar-interface), Boolean values, text equality, literal IDs and program structure. A program can depend on every input. Slicing reduces what crosses the boundary and does not guarantee secrecy from the evaluator.
 
 ```text
 Trusted host                                    Fresh child

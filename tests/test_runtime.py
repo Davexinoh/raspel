@@ -344,6 +344,33 @@ class Runtime(unittest.TestCase):
             self.call("commit", "wide", env=self.offline)
             self.assertEqual(self.call("read", "wide", "r"), "true\n" + "false\n" * 63)
 
+    def test_wasm_large_distinct_literals_and_input_order_fit_existing_fuel(self):
+        prefix = "input x: Int; input y: Int; "
+        policy = self.source("order.rpl", prefix + "observer r budget 65; allow r x; allow r y;")
+        maximum = 2**63 - 1
+        # Almost all constants differ. Sharing identical predicates alone
+        # leaves a module too large for the pinned engine's translation fuel.
+        rows = [[maximum - (20*i + 1)*j for j in range(1, 21)] for i in range(60)]
+        body = "".join("reveal " + " || ".join(f"x == {n}" for n in row) + " to r;"
+                       for row in rows)
+        program = self.source("order.ras", prefix + body + """
+            reveal x < y to r;
+            reveal y == x to r;
+            reveal (if y < x { y } else { x }) >= 9223372036854775806 to r;
+            reveal y != 9223372036854775807 to r when x <= y;
+        """)
+        backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
+        for backend in backends:
+            for i, (x, y) in enumerate([(maximum-1, maximum), (0, -1), (-2**63, -2**63)]):
+                self.d = self.root / f"{backend}-{i}"
+                self.call("init", "--backend", backend, policy, self.d, data=f"{x}\n{y}\n")
+                self.call("prepare", "order", program)
+                self.call("commit", "order", env=self.offline)
+                expected = [x in row for row in rows] + [
+                    x < y, x == y, min(x, y) >= maximum-1, y != maximum if x <= y else "absent"]
+                self.assertEqual(self.call("read", "order", "r").splitlines(),
+                                 [str(v).lower() for v in expected])
+
     def test_wasm_resource_failure_cannot_commit_or_downgrade(self):
         policy = self.source("slots.rpl", "observer r budget 0;")
         for bad in (["--backend", "other"], ["--backend", "wasm", "--backend", "rust"]):
