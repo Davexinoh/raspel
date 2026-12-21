@@ -7,6 +7,9 @@
 #ifndef PASSES
 #define PASSES 512
 #endif
+#ifndef PERIOD
+#define PERIOD 1
+#endif
 #ifndef STRIDE
 #define STRIDE 1LL
 #endif
@@ -46,13 +49,17 @@ static int correct(const int64_t *in) {
     if (raspel_eval(in, 3, out, WORDS) != 0 || out[0] != 1) return 0;
     if (buffer[0] != -1 || buffer[WORDS + 1] != -1) return 0;
 #if defined(BANDS)
+    // Each cut lies in its own stride interval. The quotient counts
+    // all earlier cuts plus the current one if its offset was reached.
+    int64_t passed = in[0] / STRIDE;
+    if (passed > 0 && in[0] % STRIDE < (passed - 1) % PERIOD) --passed;
     for (int i = 0; i < SLOTS; ++i) {
 #ifdef DESCENDING
         const int index = SLOTS - 1 - i;
 #else
         const int index = i;
 #endif
-        if (out[2*index] != 1 || out[2*index + 1] != (in[0] / STRIDE > i)) return 0;
+        if (out[2*index] != 1 || out[2*index + 1] != (passed > i)) return 0;
     }
     return 1;
 #elif defined(TEMPERATURE)
@@ -82,10 +89,11 @@ int main(void) {
         rows[i][1] = rows[i][1] % (SLOTS + 8) - 4;
 #else
         // Include each threshold and its predecessor. The benchmark
-        // validates SLOTS * STRIDE before generating any source.
+        // validates the last cut including its offset before codegen.
         const int64_t band = i >= 2 && i < 2 + 2 * SLOTS
             ? i / 2 : rows[i][0] % (SLOTS + 1);
-        rows[i][0] = band * STRIDE - (i % 2);
+        const int64_t offset = band ? (band - 1) % PERIOD : 0;
+        rows[i][0] = band * STRIDE + offset - (i % 2);
         rows[i][1] = (rows[i][1] % (SLOTS + 1)) * STRIDE;
 #endif
         const int64_t pad = rows[i][2] % 8;

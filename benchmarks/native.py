@@ -25,7 +25,7 @@ def call(*args):
     return run(args, check=True, capture_output=True, text=True, timeout=90).stdout.strip()
 
 
-def prepare(root, kernel, slots, descending=False, stride=1):
+def prepare(root, kernel, slots, descending=False, stride=1, period=1):
     """Generate matching inputs before the compiler timers start."""
     if kernel not in ("bands", "fanout"):
         return
@@ -33,6 +33,7 @@ def prepare(root, kernel, slots, descending=False, stride=1):
     copyfile(SOURCES / f"{source}.rs", root / f"{source}.rs")
     (root / "slots.rs").write_text(f"{slots}\n")
     if kernel == "bands":
+        (root / "period.rs").write_text(f"{period}\n")
         (root / "stride.rs").write_text(f"{stride}\n")
     if kernel == "fanout":
         clearance = (EXAMPLE / "clearance.ras").read_text()
@@ -40,7 +41,9 @@ def prepare(root, kernel, slots, descending=False, stride=1):
     elif slots != 16 or descending or stride != 1:
         # The default workload uses the checked-in example verbatim.
         prefix = "input reading: Int; input pivot: Int; input ceiling: Int;\n"
-        cuts = range(slots * stride, 0, -stride) if descending else range(stride, (slots + 1) * stride, stride)
+        cuts = [stride * (i + 1) + i % period for i in range(slots)]
+        if descending:
+            cuts.reverse()
         (root / "bands.rpl").write_text(
             prefix + f"assume reading <= ceiling; observer panel budget {slots.bit_length()};\n"
             + "".join(f"allow panel reading >= {i};\n" for i in cuts))
@@ -50,7 +53,7 @@ def prepare(root, kernel, slots, descending=False, stride=1):
                 f"else {{ pivot >= {i} && reading >= {i} }} to panel;\n" for i in cuts))
 
 
-def compile_one(kernel, name, obj, slots, descending=False, stride=1):
+def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1):
     lang, mode = name.split("/")
     source = "clearance" if kernel == "fanout" else kernel
     if lang == "raspel":
@@ -64,7 +67,7 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1):
         if kernel in ("bands", "fanout"):
             flags.append(f"-DSLOTS={slots}")
         if kernel == "bands":
-            flags.append(f"-DSTRIDE={stride}LL")
+            flags.extend([f"-DSTRIDE={stride}LL", f"-DPERIOD={period}"])
         if descending:
             flags.append("-DDESCENDING")
         cmd = ["clang", "-std=c11", "-O3", *flags, "-I", INCLUDES, "-c", SOURCES / f"{source}.c"]
@@ -99,7 +102,8 @@ def main():
     parser.add_argument("--json", type=Path)
     parser.add_argument("--kernel", choices=KERNELS, help="benchmark only this workload")
     parser.add_argument("--slots", type=int, help="output count for bands (1–1024) or fanout (1–8192)")
-    parser.add_argument("--stride", type=int, help="positive spacing between bands (default 1)")
+    parser.add_argument("--stride", type=int, help="base spacing between bands (default 1)")
+    parser.add_argument("--period", type=int, help="add repeating offsets 0 through period-1 to bands")
     parser.add_argument("--descending", action="store_true", help="emit bands in descending threshold order")
     parser.add_argument("--passes", type=int, default=512, help="passes over 8192 rows per sample")
     args = parser.parse_args()
@@ -107,6 +111,10 @@ def main():
         parser.error("--stride requires --kernel bands")
     if args.stride is None:
         args.stride = 1
+    if args.period is not None and args.kernel != "bands":
+        parser.error("--period requires --kernel bands")
+    if args.period is None:
+        args.period = 1
     if args.descending and args.kernel != "bands":
         parser.error("--descending requires --kernel bands")
     if args.slots is not None:
@@ -123,15 +131,21 @@ def main():
     kernels = [args.kernel] if args.kernel else KERNELS
     defaults = {"clearance": 1, "temperature": 2, "bands": 16, "fanout": 128}
     sizes = {k: args.slots or defaults[k] for k in kernels}
-    if "bands" in sizes and not 1 <= args.stride <= (2**63 - 1) // sizes["bands"]:
-        parser.error("--stride must be positive and the largest threshold must fit a signed 64-bit integer")
+    if "bands" in sizes:
+        n = sizes["bands"]
+        if args.stride < 1:
+            parser.error("--stride must be positive")
+        if not 1 <= args.period <= min(n, args.stride):
+            parser.error("--period must be positive and at most both --slots and --stride")
+        if n * args.stride + (n - 1) % args.period > 2**63 - 1:
+            parser.error("--stride and --period must keep all thresholds in signed 64-bit range")
     data = {k: measure(args, names, k, size) for k, size in sizes.items()}
     if args.json:
         env = {"os": platform.platform(), "rustc": call("rustc", "-Vv"),
                "clang": call("clang", "--version").splitlines()[0],
                "z3": call(os.getenv("RASPEL_Z3", "z3"), "-version"),
                "rows": 8192, "passes": args.passes, "slots": sizes,
-               "descending": args.descending, "stride": args.stride,
+               "descending": args.descending, "stride": args.stride, "period": args.period,
                "warmups": 1, "shuffle_seed": 1138}
         args.json.write_text(json.dumps({"environment": env, "results": data}, indent=2) + "\n")
 
@@ -140,16 +154,18 @@ def measure(args, names, kernel, slots):
     direction = " descending" if args.descending else ""
     if args.stride != 1:
         direction += f" stride={args.stride}"
+    if args.period != 1:
+        direction += f" period={args.period}"
     print(f"{kernel}{direction} (slots={slots}, passes={args.passes})")
     data = {name: {"compile": [], "ns_per_call": []} for name in names}
     rng = Random(1138)
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
-        prepare(root, kernel, slots, args.descending, args.stride)
+        prepare(root, kernel, slots, args.descending, args.stride, args.period)
         driver = root / "driver.o"
         flags = [f"-D{kernel.upper()}", f"-DSLOTS={slots}", f"-DPASSES={args.passes}"]
         if kernel == "bands":
-            flags.append(f"-DSTRIDE={args.stride}LL")
+            flags.extend([f"-DSTRIDE={args.stride}LL", f"-DPERIOD={args.period}"])
         if args.descending:
             flags.append("-DDESCENDING")
         call("clang", "-std=c11", "-O3", *flags, "-I", INCLUDES, "-c", SOURCES / "driver.c", "-o", driver)
@@ -159,7 +175,7 @@ def measure(args, names, kernel, slots):
                 binary = root / name.replace("/", "-")
                 obj = binary.with_suffix(".o")
                 obj.unlink(missing_ok=True)
-                stats = compile_one(kernel, name, obj, slots, args.descending, args.stride)
+                stats = compile_one(kernel, name, obj, slots, args.descending, args.stride, args.period)
                 if rep >= 0:
                     data[name]["compile"].append(stats)
                 if rep == args.builds - 1:

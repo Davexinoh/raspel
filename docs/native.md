@@ -159,11 +159,16 @@ The [bands program](../examples/native/bands.ras) computes sixteen distinct thre
 
 By default the `fanout` workload repeats the clearance decision 128 times under the same policy. Each implementation writes 256 words (2 KiB) per call. The driver checks every presence and payload word before timing. Run `python3 benchmarks/native.py --kernel fanout` to isolate output throughput. The reported nanoseconds cover the entire 128-slot call.
 
-To vary the number of outputs, use `--slots` with a single kernel. The `bands` driver accepts 1 through 1,024 different thresholds. For $n$ thresholds its policy covers $n+1$ possible patterns. The `fanout` driver accepts 1 through 8,192 copies of the same answer. The driver checks every slot for all six implementations. With `--kernel bands`, `--stride d` sets thresholds at $d,2d,\ldots,nd$ and `--descending` reverses their order. The spacing defaults to one and must be positive, with $nd$ within signed 64-bit range. For wider spacing the driver tests each threshold and its predecessor, including the gaps. It checks the count of passed thresholds by integer division, independently of the generated comparisons. The JSON records the slot count, spacing, direction and passes per sample.
+To vary the number of outputs, use `--slots` with a single kernel. The `bands` driver accepts 1 through 1,024 different thresholds. For $n$ thresholds its policy covers $n+1$ possible patterns. The `fanout` driver accepts 1 through 8,192 copies of the same answer. The driver checks every slot for all six implementations.
+
+For `--kernel bands`, `--stride d` sets the base spacing. With `--period p`, the threshold at zero-based index $i$ is $(i+1)d + (i \bmod p)$. Both parameters default to one. For example, stride 5 and period 2 produce 5, 11, 15, 21 and 25. The gaps alternate between 6 and 4. A period of 3 produces 5, 11, 17, 20 and 26. Use `--descending` to reverse the complete sequence.
+
+The driver requires $1 \le p \le \min(n,d)$, which makes the sequence strictly increasing, and checks that the largest cut fits a signed 64-bit integer. For wider spacing the driver exercises every threshold and its predecessor. It counts passed cuts independently by dividing the reading by the stride and testing the remainder against the offset of the current cut. The JSON records the slot count, stride, period, direction and passes per sample.
 
 ```sh
 python3 benchmarks/native.py --kernel bands --slots 64 --json "$d/bands64.json"
 python3 benchmarks/native.py --kernel bands --slots 256 --stride 5 --descending --passes 96 --json "$d/descending.json"
+python3 benchmarks/native.py --kernel bands --slots 1024 --stride 5 --period 2 --passes 24 --json "$d/alternating.json"
 python3 benchmarks/native.py --kernel fanout --slots 4096 --passes 8 --json "$d/fanout4096.json"
 ```
 

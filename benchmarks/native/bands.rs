@@ -9,6 +9,11 @@ const STRIDE: i64 = include!("stride.rs");
 #[cfg(not(custom_stride))]
 const STRIDE: i64 = 1;
 
+#[cfg(custom_stride)]
+const PERIOD: usize = include!("period.rs");
+#[cfg(not(custom_stride))]
+const PERIOD: usize = 1;
+
 /// # Safety
 /// For matching non-null shapes the caller supplies three readable and
 /// 2 * SLOTS writable aligned i64 words, as in compiler/include/raspel.h.
@@ -25,9 +30,10 @@ pub unsafe extern "C" fn raspel_eval(input: *const i64, n: u64, out: *mut i64, w
     let pivot = *input.add(1);
     for i in 0..SLOTS {
         #[cfg(descending)]
-        let cut = (SLOTS - i) as i64 * STRIDE;
+        let j = SLOTS - i - 1;
         #[cfg(not(descending))]
-        let cut = (i as i64 + 1) * STRIDE;
+        let j = i;
+        let cut = (j as i64 + 1) * STRIDE + (j % PERIOD) as i64;
         #[cfg(routed)]
         let above = if reading >= pivot {
             pivot >= cut || reading >= cut
