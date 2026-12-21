@@ -159,6 +159,25 @@ struct Program {
 }
 
 impl Program {
+    // First register with the same typed expression in a dependency-closed
+    // slice. Dead definitions retain their own IDs and cannot become roots.
+    fn value_numbers(&self, live: impl Fn(usize) -> bool) -> Vec<usize> {
+        let mut classes = HashMap::new();
+        let mut representative = Vec::with_capacity(self.code.len());
+        for (id, inst) in self.code.iter().enumerate() {
+            if !live(id) {
+                representative.push(id);
+                continue;
+            }
+            let args: Vec<usize> = inst.args.iter().map(|&a| representative[a]).collect();
+            // The op includes the input name or actual literal. Equal
+            // partitions alone are not enough to substitute one value.
+            let key = (inst.ty, inst.op.as_str(), args);
+            representative.push(*classes.entry(key).or_insert(id));
+        }
+        representative
+    }
+
     fn ir(&self) -> String {
         let mut records = vec![];
         for i in &self.code {

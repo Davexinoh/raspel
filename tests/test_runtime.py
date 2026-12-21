@@ -328,6 +328,22 @@ class Runtime(unittest.TestCase):
             self.call("commit", "levels", env=self.offline)
             self.assertEqual(self.call("read", "levels", "r"), expected)
 
+    def test_wasm_repeated_large_integer_tests_share_translation_work(self):
+        # 3,777 live registers before sharing. Each row has its own answer,
+        # but many of the individual comparisons occur in several rows.
+        prefix = "input x: Int; "
+        policy = self.source("wide.rpl", prefix + "observer r budget 64; allow r x;")
+        rows = [" || ".join(f"x == {2**63 - 1 - i*j}" for j in range(1, 21))
+                for i in range(1, 65)]
+        program = self.source("wide.ras", prefix + "".join(f"reveal {row} to r;" for row in rows))
+        backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
+        for backend in backends:
+            self.d = self.root / backend
+            self.call("init", "--backend", backend, policy, self.d, data=f"{2**63 - 2}\n")
+            self.call("prepare", "wide", program)
+            self.call("commit", "wide", env=self.offline)
+            self.assertEqual(self.call("read", "wide", "r"), "true\n" + "false\n" * 63)
+
     def test_wasm_resource_failure_cannot_commit_or_downgrade(self):
         policy = self.source("slots.rpl", "observer r budget 0;")
         for bad in (["--backend", "other"], ["--backend", "wasm", "--backend", "rust"]):

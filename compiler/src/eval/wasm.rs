@@ -58,29 +58,39 @@ struct Plan<'a> {
     atoms: Atoms<'a>,
 }
 
+fn count_uses(program: &Program, number: impl Fn(usize) -> usize) -> Vec<usize> {
+    let mut uses = vec![0usize; program.code.len()];
+    for slot in &program.releases {
+        uses[number(slot.reg)] += 1;
+        if let Some(tag) = slot.enabled {
+            uses[number(tag)] += 1;
+        }
+    }
+    for (id, inst) in program.code.iter().enumerate().rev() {
+        if uses[id] != 0 {
+            for &dep in &inst.args {
+                uses[number(dep)] += 1;
+            }
+        }
+    }
+    uses
+}
+
 fn lower(program: &Program) -> Result<Plan<'_>> {
     if program.releases.len() > MAX_SLOTS {
         return Err("Wasm release limit exceeded".into());
     }
     // Slice the graph from observed slots, excluding unrelated policy facts,
     // inputs and unused bindings. All edges refer to earlier registers.
-    let mut uses = vec![0usize; program.code.len()];
-    for slot in &program.releases {
-        uses[slot.reg] += 1;
-        if let Some(tag) = slot.enabled {
-            uses[tag] += 1;
-        }
-    }
-    for (id, inst) in program.code.iter().enumerate().rev() {
-        if uses[id] != 0 {
-            for &dep in &inst.args {
-                uses[dep] += 1;
-            }
-        }
-    }
-    if uses.iter().filter(|&&n| n != 0).count() > MAX_REGS {
+    let original = count_uses(program, |r| r);
+    if original.iter().filter(|&&n| n != 0).count() > MAX_REGS {
         return Err("Wasm register limit exceeded".into());
     }
+    // Enforce the original register limit first. Recount only edges
+    // from representative definitions, but keep every output position.
+    let numbers = program.value_numbers(|id| original[id] != 0);
+    drop(original);
+    let uses = count_uses(program, |r| numbers[r]);
     let mut locals = vec![None; uses.len()];
     let mut args = vec![];
     let mut shared = vec![];
@@ -94,14 +104,17 @@ fn lower(program: &Program) -> Result<Plan<'_>> {
             args.push(id);
             continue;
         }
-        // Preserve literal IDs in register order even if emission reorders
-        // independent expressions or evaluates a select's guard last.
-        if inst.ty == Ty::Text {
-            if let Some(raw) = inst.op.strip_prefix("const ") {
-                atoms.intern(&raw[1..raw.len() - 1]);
-            }
-        }
-        if uses[id] > 1 {
+        // Intern live text in original order, even when select emits its
+        // guard last. One-byte immediates are as cheap as a local.get.
+        let small = inst
+            .op
+            .strip_prefix("const ")
+            .is_some_and(|raw| match inst.ty {
+                Ty::Bool => true,
+                Ty::Text => atoms.intern(&raw[1..raw.len() - 1]) < 64,
+                Ty::Int => raw.parse::<i64>().is_ok_and(|n| (-64..64).contains(&n)),
+            });
+        if uses[id] > 1 && !small {
             shared.push(id);
         }
     }
@@ -121,18 +134,22 @@ fn lower(program: &Program) -> Result<Plan<'_>> {
     // definitions are emitted directly on the operand stack at their use.
     let mut work = Vec::new();
     for (index, id) in shared.into_iter().enumerate() {
-        emit(&mut body, program, &locals, &atoms, &mut work, id)?;
+        emit(&mut body, program, &numbers, &locals, &atoms, &mut work, id)?;
         let local = (args.len() + index) as u32;
         body.instruction(&I::LocalSet(local));
         locals[id] = Some(local);
     }
     for slot in &program.releases {
         if let Some(tag) = slot.enabled {
-            emit(&mut body, program, &locals, &atoms, &mut work, tag)?;
+            emit(
+                &mut body, program, &numbers, &locals, &atoms, &mut work, tag,
+            )?;
         } else {
             body.instruction(&I::I64Const(1));
         }
-        emit(&mut body, program, &locals, &atoms, &mut work, slot.reg)?;
+        emit(
+            &mut body, program, &numbers, &locals, &atoms, &mut work, slot.reg,
+        )?;
     }
     body.instruction(&I::End);
     let mut code = CodeSection::new();
@@ -154,6 +171,7 @@ fn lower(program: &Program) -> Result<Plan<'_>> {
 fn emit(
     body: &mut Function,
     program: &Program,
+    numbers: &[usize],
     locals: &[Option<u32>],
     atoms: &Atoms<'_>,
     work: &mut Vec<(usize, bool)>,
@@ -161,6 +179,7 @@ fn emit(
 ) -> Result<()> {
     work.push((root, false));
     while let Some((id, ready)) = work.pop() {
+        let id = numbers[id];
         let inst = &program.code[id];
         if let Some(local) = locals[id] {
             body.instruction(&I::LocalGet(local));
@@ -403,6 +422,28 @@ mod tests {
             invoke(&plan.bytes, &[Val::I64(b)], &mut results, FUEL).unwrap();
             let outputs: Vec<_> = results.iter().map(|v| v.i64().unwrap()).collect();
             assert_eq!(outputs, [1, 2, 1, b, 1 - b, 1 - b]);
+        }
+    }
+
+    #[test]
+    fn sharing_preserves_live_literal_order_typed_operands_and_slot_count() {
+        let source = r#"input x: Int; input y: Int;
+            let dead = if x < y { "B" } else { "A" };
+            reveal if x < y { "A" } else { "B" } to r;
+            reveal if x < y { "A" } else { "B" } to r;
+            reveal if y < x { "A" } else { "B" } to r;
+            reveal x < y to r when x < y;
+            reveal y < x to r when y < x;"#;
+        let program = parser(source).unwrap().program().unwrap();
+        let plan = lower(&program).unwrap();
+        assert_eq!(plan.atoms.encode(Value::Text("A")).unwrap(), 0);
+        assert_eq!(plan.atoms.encode(Value::Text("B")).unwrap(), 1);
+        for (x, y) in [(1, 2), (2, 1), (1, 1)] {
+            let mut results = vec![Val::I64(0); 10];
+            invoke(&plan.bytes, &[Val::I64(x), Val::I64(y)], &mut results, FUEL).unwrap();
+            let words: Vec<_> = results.iter().map(|v| v.i64().unwrap()).collect();
+            let (a, b) = (i64::from(x < y), i64::from(y < x));
+            assert_eq!(words, [1, 1 - a, 1, 1 - a, 1, 1 - b, a, a, b, b]);
         }
     }
 

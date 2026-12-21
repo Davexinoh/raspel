@@ -16,15 +16,7 @@ pub(crate) struct Values {
 
 impl Values {
     pub(crate) fn new(program: &Program) -> Self {
-        let mut classes = HashMap::new();
-        let mut representative = Vec::with_capacity(program.code.len());
-        for (id, inst) in program.code.iter().enumerate() {
-            let args: Vec<usize> = inst.args.iter().map(|&a| representative[a]).collect();
-            // The op includes the input name or actual literal. Equal
-            // partitions alone are not enough to substitute one value.
-            let key = (inst.ty, inst.op.as_str(), args);
-            representative.push(*classes.entry(key).or_insert(id));
-        }
+        let representative = program.value_numbers(|_| true);
         Self { representative }
     }
 
