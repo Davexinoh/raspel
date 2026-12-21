@@ -1,4 +1,5 @@
 """Measure local CLI latency on fresh synthetic one-release sessions."""
+from argparse import ArgumentParser
 from pathlib import Path
 from statistics import median
 from subprocess import run
@@ -12,6 +13,9 @@ PROGRAM = ROOT / "examples/session/adult.ras"
 
 
 def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", choices=("rust", "wasm"), default="rust")
+    backend = parser.parse_args().backend
     samples = {name: [] for name in ("run", "prepare", "commit", "read")}
 
     def invoke(command, *args):
@@ -29,11 +33,12 @@ def main():
         for i in range(20):
             for mode in ("run", "prepare"):
                 path = Path(root) / f"{mode}-{i}"
-                invoke("init", POLICY, path)
+                invoke("init", "--backend", backend, POLICY, path)
                 invoke(mode, path, "first", PROGRAM)
                 if mode == "prepare":
                     invoke("commit", path, "first")
                     invoke("read", path, "first", "app_a")
+    print(f"backend={backend}")
     for name, values in samples.items():
         print(f"{name:8} n={len(values)} median={median(values):.2f} ms "
               f"max={max(values):.2f} ms")

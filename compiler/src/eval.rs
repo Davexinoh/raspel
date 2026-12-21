@@ -3,6 +3,29 @@ use super::{policy::Policy, Inst, Program, Result, Ty};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
+mod wasm;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Backend {
+    Rust,
+    Wasm,
+}
+
+impl Backend {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Wasm => "wasm",
+        }
+    }
+    pub fn preflight(self, program: &Program) -> Result<()> {
+        match self {
+            Self::Rust => Ok(()),
+            Self::Wasm => wasm::preflight(program),
+        }
+    }
+}
+
 pub type Mail = BTreeMap<String, String>;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -81,15 +104,19 @@ pub fn validate(graph: &Program, contract: &Policy, inputs: &str) -> Result<()> 
     if !graph.releases.is_empty() {
         return Err("initialization cannot release values".into());
     }
-    execute(graph, contract, inputs).map(|_| ())
+    execute(graph, contract, inputs, Backend::Rust).map(|_| ())
 }
 
-pub fn deliver(bound: super::capability::BoundProgram, inputs: &str) -> Result<Mail> {
+pub fn deliver(
+    bound: super::capability::BoundProgram,
+    inputs: &str,
+    backend: Backend,
+) -> Result<Mail> {
     let (graph, contract) = bound.into_parts();
-    execute(&graph, &contract, inputs)
+    execute(&graph, &contract, inputs, backend)
 }
 
-fn execute(program: &Program, policy: &Policy, inputs: &str) -> Result<Mail> {
+fn execute(program: &Program, policy: &Policy, inputs: &str, backend: Backend) -> Result<Mail> {
     let mut fields = inputs.lines();
     let mut regs = Vec::with_capacity(program.code.len());
     for (idx, inst) in program.code.iter().enumerate() {
@@ -108,6 +135,10 @@ fn execute(program: &Program, policy: &Policy, inputs: &str) -> Result<Mail> {
         if !regs[i].boolean()? {
             return Err("input outside the policy domain".into());
         }
+    }
+    if backend == Backend::Wasm {
+        // Require exact slot equality before constructing anything deliverable.
+        wasm::check(program, &regs)?;
     }
     let mut mail = Mail::new();
     for event in &program.releases {
@@ -137,7 +168,7 @@ mod tests {
     fn run(rules: &str, src: &str, input: &str) -> Result<Mail> {
         let (mut graph, mut contract) = policy::parse(rules)?;
         contract.link(&mut graph, parser(src)?.program()?)?;
-        execute(&graph, &contract, input)
+        execute(&graph, &contract, input, Backend::Wasm)
     }
 
     #[test]

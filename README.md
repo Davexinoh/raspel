@@ -42,6 +42,8 @@ In the [age example](examples/session), two applications ask whether a person is
 
 The [Rust runtime](compiler/README.md#local-runtime) checks the proposed program against previous disclosures before making its answers available. A trusted host can prepare a question in advance and commit it without invoking the solver again. If another release commits first, the approval expires.
 
+With [`runtime init --backend wasm`](docs/wasm.md), each release runs in an import-free WebAssembly module alongside the Rust evaluator. The host compares every message and omission before committing. Rust retains control of grants, recipients and disclosure history.
+
 The local prototype stores fixed inputs and committed messages in a private plaintext directory. Use synthetic data. [Read the runtime model](docs/runtime.md) for the trust boundary and recovery rules.
 
 ## Limit each program’s authority
@@ -68,6 +70,7 @@ reveal north to courier;
 The depot reveals the zone. Sending the same fact as a Boolean costs zero additional bits. To compile the [full example](examples/programs/dispatch.ras), use Python 3.9+, stable Rust and Cargo.
 
 ```sh
+cargo fetch --locked --manifest-path compiler/Cargo.toml
 out=$(mktemp -d)
 python3 raspelc.py build examples/programs/dispatch.rsp examples/programs/dispatch.ras -o "$out/dispatch"
 "$out/dispatch" 2
@@ -108,4 +111,4 @@ The reference checker evaluates explicit tables of possible observations. It rem
 
 The [type and effect calculus](docs/type-effects.md) explains why a branch can leak a fact even when neither output contains it. The [Rust compiler](compiler/README.md) checks individual programs and persistent symbolic sessions using Z3. The native examples run locally and do not enforce session histories.
 
-Run `cargo test --locked --offline --manifest-path compiler/Cargo.toml` and `python3 -m unittest discover -s tests -v` to exercise both layers. The symbolic integration tests require Z3 on your PATH or an absolute executable path in `RASPEL_Z3`.
+Fetch the locked compiler dependencies once with `cargo fetch --locked --manifest-path compiler/Cargo.toml`. Run `cargo test --locked --offline --manifest-path compiler/Cargo.toml` and `python3 -m unittest discover -s tests -v` to exercise both layers. The symbolic integration tests require Z3 on your PATH or an absolute executable path in `RASPEL_Z3`.

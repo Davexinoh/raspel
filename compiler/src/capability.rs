@@ -54,6 +54,10 @@ pub struct BoundProgram {
 }
 
 impl BoundProgram {
+    pub fn graph(&self) -> &Program {
+        &self.graph
+    }
+
     pub fn into_parts(self) -> (Program, Policy) {
         (self.graph, self.policy)
     }

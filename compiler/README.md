@@ -15,9 +15,10 @@ The Rust compiler checks what each recipient can learn from a program's outputs.
 
 ## Prove and run a program
 
-From the repository root on macOS or Linux, use stable Rust 1.89+ with Cargo and the [Z3 command-line solver](https://github.com/Z3Prover/z3/releases). Put `z3` on your PATH or set `RASPEL_Z3` to its absolute executable path. The Rust compiler has no external crate dependencies. The generated executable runs without Python or Z3.
+From the repository root on macOS or Linux, use stable Rust 1.89+ with Cargo and the [Z3 command-line solver](https://github.com/Z3Prover/z3/releases). Put `z3` on your PATH or set `RASPEL_Z3` to its absolute executable path. Fetch the locked Rust dependencies once before running any offline examples or tests. The generated executable runs without Python or Z3.
 
 ```sh
+cargo fetch --locked --manifest-path compiler/Cargo.toml
 cargo build --offline --locked --manifest-path compiler/Cargo.toml
 c=compiler/target/debug/raspelc
 "$c" prove --math-int examples/symbolic/limit.rpl examples/symbolic/limit.ras
@@ -76,17 +77,23 @@ Run `"$c" runtime status "$d"` to confirm `committed=1`. Repeating `commit` with
 
 | Command | Behavior |
 | --- | --- |
-| `init POLICY NEW_DIR` | Read one input per policy declaration from stdin, in order, then EOF. Validate types and assumptions. |
+| `init [--backend rust\|wasm] [--require-capabilities] POLICY NEW_DIR` | Read one input per policy declaration from stdin, in order, then EOF. Validate types and assumptions. |
 | `prepare DIR ID PROGRAM` | Prove and pin the exact source for the current history. No delivery. |
 | `commit DIR ID` | Check freshness, evaluate and commit all recipients together without Z3. |
 | `run DIR ID PROGRAM` | Check and commit in one command. Existing matching approvals use the fast path. |
 | `read DIR ID RECIPIENT` | Read only this individual's committed records. Repeatable. |
 | `revoke DIR NAME` | Revoke one capability and block use of its descendants. |
-| `status DIR` | Report committed, prepared, stale and blocked operation counts and the number of explicit revocations. |
+| `status DIR` | Report committed, prepared, stale and blocked operation counts along with the revocation count and backend. |
 
 IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens. Every commit invalidates outstanding approvals. Use a fresh ID to resubmit a stale operation. Only `read` emits payloads on stdout. Each line is a Boolean, signed integer, quoted Rust debug string or the literal `absent` for an omitted slot. Diagnostics and counts go to stderr. Exit codes are 0 for success, 1 for policy denial and 2 for errors, stale approvals or inconclusive checks.
 
 [Runtime design and recovery](../docs/runtime.md) · [Rust implementation](src/runtime.rs) · [Latency benchmark](../benchmarks/runtime.py)
+
+### WebAssembly backend
+
+Choose `runtime init --backend wasm` to require a fresh, import-free WebAssembly evaluation alongside the Rust reference evaluation for every new delivery. The runtime compares the presence and payload of every slot. A mismatch, trap or exceeded limit prevents publication. The Rust host retains all authority over grants, recipient selection and history.
+
+The backend is fixed at initialization. Existing directories and new ones without a flag use Rust. The experimental backend runs in process and accepts only compiler-generated modules. See the [checkout walkthrough and isolation limits](../docs/wasm.md#try-it).
 
 ## Capability enforcement
 
@@ -238,7 +245,7 @@ The compiler checks one execution starting from the model's declared baseline. T
 
 ### First finite build
 
-Requirements are Python 3.9+, a current stable Rust toolchain with Cargo, and a native linker. No third-party libraries are needed. Run from the repository root on macOS or Linux.
+Requirements are Python 3.9+, a current stable Rust toolchain with Cargo, and a native linker. The finite driver uses the Python standard library and invokes the compiler offline. Fetch the locked Rust dependencies as shown above. Run from the repository root on macOS or Linux.
 
 ```sh
 out=$(mktemp -d)

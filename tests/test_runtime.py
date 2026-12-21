@@ -260,3 +260,61 @@ class Runtime(unittest.TestCase):
     def test_strict_init_refuses_legacy_policy(self):
         self.call("init", "--require-capabilities", WALLET, self.d, data="19\n", code=2)
         self.assertFalse(self.d.exists())
+
+    def test_wasm_capability_history_is_pinned_across_processes(self):
+        examples = ROOT / "examples/capabilities"
+        self.call("init", "--backend", "wasm", "--require-capabilities",
+                  examples / "checkout.rpl", self.d, data="100\n20\ntrue\n")
+        coverage = examples / "coverage.ras"
+        self.call("prepare", "buy", coverage, code=1)
+        self.call("prepare", "buy", coverage, "--grant", "coverage")
+        self.call("commit", "buy", "--grant", "coverage", env=self.offline)
+        self.assertEqual(self.call("read", "buy", "merchant"), '"covered"\n')
+        self.assertIn("backend=wasm", self.call("status"))
+        before = self.snapshot.read_bytes()
+        self.call("run", "loyal", examples / "loyalty.ras", "--grant", "loyalty", code=1)
+        self.assertEqual(self.snapshot.read_bytes(), before)
+        self.call("prepare", "repeat", coverage, "--grant", "coverage")
+        self.call("revoke", "checkout")
+        self.call("commit", "repeat", "--grant", "coverage", code=1, env=self.offline)
+        self.call("read", "repeat", "merchant", code=2)
+        self.assertIn("committed=1", self.call("status"))
+
+    def test_wasm_branch_constants_are_observable(self):
+        # Each branch has a constant payload. Their labels still differ.
+        policy = self.source("branches.rpl", "input secret: Bool; observer r budget 0;")
+        self.call("init", "--backend", "wasm", policy, self.d, data="false\n")
+        src = 'input secret: Bool; reveal if secret { "A" } else { "B" } to r;'
+        self.call("run", "leak", self.source("leak.ras", src), code=1)
+        self.call("read", "leak", "r", code=2)
+        self.call("run", "ok", self.source("ok.ras", src.replace('"B"', '"A"')))
+        self.assertEqual(self.call("read", "ok", "r"), '"A"\n')
+
+    def test_wasm_adaptive_slots_match_rust_including_silence(self):
+        example = ROOT / "examples/adaptive"
+        for score in (0, 25, 50, 75):
+            for backend in ("wasm", "rust"):
+                self.d = self.root / f"{backend}-{score}"
+                self.call("init", "--backend", backend, example / "score.rpl",
+                          self.d, data=f"{score}\n")
+                self.call("run", "bands", example / "score.ras")
+                expected = ("false\nabsent\n" + str(score >= 25) + "\n" if score < 50
+                            else "true\n" + str(score >= 75) + "\nabsent\n")
+                self.assertEqual(self.call("read", "bands", "coach"), expected.lower())
+
+    def test_wasm_resource_failure_cannot_commit_or_downgrade(self):
+        policy = self.source("slots.rpl", "observer r budget 0;")
+        for bad in (["--backend", "other"], ["--backend", "wasm", "--backend", "rust"]):
+            self.call("init", *bad, policy, self.d, code=2, data="")
+        self.call("init", "--backend", "wasm", policy, self.d, data="")
+        before = self.snapshot.read_bytes()
+        program = self.source("limit.ras", "reveal 0 to r;\n" * 65)
+        for mode in ("run", "prepare"):
+            msg = self.call(mode, "too_many", program, env=self.offline, code=2)
+            self.assertIn("Wasm release limit", msg)
+            self.assertEqual(before, self.snapshot.read_bytes())
+        self.call("commit", "too_many", code=2)
+        self.call("read", "too_many", "r", code=2)
+        program.write_text("reveal 0 to r;\n" * 64)
+        self.call("run", "boundary", program)
+        self.assertEqual(self.call("read", "boundary", "r"), "0\n" * 64)

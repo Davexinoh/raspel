@@ -2,7 +2,7 @@
 //! source has no filesystem or transport operations. Only read emits values.
 use super::{
     capability::{self, BoundProgram, Grants},
-    eval::{self, Mail},
+    eval::{self, Backend, Mail},
     policy, read, session, storage, Result, USAGE,
 };
 use std::{
@@ -16,6 +16,7 @@ const STATE: &str = "state.rruntime";
 // Bump on incompatible semantics as well as incompatible encodings. Old
 // approvals cannot be used with a different interpretation of a program.
 const MAGIC: &str = "raspel-runtime-v2";
+const WASM: &str = "raspel-runtime-v2-wasm1";
 const LEGACY: &str = "raspel-runtime-v1";
 
 struct Operation {
@@ -28,6 +29,7 @@ struct Operation {
 }
 
 struct State {
+    backend: Backend,
     rules: String,
     inputs: String,
     revoked: BTreeSet<String>,
@@ -70,7 +72,11 @@ impl State {
             writeln!(out, "{}", s.len())?;
             out.write_all(s.as_bytes())
         }
-        writeln!(out, "{MAGIC}")?;
+        let version = match self.backend {
+            Backend::Rust => MAGIC,
+            Backend::Wasm => WASM,
+        };
+        writeln!(out, "{version}")?;
         frame(out, &self.rules)?;
         frame(out, &self.inputs)?;
         writeln!(out, "{}", self.revoked.len())?;
@@ -96,9 +102,11 @@ impl State {
     fn decode(data: &str) -> Result<Self> {
         let mut r = Reader(data);
         let version = r.line()?;
-        if version != MAGIC && version != LEGACY {
-            return Err(invalid());
-        }
+        let backend = match version {
+            MAGIC | LEGACY => Backend::Rust,
+            WASM => Backend::Wasm,
+            _ => return Err(invalid()),
+        };
         let rules = r.text()?;
         let inputs = r.text()?;
         let mut revoked = BTreeSet::new();
@@ -163,6 +171,7 @@ impl State {
             return Err(invalid());
         }
         Ok(Self {
+            backend,
             rules,
             inputs,
             revoked,
@@ -190,7 +199,7 @@ impl State {
         if !prepare {
             // Evaluate the pinned source, never a second read of the caller's
             // path. Evaluation has no visible effects before the atomic save.
-            op.mail = Some(eval::deliver(bound, &self.inputs)?);
+            op.mail = Some(eval::deliver(bound, &self.inputs, self.backend)?);
         }
         self.ops.push(op);
         self.save(dir)?;
@@ -203,6 +212,7 @@ impl State {
 // Drop the snapshot (including inputs) before starting the solver.
 #[derive(PartialEq)]
 struct Basis {
+    backend: Backend,
     at: usize,
     rules: String,
     history: Vec<String>,
@@ -211,6 +221,7 @@ struct Basis {
 impl Basis {
     fn from_state(state: &State) -> Self {
         Self {
+            backend: state.backend,
             at: state.generation(),
             rules: state.rules.clone(),
             history: state
@@ -305,11 +316,15 @@ fn submit(
                 return state.publish(dir, op, prepare, bound);
             }
         }
+        // Check the guest shape before spending work on SMT. This does
+        // not execute guest code or consume any private input values.
+        let backend = state.backend;
         // A slow solver must not block a prepared commit or a mailbox read.
         // On return we must compare the exact proof context under the lock.
-        drop(bound);
         drop(state);
         drop(lock);
+        backend.preflight(bound.graph())?;
+        drop(bound);
         if tries == 3 {
             return Err("history changed repeatedly, retry submission".into());
         }
@@ -323,7 +338,7 @@ fn submit(
     }
 }
 
-fn init(policy_path: &str, dir: &Path, strict: bool) -> Result<bool> {
+fn init(policy_path: &str, dir: &Path, strict: bool, backend: Backend) -> Result<bool> {
     let rules = read(policy_path)?;
     let (graph, contract) = policy::parse(&rules)?;
     if strict && !contract.requires_grants() {
@@ -332,6 +347,7 @@ fn init(policy_path: &str, dir: &Path, strict: bool) -> Result<bool> {
     let inputs = io::read_to_string(io::stdin()).map_err(|_| "expected UTF-8 input")?;
     eval::validate(&graph, &contract, &inputs)?;
     let state = State {
+        backend,
         rules,
         inputs,
         revoked: BTreeSet::new(),
@@ -358,12 +374,30 @@ pub fn driver(args: &[String]) -> Result<bool> {
     if !cfg!(unix) {
         return Err("local runtime requires Unix private file modes".into());
     }
-    match args {
-        [cmd, p, d] if cmd == "init" => return init(p, Path::new(d), false),
-        [cmd, flag, p, d] if cmd == "init" && flag == "--require-capabilities" => {
-            return init(p, Path::new(d), true)
+    if let [cmd, flags @ .., p, d] = args {
+        if cmd == "init" {
+            let mut strict = false;
+            let mut backend = None;
+            let mut rest = flags;
+            while !rest.is_empty() {
+                match rest {
+                    [flag, tail @ ..] if flag == "--require-capabilities" && !strict => {
+                        strict = true;
+                        rest = tail;
+                    }
+                    [flag, name, tail @ ..] if flag == "--backend" && backend.is_none() => {
+                        backend = Some(match name.as_str() {
+                            "rust" => Backend::Rust,
+                            "wasm" => Backend::Wasm,
+                            _ => return Err("expected --backend rust or wasm".into()),
+                        });
+                        rest = tail;
+                    }
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            return init(p, Path::new(d), strict, backend.unwrap_or(Backend::Rust));
         }
-        _ => {}
     }
     let [cmd, dir, rest @ ..] = args else {
         return Err(USAGE.into());
@@ -414,7 +448,7 @@ pub fn driver(args: &[String]) -> Result<bool> {
                 }
             }
             let stale = state.ops.len() - generation - prepared - blocked;
-            eprintln!("RUNTIME | committed={generation} prepared={prepared} stale={stale} blocked={blocked} revoked={}",state.revoked.len());
+            eprintln!("RUNTIME | committed={generation} prepared={prepared} stale={stale} blocked={blocked} revoked={} backend={}",state.revoked.len(), state.backend.name());
             Ok(true)
         }
         ("read", [id, recipient]) => {
@@ -447,6 +481,7 @@ mod tests {
     #[test]
     fn snapshot_is_framed_and_fails_on_truncation() {
         let state = State {
+            backend: Backend::Wasm,
             inputs: "αβ\n".into(),
             rules: "rules\n".into(),
             revoked: BTreeSet::new(),
@@ -471,6 +506,7 @@ mod tests {
         state.write(&mut bytes).unwrap();
         let data = String::from_utf8(bytes).unwrap();
         let recovered = State::decode(&data).unwrap();
+        assert!(recovered.backend == Backend::Wasm);
         assert_eq!(recovered.inputs, state.inputs);
         assert_eq!(recovered.generation(), 1);
         assert_eq!(recovered.ops[0].mail, state.ops[0].mail);

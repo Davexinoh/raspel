@@ -1,0 +1,127 @@
+# Raspel · Isolated evaluation with WebAssembly
+
+**Design note 07** · [Rust host](../compiler/src/runtime.rs) · [Wasm emitter and checks](../compiler/src/eval/wasm.rs) · [Integration tests](../tests/test_runtime.py) · [Run it](#try-it)
+
+A checkout program can know both the balance and the price. It should be able to tell the merchant whether payment is covered. If the program could also choose a destination, write a log or decide how many packets to send, a proof about its answer would cover only part of what the merchant could learn.
+
+Raspel gives the evaluator one job. Compute the values of a fixed list of potential observations. **Only the Rust host can turn those values into a disclosure.** The experimental `wasm` backend requires agreement between two evaluators before publication.
+
+## 1. What must remain true?
+
+Let $P$ be the policy, $H$ the committed disclosure history, $x$ the fixed legal input tuple, $p$ the exact submitted program and $G$ the current host grants. Let $R_p(x)$ be the ordered Rust reference slots, with a presence bit and a typed payload for each slot. A disabled slot has a canonical masked payload. Each recipient and capability is bound to a position in the plan.
+
+For a new Wasm commit the runtime requires
+
+$$
+\begin{aligned}
+\operatorname{Commit}(p) \implies {}&
+\operatorname{Bound}(P,G,p) \land \operatorname{Admit}(P,H,p) \\
+&\land \operatorname{Current}(P,H,p) \\
+&\land W_p(\operatorname{encode}(x|_{L_p}))
+= \operatorname{encode}(R_p(x)).
+\end{aligned}
+$$
+
+$L_p$ contains the inputs reachable from a slot's presence or payload through the typed register graph. $W_p$ is the generated Wasm function. Equality covers arity, order, presence and every payload, including padding. A trap produces no matching result. The host publishes from $R_p(x)$ only. Here $\operatorname{Current}$ requires that the approval still refers to this source, generation, policy and backend at commit time. The input encoding projects to the live inputs in register order.
+
+The symbolic check quantifies over the policy domain. The equality check covers this invocation. A guest could return the same authorized answer on one input and a different answer on another. Every invocation must pass its own comparison.
+
+**Consequence for a successful commit.** The host chooses exactly the reference records, writes the same charge and advances the same history as the Rust path. By induction, matching successful commits from the same starting history give the same mailbox observations. This statement does not establish equal progress, timing or failure behavior. Both evaluators also share a front end. A mistake in that shared semantics can survive the comparison.
+
+## 2. The execution boundary
+
+```text
+trusted policy + proposed source + host grants
+                   │
+          bind typed slots ─── preflight Wasm shape
+                   │
+         prove against history
+                   │
+      lock, recheck generation and grants
+                   │
+      ┌────────────┴──────────────────┐
+      │                               │
+Rust reference on x           fresh Wasmi instance
+      │                       live scalar inputs only
+      │                               │
+      └──────── compare every slot ───┘
+                       │
+          atomic history + mailboxes
+```
+
+- `init --backend wasm` pins the backend in the local snapshot. The default is `rust`. Prior Rust snapshots keep their semantics. No later command can switch the backend.
+- `prepare` binds the supplied grants, builds and validates a module without running it, and proves the proposal against the current history. The runtime pins source and generation. It saves no executable artifact supplied by a caller.
+- `commit` checks freshness and rebinds the exact grants, including ancestor revocations. It regenerates Wasm from the pinned source, evaluates both paths, then publishes in one snapshot. A prepared commit needs no solver.
+- `run` combines admission and delivery. If the proof context changes while the solver is working, the runtime rechecks under the [runtime rules](runtime.md). A denial, failed preflight, trap or mismatched result publishes no new mail and spends no budget. There is no automatic fallback to Rust.
+- `read` uses the existing host mailboxes. Neither evaluator can grant authority or send a message to a destination of its own choosing.
+
+## 3. A scalar interface
+
+The emitter walks backward from each slot through the register graph, retaining both sides of a conditional and its guard. This is a static dependency slice. The choice of arguments is independent of the actual branch taken. Unused inputs and policy-only expressions stay with the host.
+
+```text
+evaluate(i64 …) -> (present₀, payload₀, …, presentₙ₋₁, payloadₙ₋₁)
+```
+
+| Raspel value | Guest representation | Preserved operations |
+| --- | --- | --- |
+| `Bool` | 0 or 1 | Boolean logic, equality, selection |
+| `Int` | Signed 64-bit integer | Signed comparisons, equality, selection |
+| `Text` | Invocation-local integer ID | Equality, selection |
+| Absent slot | 0 followed by encoded typed padding | Recipient sees `absent` |
+
+The host interns live text literals first, then live text inputs in register order. Equal strings share an ID and unequal strings have different IDs. The function gets no text bytes or pointers. IDs expose equality to the evaluator and provide no confidentiality against the host.
+
+To see why the lowering should agree, proceed in register order. Inputs and constants have their assigned encodings. Each comparison uses the source type's equality or signed ordering. Boolean operations preserve the two valid encodings. A `select` chooses the encoded value of the same arm as Rust. Thus the claim for each register follows from its operands. Lookup of the final slots preserves their order. This is a design argument for the current fragment. The executable cross-check remains mandatory.
+
+**Why compare labeled values?** Consider a secret Boolean and an observer with no prior knowledge.
+
+```text
+input secret: Bool;
+reveal if secret { "A" } else { "B" } to r;
+```
+
+Each branch alone is constant. Taken together they distinguish two worlds, which requires one bit of capacity. Replacing `"B"` with `"A"` collapses the observation to a single possibility. A zero-bit observer can receive the second program's answer. The [type and effect calculus](type-effects.md) computes this conditional pointwise before taking its partition. A conditional omission can make even a constant payload informative. Both the proof and the execution interface must preserve these distinctions.
+
+## 4. Confinement and limits
+
+The [WebAssembly security model](https://webassembly.org/docs/security/) leaves host interfaces to the embedder. This backend accepts only modules generated in memory from Raspel. It exposes one function, with no imports, WASI, linear memory, tables, globals, start function or persistent guest instance. An instruction allowlist excludes loops, branches, calls and floating point. Wasmi validates the module and executes it with an empty linker, fresh store and [fuel metering](https://docs.rs/wasmi/latest/wasmi/struct.Config.html#method.consume_fuel).
+
+| Per invocation | Limit |
+| --- | ---: |
+| Live inputs | 128 |
+| Live registers including inputs | 4,096 |
+| Scheduled slots | 64 |
+| Encoded module | 128 KiB |
+| Guest fuel | 100,000 units |
+
+Fuel bounds guest execution. The parser, inliner, solver, host evaluation, text interning, Wasm compilation and filesystem operations consume separate resources. The host still evaluates the full graph in process. Use synthetic inputs. The trusted operator can read the plaintext snapshot. See [capability assumptions](capabilities.md) for grant and recipient authority.
+
+The guarantee concerns committed records. A party who observes rejection, process failure, timing or retries may have a larger trace. If private data chooses between two proposals and only one is admissible, a visible verdict can itself reveal the choice. A deployment must keep these signals private, establish that they are determined by the recipient's prior observations, or account for them explicitly.
+
+A future worker process could run the guest under OS limits with a single bounded request and reply. The parent would retain grants, snapshot access, reference comparison and publication. That would contain more engine failures. It would still leave the host, compiler and policy checker in the trust boundary.
+
+## Try it
+
+From the repository root on a Unix host with Rust 1.89+ and Z3 on `PATH` or in `RASPEL_Z3`, run
+
+```sh
+cargo fetch --locked --manifest-path compiler/Cargo.toml
+cargo build --release --offline --locked --manifest-path compiler/Cargo.toml
+c=compiler/target/release/raspelc
+a=examples/capabilities
+d="$(mktemp -d)/checkout"
+printf '100\n20\ntrue\n' | "$c" runtime init --backend wasm --require-capabilities "$a/checkout.rpl" "$d"
+"$c" runtime prepare "$d" payment "$a/coverage.ras" --grant coverage
+"$c" runtime commit "$d" payment --grant coverage
+"$c" runtime read "$d" payment merchant
+"$c" runtime status "$d"
+```
+
+Expect `"covered"`, `committed=1` and `backend=wasm`. The guest takes two integer arguments. Membership is irrelevant to this release. The shared `checkout` capability now has no capacity for an independent membership answer. The following command should exit with status 1.
+
+```sh
+"$c" runtime run "$d" extra "$a/loyalty.ras" --grant loyalty
+```
+
+To compare end-to-end CLI latency on the same synthetic workload, run `python3 benchmarks/runtime.py --backend rust` and `python3 benchmarks/runtime.py --backend wasm`. Each command measures 20 fresh operations per stage, including process startup and local storage. The benchmark does not isolate instruction execution.
