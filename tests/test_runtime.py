@@ -534,6 +534,46 @@ class Runtime(unittest.TestCase):
         self.assertEqual(self.call("read", "first", "app_a"), "true\n")
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS Seatbelt")
+    def test_process_worker_closes_inherited_socket_before_request(self):
+        import select
+
+        peer, inherited = socket.socketpair()
+        with peer, inherited, subprocess.Popen(
+            [self.cli[0], "__raspel_worker_v1"], env={}, pass_fds=(inherited.fileno(),),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as child:
+            try:
+                inherited.close()
+                self.assertTrue(select.select([child.stdout], [], [], 5)[0])
+                self.assertEqual(os.read(child.stdout.fileno(), 4), b"RDY1")
+                # No request has been sent. EOF must be visible while the
+                # worker is still alive, before it can see the input frame.
+                peer.setblocking(False)
+                self.assertEqual(peer.recv(1), b"")
+                self.assertIsNone(child.poll())
+                out, err = child.communicate(b"RWP1" + bytes(8), timeout=5)
+                self.assertEqual((child.returncode, out, err), (0, b"OK01", b""))
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS Seatbelt")
+    def test_process_worker_rejects_full_descriptor_list_before_ready(self):
+        from contextlib import ExitStack
+        import resource
+
+        # Three standard descriptors plus 253 fill the kernel query buffer.
+        # Leave headroom for the test process and its subprocess pipes.
+        soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft != resource.RLIM_INFINITY and soft < 320:
+            self.skipTest("insufficient descriptor limit for the full-list case")
+        with ExitStack() as stack:
+            fds = tuple(stack.enter_context(open(os.devnull, "rb")).fileno() for _ in range(253))
+            result = subprocess.run([self.cli[0], "__raspel_worker_v1"], env={}, pass_fds=fds,
+                                    input=b"RWP1" + bytes(8), capture_output=True, timeout=5)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b"", b""))
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS Seatbelt")
     def test_process_worker_checks_confinement_and_rejects_bad_frames(self):
         def worker(data, env=None, descriptors=()):
             return subprocess.run([self.cli[0], "__raspel_worker_v1"], input=data, env=env or {},
