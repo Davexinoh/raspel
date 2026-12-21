@@ -1,4 +1,4 @@
-//! A finite order embedding for modules that never return an integer.
+//! A finite order embedding for the live integers of one invocation.
 //! All live integer values originate at literals or arguments. Select
 //! can only forward one of them, so order and equality suffice.
 use super::{Program, Result, Ty, Value};
@@ -13,13 +13,6 @@ pub(super) struct Order {
 
 impl Order {
     pub(super) fn from_slice(program: &Program, uses: &[usize]) -> Result<Option<Self>> {
-        if program
-            .releases
-            .iter()
-            .any(|s| program.code[s.reg].ty == Ty::Int)
-        {
-            return Ok(None);
-        }
         let mut order = Self::default();
         for (inst, &n) in program.code.iter().zip(uses) {
             if n == 0 || inst.ty != Ty::Int {

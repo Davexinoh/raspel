@@ -392,6 +392,9 @@ fn compare(
             Some(r) => i64::from(regs[r].boolean()?),
             None => 1,
         };
+        // The same injective encoding covers every literal and bound
+        // input, including the integer zero used for absent padding.
+        // Compare the expected code directly. Mail always uses host values.
         let payload = atoms.encode(regs[slot.reg])?;
         if pair[0].i64() != Some(tag) || pair[1].i64() != Some(payload) {
             return Err("Wasm result disagrees with reference execution".into());
@@ -480,20 +483,34 @@ mod tests {
     }
 
     #[test]
-    fn integer_output_keeps_raw_arguments_even_in_a_large_module() {
+    fn ordered_integer_payloads_require_exact_codes_even_when_absent() {
         let mut source = String::from("input t: Int; let a0 = true;");
         for n in 1..=800 {
             source.push_str(&format!("let a{n} = a{} && t < {};", n - 1, i64::MAX - n));
         }
-        source.push_str("reveal a800 to r;");
+        source.push_str("reveal a800 to r; reveal t to r; reveal t to r when !a800;");
         let program = parser(&source).unwrap().program().unwrap();
-        assert!(lower(&program).unwrap().atoms.order.is_some());
-        source.push_str("reveal t to r;");
-        let program = parser(&source).unwrap().program().unwrap();
-        let plan = lower(&program).unwrap();
-        assert!(plan.bytes.len() > ORDER_THRESHOLD);
-        assert!(plan.atoms.order.is_none());
-        assert_eq!(plan.atoms.encode(Value::Int(i64::MIN)).unwrap(), i64::MIN);
+        let mut plan = lower(&program).unwrap();
+        let mut regs = vec![Value::Int(i64::MIN)];
+        for inst in &program.code[1..] {
+            regs.push(super::super::eval(inst, &regs).unwrap());
+        }
+        let order = plan.atoms.order.as_mut().unwrap();
+        order.bind(&plan.args, &regs).unwrap();
+        let min = order.encode(i64::MIN).unwrap();
+        let padding = order.encode(0).unwrap();
+        assert_ne!(min, padding);
+        let mut out = vec![Val::I64(0); 6];
+        invoke(&plan.bytes, &[Val::I64(min)], &mut out, FUEL).unwrap();
+        assert_eq!(out[3].i64(), Some(min));
+        assert_eq!(out[4].i64(), Some(0));
+        assert_eq!(out[5].i64(), Some(padding));
+        compare(&program, &regs, &plan.atoms, &out).unwrap();
+        for (index, wrong) in [(3, i64::MIN), (3, padding), (5, min), (5, i64::MAX)] {
+            let mut corrupt = out.clone();
+            corrupt[index] = Val::I64(wrong);
+            assert!(compare(&program, &regs, &plan.atoms, &corrupt).is_err());
+        }
     }
 
     #[test]
