@@ -1085,9 +1085,9 @@ class Symbolic(unittest.TestCase):
         example = ROOT / "examples/native"
         rules = (example / "bands.rpl").read_text()
         src = (example / "bands.ras").read_text() + "let unused = pivot > 999;"
-        # Vary the order of the last disjunction to keep this exercise
+        # Vary the strictness of the final guard to keep this exercise
         # on the ordinary joint path, including its dependency slice.
-        src = src.replace("pivot >= 16 || reading >= 16", "reading >= 16 || pivot >= 16")
+        src = src.replace("if upper { pivot >= 16", "if reading > pivot { pivot >= 16")
         _, summary = self.native_artifact(rules, src, "joint.ll", mode="llvm", env=env)
         self.assertIn("queries=1 rewrites=16", summary)
         script = capture.read_text()
@@ -1814,9 +1814,15 @@ class Symbolic(unittest.TestCase):
         _, plain = self.native_artifact(rules, src, "plain-inner.ll", mode="llvm", rewrite=False)
         self.assertIn("queries=0 rewrites=0", plain)
 
-        # A valid choice with a different formula must leave all queries available.
-        different = prefix + "".join(parts[:-1]) + parts[-1].replace(
+        # The final slot can reverse either commutative arm independently.
+        swapped = prefix + "".join(parts[:-1]) + parts[-1].replace(
             "p >= 259 || x >= 259", "x >= 259 || p >= 259")
+        _, log = self.native_artifact(rules, swapped, "guarded-swap.ll", mode="llvm", env=env)
+        self.assertIn("queries=1 rewrites=260", log)
+        self.assertEqual(capture.read_text().count("(distinct "), 1)
+
+        # A different guard comparison still leaves all queries available.
+        different = prefix + "".join(parts[:-1]) + parts[-1].replace("x >= p", "x > p")
         _, log = self.native_artifact(rules, different, "guarded-shape.ll", mode="llvm", env=env)
         self.assertIn("queries=64", log)
         self.assertEqual(capture.read_text().count("(check-sat)"), 64)
@@ -1905,13 +1911,13 @@ class Symbolic(unittest.TestCase):
                     f"else {{ p >= {i} && x >= {i} }} to r; ")
 
         start = prefix + "".join(choice(i) for i in range(1, 257))
-        # A different truth value, followed by an equivalent but
-        # structurally different choice, then two uses of a matching root.
+        # A different truth value, a commuted instance, then two
+        # uses of a matching root. Only the first must stay intact.
         tail = ("reveal if x >= p { !(x >= 257) } else { !(x >= 257) } to r; "
                 + choice(258).replace("p >= 258 || x >= 258", "x >= 258 || p >= 258")
                 + choice(259) * 2)
         f, log = self.kernel(rules, start + tail, "late-choice")
-        self.assertIn("queries=1 rewrites=258", log)
+        self.assertIn("queries=1 rewrites=259", log)
         for x in (-(1 << 63), 0, 1, 127, 255, 256, 257, 258, 259, (1 << 63) - 1):
             answers = [x >= i for i in range(1, 257)] + [x < 257, x >= 258, x >= 259, x >= 259]
             for pivot in (0, x, 300):
@@ -1920,7 +1926,7 @@ class Symbolic(unittest.TestCase):
 
         # One change in the initial tuple forces the concrete joint path.
         # Its proof cannot be reused on any additional slot.
-        concrete = start.replace("p >= 256 || x >= 256", "x >= 256 || p >= 256")
+        concrete = start.replace("x >= p { p >= 256", "x > p { p >= 256")
         _, log = self.native_artifact(rules, concrete + choice(259), "concrete.ll", mode="llvm")
         self.assertIn("queries=1 rewrites=256", log)
 
