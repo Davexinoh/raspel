@@ -308,6 +308,26 @@ class Runtime(unittest.TestCase):
                             else "true\n" + str(score >= 75) + "\nabsent\n")
                 self.assertEqual(self.call("read", "bands", "coach"), expected.lower())
 
+    def test_wasm_large_prepared_program_fits_the_existing_fuel_budget(self):
+        policy = self.source("levels.rpl", "input t: Int; input b: Bool; "
+                             "observer r budget 64; allow r t; allow r b;")
+        # The previous emitter needed 171,717 fuel for translation alone.
+        # Include both true and false answers and all 64 output positions.
+        source = "input t: Int; input b: Bool; reveal t >= 40 to r; " + "".join(
+            "reveal b" + "".join(f" && t >= {15*i+j}" for j in range(15)) + " to r; "
+            for i in range(63))
+        program = self.source("levels.ras", source)
+        inputs = "450\ntrue\n"
+        expected = "true\n" + "".join(
+            "true\n" if 15*i+14 <= 450 else "false\n" for i in range(63))
+        backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
+        for backend in backends:
+            self.d = self.root / backend
+            self.call("init", "--backend", backend, policy, self.d, data=inputs)
+            self.call("prepare", "levels", program)
+            self.call("commit", "levels", env=self.offline)
+            self.assertEqual(self.call("read", "levels", "r"), expected)
+
     def test_wasm_resource_failure_cannot_commit_or_downgrade(self):
         policy = self.source("slots.rpl", "observer r budget 0;")
         for bad in (["--backend", "other"], ["--backend", "wasm", "--backend", "rust"]):

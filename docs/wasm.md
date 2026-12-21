@@ -72,6 +72,10 @@ evaluate(i64 …) -> (present₀, payload₀, …, presentₙ₋₁, payloadₙ�
 
 The host interns live text literals first, then live text inputs in register order. Equal strings share an ID and unequal strings have different IDs. The function gets no text bytes or pointers. IDs expose equality to the evaluator and provide no confidentiality against the host.
 
+The emitter counts uses in the live graph, including edges from presence flags and output values. Each input is a parameter. A computed register with multiple uses gets a local, assigned once in register order. A single-use register is computed on the operand stack when its consumer needs it. The compiler uses an explicit work list so that long chains of bindings do not require recursive calls. Each shared definition and each output expands only its single-use dependencies. This bounds the total work by the live graph and its edges, even when the same expression feeds both operands of many consecutive instructions.
+
+For a conditional, the emitter puts the two alternatives on the stack before the guard, as required by Wasm `select`. All expressions in this fragment are pure and total. Literal IDs are assigned before this traversal, so their order stays independent of emission order.
+
 To see why the lowering should agree, proceed in register order. Inputs and constants have their assigned encodings. Each comparison uses the source type's equality or signed ordering. Boolean operations preserve the two valid encodings. A `select` chooses the encoded value of the same arm as Rust. Thus the claim for each register follows from its operands. Lookup of the final slots preserves their order. This is a design argument for the current fragment. The executable cross-check remains mandatory.
 
 **Why compare labeled values?** Consider a secret Boolean and an observer with no prior knowledge.
@@ -95,7 +99,7 @@ The [WebAssembly security model](https://webassembly.org/docs/security/) leaves 
 | Encoded module | 128 KiB |
 | Guest fuel | 100,000 units |
 
-Fuel bounds guest execution. The parser, inliner, solver, host evaluation, text interning, Wasm compilation and filesystem operations consume separate resources. The host still evaluates the full graph in process. Use synthetic inputs. The trusted operator can read the plaintext snapshot. See [capability assumptions](capabilities.md) for grant and recipient authority.
+The pinned Wasmi engine charges fuel for lazy translation of the function body as well as execution. Eliminating unnecessary local loads and stores reduces both costs. A successful preflight establishes module validity, with no guarantee that the later invocation fits the fuel limit. A fuel failure leaves the approval unspent and publishes nothing. The parser, inliner, solver, host evaluation, text interning, module validation and filesystem operations also consume resources outside that budget. The host still evaluates the full graph in process. Use synthetic inputs. The trusted operator can read the plaintext snapshot. See [capability assumptions](capabilities.md) for grant and recipient authority.
 
 The guarantee concerns committed records. A party who observes rejection, process failure, timing or retries may have a larger trace. If private data chooses between two proposals and only one is admissible, a visible verdict can itself reveal the choice. A deployment must keep these signals private, establish that they are determined by the recipient's prior observations, or account for them explicitly.
 

@@ -64,30 +64,45 @@ fn lower(program: &Program) -> Result<Plan<'_>> {
     }
     // Slice the graph from observed slots, excluding unrelated policy facts,
     // inputs and unused bindings. All edges refer to earlier registers.
-    let mut live = vec![false; program.code.len()];
+    let mut uses = vec![0usize; program.code.len()];
     for slot in &program.releases {
-        live[slot.reg] = true;
+        uses[slot.reg] += 1;
         if let Some(tag) = slot.enabled {
-            live[tag] = true;
+            uses[tag] += 1;
         }
     }
     for (id, inst) in program.code.iter().enumerate().rev() {
-        if live[id] {
+        if uses[id] != 0 {
             for &dep in &inst.args {
-                live[dep] = true;
+                uses[dep] += 1;
             }
         }
     }
-    let count = live.iter().filter(|&&v| v).count();
-    if count > MAX_REGS {
+    if uses.iter().filter(|&&n| n != 0).count() > MAX_REGS {
         return Err("Wasm register limit exceeded".into());
     }
-    let mut locals = vec![0u32; live.len()];
+    let mut locals = vec![None; uses.len()];
     let mut args = vec![];
+    let mut shared = vec![];
+    let mut atoms = Atoms::default();
     for (id, inst) in program.code.iter().enumerate() {
-        if live[id] && inst.op.starts_with("input ") {
-            locals[id] = args.len() as u32;
+        if uses[id] == 0 {
+            continue;
+        }
+        if inst.op.starts_with("input ") {
+            locals[id] = Some(args.len() as u32);
             args.push(id);
+            continue;
+        }
+        // Preserve literal IDs in register order even if emission reorders
+        // independent expressions or evaluates a select's guard last.
+        if inst.ty == Ty::Text {
+            if let Some(raw) = inst.op.strip_prefix("const ") {
+                atoms.intern(&raw[1..raw.len() - 1]);
+            }
+        }
+        if uses[id] > 1 {
+            shared.push(id);
         }
     }
     if args.len() > MAX_INPUTS {
@@ -101,32 +116,74 @@ fn lower(program: &Program) -> Result<Plan<'_>> {
     funcs.function(0);
     let mut exports = ExportSection::new();
     exports.export(EXPORT, ExportKind::Func, 0);
-    let mut body = Function::new([((count - args.len()) as u32, I64)]);
-    let mut next = args.len() as u32;
-    let mut atoms = Atoms::default();
-    for (id, inst) in program.code.iter().enumerate() {
-        if !live[id] || inst.op.starts_with("input ") {
-            continue;
+    let mut body = Function::new([(shared.len() as u32, I64)]);
+    // Each shared definition is emitted once before its users. Single-use
+    // definitions are emitted directly on the operand stack at their use.
+    let mut work = Vec::new();
+    for (index, id) in shared.into_iter().enumerate() {
+        emit(&mut body, program, &locals, &atoms, &mut work, id)?;
+        let local = (args.len() + index) as u32;
+        body.instruction(&I::LocalSet(local));
+        locals[id] = Some(local);
+    }
+    for slot in &program.releases {
+        if let Some(tag) = slot.enabled {
+            emit(&mut body, program, &locals, &atoms, &mut work, tag)?;
+        } else {
+            body.instruction(&I::I64Const(1));
         }
-        let arg = |n: usize| I::LocalGet(locals[inst.args[n]]);
-        if let Some(raw) = inst.op.strip_prefix("const ") {
+        emit(&mut body, program, &locals, &atoms, &mut work, slot.reg)?;
+    }
+    body.instruction(&I::End);
+    let mut code = CodeSection::new();
+    code.function(&body);
+    let mut m = Module::new();
+    m.section(&types)
+        .section(&funcs)
+        .section(&exports)
+        .section(&code);
+    let bytes = m.finish();
+    if bytes.len() > MAX_BYTES {
+        return Err("Wasm byte limit exceeded".into());
+    }
+    Ok(Plan { bytes, args, atoms })
+}
+
+// Iterative postorder keeps long chains of let bindings off the host call
+// stack. Each visit leaves one i64 above any earlier arguments or outputs.
+fn emit(
+    body: &mut Function,
+    program: &Program,
+    locals: &[Option<u32>],
+    atoms: &Atoms<'_>,
+    work: &mut Vec<(usize, bool)>,
+    root: usize,
+) -> Result<()> {
+    work.push((root, false));
+    while let Some((id, ready)) = work.pop() {
+        let inst = &program.code[id];
+        if let Some(local) = locals[id] {
+            body.instruction(&I::LocalGet(local));
+        } else if let Some(raw) = inst.op.strip_prefix("const ") {
             let literal = match inst.ty {
                 Ty::Bool => i64::from(raw == "true"),
                 Ty::Int => raw.parse().map_err(|_| "invalid integer literal")?,
-                Ty::Text => atoms.intern(&raw[1..raw.len() - 1]),
+                Ty::Text => atoms.encode(Value::Text(&raw[1..raw.len() - 1]))?,
             };
             body.instruction(&I::I64Const(literal));
-        } else if inst.op == "select" {
-            body.instruction(&arg(1))
-                .instruction(&arg(2))
-                .instruction(&arg(0))
-                .instruction(&I::I32WrapI64)
-                .instruction(&I::Select);
-        } else {
-            body.instruction(&arg(0));
-            if inst.op != "!" {
-                body.instruction(&arg(1));
+        } else if !ready {
+            work.push((id, true));
+            if inst.op == "select" {
+                // Wasm consumes the two alternatives followed by the guard.
+                work.push((inst.args[0], false));
+                work.push((inst.args[2], false));
+                work.push((inst.args[1], false));
+            } else {
+                work.extend(inst.args.iter().rev().map(|&arg| (arg, false)));
             }
+        } else if inst.op == "select" {
+            body.instruction(&I::I32WrapI64).instruction(&I::Select);
+        } else {
             let op = match inst.op.as_str() {
                 "!" => I::I64Eqz,
                 "==" => I::I64Eq,
@@ -144,30 +201,8 @@ fn lower(program: &Program) -> Result<Plan<'_>> {
                 body.instruction(&I::I64ExtendI32U);
             }
         }
-        locals[id] = next;
-        body.instruction(&I::LocalSet(next));
-        next += 1;
     }
-    for slot in &program.releases {
-        let tag = slot
-            .enabled
-            .map_or(I::I64Const(1), |id| I::LocalGet(locals[id]));
-        body.instruction(&tag)
-            .instruction(&I::LocalGet(locals[slot.reg]));
-    }
-    body.instruction(&I::End);
-    let mut code = CodeSection::new();
-    code.function(&body);
-    let mut m = Module::new();
-    m.section(&types)
-        .section(&funcs)
-        .section(&exports)
-        .section(&code);
-    let bytes = m.finish();
-    if bytes.len() > MAX_BYTES {
-        return Err("Wasm byte limit exceeded".into());
-    }
-    Ok(Plan { bytes, args, atoms })
+    Ok(())
 }
 
 // Defense against accidental expansion of the emitter. Wasmi separately
@@ -344,6 +379,49 @@ mod tests {
         assert!(invoke(&plan.bytes, &[Val::I64(0)], &mut out, 0).is_err());
         invoke(&plan.bytes, &[Val::I64(0)], &mut out, FUEL).unwrap();
         assert_eq!(out[1].i64(), Some(1));
+    }
+
+    #[test]
+    fn shared_nodes_are_materialized_once_even_with_two_uses_in_one_parent() {
+        // Expanding both edges would double work at each level. The guard
+        // and both alternatives must also use the original text numbering.
+        let mut src = String::from("input b: Bool; let q0 = !b;");
+        for n in 1..=48 {
+            src.push_str(&format!("let q{n} = q{} && q{};", n - 1, n - 1));
+        }
+        src.push_str(
+            r#"let label = if q48 { "first" } else { "second" };
+            reveal "earlier" to r; reveal label to r; reveal q48 to r when q48;"#,
+        );
+        let program = parser(&src).unwrap().program().unwrap();
+        let plan = lower(&program).unwrap();
+        assert!(plan.bytes.len() < 1024);
+        assert_eq!(plan.atoms.encode(Value::Text("first")).unwrap(), 0);
+        assert_eq!(plan.atoms.encode(Value::Text("earlier")).unwrap(), 2);
+        for b in [0, 1] {
+            let mut results = vec![Val::I64(0); 6];
+            invoke(&plan.bytes, &[Val::I64(b)], &mut results, FUEL).unwrap();
+            let outputs: Vec<_> = results.iter().map(|v| v.i64().unwrap()).collect();
+            assert_eq!(outputs, [1, 2, 1, b, 1 - b, 1 - b]);
+        }
+    }
+
+    #[test]
+    fn stack_emission_still_enforces_original_live_register_limit() {
+        let mut src = String::from("input x0: Bool;");
+        for n in 1..MAX_REGS {
+            src.push_str(&format!("let x{n} = !x{};", n - 1));
+        }
+        let root = MAX_REGS - 1;
+        let source = format!("{src} reveal x{root} to r;");
+        let program = parser(&source).unwrap().program().unwrap();
+        let plan = lower(&program).unwrap();
+        let mut results = vec![Val::I64(0); 2];
+        invoke(&plan.bytes, &[Val::I64(0)], &mut results, FUEL).unwrap();
+        assert_eq!(results[1].i64(), Some(1));
+        let source = format!("{src} reveal !x{root} to r;");
+        let graph = parser(&source).unwrap().program().unwrap();
+        assert_eq!(lower(&graph).err().unwrap(), "Wasm register limit exceeded");
     }
 
     #[test]
