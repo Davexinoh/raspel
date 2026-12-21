@@ -1,0 +1,6 @@
+worlds          NW NE SW SE
+view zone       N  N  S  S
+view north_gate A  B  C  C
+observer planner budget 2
+  allow north_gate
+  reveal zone north_gate

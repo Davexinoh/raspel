@@ -1,0 +1,6 @@
+worlds        NW NE SW SE
+view zone     N  N  S  S
+view gate     A  B  C  C
+observer courier budget 1
+  allow zone
+  reveal gate

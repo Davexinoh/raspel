@@ -1,0 +1,14 @@
+# Four possible delivery locations. The courier only needs the zone.
+worlds        NW NE SW SE
+view zone     N  N  S  S
+view depot    A  A  B  B
+view side     W  E  W  E
+
+observer courier budget 1
+  allow zone
+  reveal zone depot
+
+observer dispatcher budget 1
+  knows zone
+  allow side
+  reveal depot side

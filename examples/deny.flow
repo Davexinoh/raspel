@@ -1,0 +1,12 @@
+worlds        NW NE SW SE
+view zone     N  N  S  S
+view side     W  E  W  E
+
+observer courier budget 1
+  allow zone
+  reveal side
+
+# The pooled transcript needs its own check.
+observer pooled budget 1
+  allow zone side
+  reveal zone side
