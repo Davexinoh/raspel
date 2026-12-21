@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 const out = process.argv[2];
+const runs = Number(process.env.SOLC_RUNS ?? 200);
+assert.ok(Number.isSafeInteger(runs) && runs >= 1 && runs <= 0xffffffff, 'invalid SOLC_RUNS');
 const src = 'benchmarks/evm/finance/';
 const vyper = process.env.VYPER || 'vyper';
 assert.match(solc.version(), /^0\.9\.0\+/);
@@ -15,7 +17,7 @@ const input = {
   language: 'Solidity',
   sources: { 'Finance.sol': { content: readFileSync(src + 'Finance.sol', 'utf8') } },
   settings: {
-    viaIR: true, optimizer: { enabled: true, runs: 200 }, evmVersion: 'cancun',
+    viaIR: true, optimizer: { enabled: true, runs }, evmVersion: 'cancun',
     metadata: { bytecodeHash: 'none', appendCBOR: false },
     outputSelection: { '*': { '*': ['evm.bytecode.object'] } },
   },

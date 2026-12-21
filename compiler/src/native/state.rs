@@ -3,6 +3,7 @@
 mod ast;
 mod bounded;
 mod evm;
+mod evm_facts;
 mod lower;
 mod opt;
 mod wide;

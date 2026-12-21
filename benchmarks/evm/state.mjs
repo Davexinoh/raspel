@@ -183,7 +183,92 @@ async function replay(call, corpus) {
   }
 }
 
+// Compare each sequential call against the independent Rust U64 interpreter.
+// Keep the prior state across successful and rejected calls.
+async function differential(name, program, rows) {
+  const path = fixture(name, program);
+  const call = await deploy(name, path, 2);
+  let prior = [0n, 0n];
+  for (const args of rows) {
+    const expected = spawnSync(compiler, ['state', 'eval', path], {
+      encoding: 'utf8', input: [...args, ...prior].join(' '), timeout: 10000,
+    });
+    assert.ok(expected.status === 0 || expected.status === 1, expected.stderr);
+    const next = expected.status === 0 ? expected.stdout.trim().split(/\s+/).map(BigInt) : null;
+    await call(args.join(','), encode(...args), next);
+    if (next) prior = next;
+  }
+  return call;
+}
+
+async function optimizedState() {
+  const account = 'public account out mut owned signer { x: U64; y: U64; }';
+  const inputs = n => Array.from({ length: n }, (_, i) => 'public input a' + i + ': U64;').join('\n');
+  // Around the DUP16/SWAP16 boundary, with a spill that is both read and
+  // updated inside a nested branch. The last input is outside the cache.
+  for (const n of [14, 15, 16, 17, 32]) {
+    const declarations = Array.from({ length: n }, (_, i) =>
+      'var v' + i + ' = a' + i + ';').join('\n');
+    const program = `${inputs(n)}
+      ${account}
+      ${declarations}
+      if a0 > 0 {
+          let bias = a${n - 1} + out.y;
+          if a1 == 1 { v0 = muldiv_up(v0, v1, bias); }
+          else { v0 = v0 + bias; }
+          v1 = v1 + v0;
+      } else {
+          let prior = out.x;
+          v0 = prior + v${n - 1};
+      }
+      out.x = v0 + v1;
+      out.y = v${n - 1};
+    `;
+    const rows = [[3n, 1n, 0n], [3n, 1n, 2n], [0n, 5n, 10n], [max, 2n, 1n],
+      [5n, 3n, 1n], [0n, 1n, 0n], [max, 1n, 1n]].map(([x, y, last]) =>
+      [x, y, ...Array.from({ length: n - 3 }, (_, i) => BigInt(i + 11)), last]);
+    const call = await differential('locals-' + n, program, rows);
+    for (let i = 0; i < n; i++) {
+      const bad = Array(n).fill(0n);
+      bad[i] = max + 1n;
+      await call('invalid input ' + i, encode(...bad), null);
+    }
+  }
+  // An arithmetic guard can fail even when the expression would return a
+  // constant. A narrow range in one arm may not escape the join.
+  const program = `${inputs(3)}
+    ${account}
+    var amount = a1;
+    if a0 == 0 {
+        require amount <= 3;
+        amount = amount * 2;
+        out.x = amount;
+    } else {
+        if a0 == 1 { amount = out.x; }
+        if a0 == 2 { require (a1 + 1) * 0 == 0; }
+        if a0 == 3 { out.x = 0 / a2; }
+        if a0 == 4 { out.x = muldiv_strict(0, a2, 1); }
+    }
+    out.y = amount + a2;
+    if a2 == 1 {
+        let t = out.y;
+        if t > 0 { out.x = t - 1; } else { out.x = 0; }
+    } else {
+        if a1 == 2 { let t = a2; out.x = t; }
+    }
+  `;
+  const rows = [];
+  for (const mode of [0n, 1n, 2n, 3n, 4n, 5n]) {
+    for (const amount of [0n, 2n, 3n, 4n, max - 1n, max]) {
+      for (const x of [0n, 1n, 3n, max]) rows.push([mode, amount, x]);
+    }
+  }
+  await differential('joins', program, rows);
+  await differential('no-inputs', account + ' out.x = out.x + 1; out.y = 0;', [[], []]);
+}
+
 try {
+  await optimizedState();
   await deposits();
   await arithmetic();
   const original = 'examples/finance/full.ras';

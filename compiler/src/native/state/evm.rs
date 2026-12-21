@@ -1,6 +1,7 @@
 //! EVM runtime for a single public account. Storage slots 0..fields mirror
 //! memory words 0..fields. The constructor owns the next slot (controller).
 use super::ast::{Cond, Contract, Dest, Expr, Stmt};
+use super::evm_facts::{spills, Facts, Range};
 use crate::Result;
 
 const LIMIT: usize = 24_576; // EIP-170
@@ -23,6 +24,7 @@ const CALLER: u8 = 0x33;
 const CALLVALUE: u8 = 0x34;
 const CALLDATALOAD: u8 = 0x35;
 const CALLDATASIZE: u8 = 0x36;
+const RETURNDATASIZE: u8 = 0x3d;
 const POP: u8 = 0x50;
 const MLOAD: u8 = 0x51;
 const MSTORE: u8 = 0x52;
@@ -44,11 +46,21 @@ const REVERT: u8 = 0xfd;
 struct Emitter {
     code: Vec<u8>,
     fields: usize,
-    failures: Vec<usize>,
+    facts: Facts,
+    stack: Vec<usize>,
+    spill: Vec<bool>,
+    cached: usize,
+    exits: Vec<usize>,
+    reject: u8,
 }
 
 impl Emitter {
     fn push(&mut self, n: u64) {
+        if n == 0 {
+            // No external calls. The return data buffer remains empty.
+            self.code.push(RETURNDATASIZE);
+            return;
+        }
         let skip = (n.leading_zeros() as usize / 8).min(7);
         self.code.push(PUSH1 + (7 - skip) as u8);
         self.code.extend_from_slice(&n.to_be_bytes()[skip..]);
@@ -75,8 +87,7 @@ impl Emitter {
     }
 
     fn reject_if(&mut self) {
-        let jump = self.branch(JUMPI);
-        self.failures.push(jump);
+        self.code.extend([PUSH1, self.reject, JUMPI]);
     }
 
     fn check_word(&mut self) {
@@ -126,68 +137,143 @@ impl Emitter {
         Ok(())
     }
 
-    // Every expression consumes no caller stack words and leaves exactly one.
-    fn expr(&mut self, expr: &Expr) -> Result<()> {
-        match expr {
-            Expr::Literal(n) => self.push(*n),
-            Expr::Input(i) => {
-                self.push((i * 32) as u64);
-                self.code.push(CALLDATALOAD);
-            }
-            Expr::Read(dest) => {
-                self.offset(*dest);
-                self.code.push(MLOAD);
-            }
-            Expr::Call(op, args) => match (op.as_str(), args.as_slice()) {
-                ("pow_scaled", [base, exponent]) => {
-                    self.expr(base)?;
-                    self.expr(exponent)?;
-                    self.power()?;
-                }
-                ("muldiv" | "muldiv_up" | "muldiv_strict", [a, b, divisor]) => {
-                    self.expr(divisor)?;
-                    self.nonzero();
-                    self.expr(a)?;
-                    self.expr(b)?;
-                    // Keep the full product and rounding adjustment until DIV.
-                    self.code.push(MUL);
-                    match op.as_str() {
-                        "muldiv_up" => self.code.extend([DUP2, ADD, PUSH1, 1, SWAP1, SUB]),
-                        "muldiv_strict" => {
-                            self.nonzero();
-                            self.code.extend([PUSH1, 1, SWAP1, SUB]);
-                        }
-                        _ => {}
-                    }
-                    self.code.push(DIV);
-                    self.check_word();
-                }
-                ("/" | "%", [lhs, rhs]) => {
-                    self.expr(rhs)?;
-                    self.nonzero();
-                    self.expr(lhs)?;
-                    self.code.push(if op == "/" { DIV } else { MOD });
-                }
-                ("+" | "-" | "*", [lhs, rhs]) => {
-                    self.expr(rhs)?;
-                    self.expr(lhs)?;
-                    self.code.push(match op.as_str() {
-                        "+" => ADD,
-                        "-" => SUB,
-                        _ => MUL,
-                    });
-                    self.check_word();
-                }
-                _ => return Err(format!("unsupported EVM state operation: {op}")),
-            },
-        }
-        Ok(())
+    fn depth(&self, i: usize) -> Option<usize> {
+        self.stack.iter().rev().position(|v| *v == i).map(|n| n + 1)
     }
 
-    // Emit the complement so the caller can jump on a failed condition.
+    // Extra counts temporaries above the live locals. Every expression
+    // consumes no caller words and returns one checked word.
+    fn expr(&mut self, expr: &Expr, extra: usize) -> Result<Range> {
+        if let Some(r) = self.facts.get(expr) {
+            if let Some(n) = r.single() {
+                if n <= 255 || matches!(expr, Expr::Literal(_)) {
+                    self.push(n);
+                    return Ok(r);
+                }
+            }
+            match expr {
+                Expr::Input(i) if *i < self.cached && self.stack.len() + extra + i < 16 => {
+                    self.code.push(DUP1 + (self.stack.len() + extra + i) as u8);
+                }
+                Expr::Input(i) => {
+                    self.push((i * 32) as u64);
+                    self.code.push(CALLDATALOAD);
+                }
+                Expr::Read(Dest::Local(i)) if !self.spill[*i] => {
+                    let depth = self.depth(*i).ok_or("missing EVM local")? + extra;
+                    if depth > 16 {
+                        return Err("EVM local exceeds DUP range".into());
+                    }
+                    self.code.push(DUP1 + (depth - 1) as u8);
+                }
+                Expr::Read(d) => {
+                    self.offset(*d);
+                    self.code.push(MLOAD);
+                }
+                _ => unreachable!(),
+            }
+            return Ok(r);
+        }
+        let Expr::Call(op, args) = expr else {
+            unreachable!()
+        };
+        let range = match (op.as_str(), args.as_slice()) {
+            ("pow_scaled", [base, exp]) => {
+                self.expr(base, extra)?;
+                self.expr(exp, extra + 1)?;
+                self.power()?;
+                Range(0, SCALE)
+            }
+            ("muldiv" | "muldiv_up" | "muldiv_strict", [a, b, d]) => {
+                let den = self.expr(d, extra)?;
+                if den.0 == 0 {
+                    self.nonzero();
+                }
+                let x = self.expr(a, extra + 1)?;
+                let y = self.expr(b, extra + 2)?;
+                self.code.push(MUL);
+                let up = op == "muldiv_up";
+                if up {
+                    self.code.extend([DUP2, ADD, PUSH1, 1, SWAP1, SUB]);
+                } else if op == "muldiv_strict" {
+                    if x.0 == 0 || y.0 == 0 {
+                        self.nonzero();
+                    }
+                    self.code.extend([PUSH1, 1, SWAP1, SUB]);
+                }
+                self.code.push(DIV);
+                // The biased numerator fits in 128 bits even at U64::MAX.
+                let product = x.1 as u128 * y.1 as u128;
+                let divisor = den.0.max(1) as u128;
+                let max = if up {
+                    product.div_ceil(divisor)
+                } else {
+                    product / divisor
+                };
+                if max > u64::MAX as u128 {
+                    self.check_word();
+                }
+                Range(0, max.min(u64::MAX as u128) as u64)
+            }
+            ("/" | "%", [lhs, rhs]) => {
+                let b = self.expr(rhs, extra)?;
+                if b.0 == 0 {
+                    self.nonzero();
+                }
+                let a = self.expr(lhs, extra + 1)?;
+                if op == "/" {
+                    self.code.push(DIV);
+                    Range(a.0 / b.1.max(1), a.1 / b.0.max(1))
+                } else {
+                    self.code.push(MOD);
+                    Range(0, a.1.min(b.1.saturating_sub(1)))
+                }
+            }
+            ("+" | "-" | "*", [lhs, rhs]) => {
+                let b = self.expr(rhs, extra)?;
+                let a = self.expr(lhs, extra + 1)?;
+                let (opcode, min, max, safe) = match op.as_str() {
+                    "+" => (
+                        ADD,
+                        a.0.saturating_add(b.0),
+                        a.1.saturating_add(b.1),
+                        a.1.checked_add(b.1).is_some(),
+                    ),
+                    "-" => (
+                        SUB,
+                        a.0.saturating_sub(b.1),
+                        a.1.saturating_sub(b.0),
+                        a.0 >= b.1,
+                    ),
+                    _ => (
+                        MUL,
+                        a.0.saturating_mul(b.0),
+                        a.1.saturating_mul(b.1),
+                        a.1.checked_mul(b.1).is_some(),
+                    ),
+                };
+                self.code.push(opcode);
+                if !safe {
+                    self.check_word();
+                }
+                Range(min, max)
+            }
+            _ => return Err(format!("unsupported EVM state operation: {op}")),
+        };
+        Ok(range)
+    }
+
     fn failed(&mut self, Cond(lhs, cmp, rhs): &Cond) -> Result<()> {
-        self.expr(rhs)?;
-        self.expr(lhs)?;
+        // For unsigned values x > 0 fails exactly at zero.
+        if *rhs == Expr::Literal(0) && matches!(cmp.as_str(), ">" | "!=" | "==") {
+            self.expr(lhs, 0)?;
+            if cmp != "==" {
+                self.code.push(ISZERO);
+            }
+            return Ok(());
+        }
+        self.expr(rhs, 0)?;
+        self.expr(lhs, 1)?;
         match cmp.as_str() {
             "==" => self.code.extend([EQ, ISZERO]),
             "!=" => self.code.push(EQ),
@@ -200,38 +286,84 @@ impl Emitter {
         Ok(())
     }
 
-    fn block(&mut self, body: &[Stmt]) -> Result<()> {
-        for stmt in body {
-            match stmt {
-                Stmt::Set(dest, value) => {
-                    self.expr(value)?;
-                    self.offset(*dest);
-                    self.code.push(MSTORE);
+    fn block(&mut self, body: &[Stmt], tail: bool) -> Result<()> {
+        let mark = self.stack.len();
+        for (pos, s) in body.iter().enumerate() {
+            let last = tail && pos + 1 == body.len();
+            match s {
+                Stmt::Set(d, value) => {
+                    // Only skip a redundant write of an infallible leaf.
+                    // A call that always returns zero may still reject.
+                    if let Dest::Field(_) = d {
+                        let old = self.facts.get(&Expr::Read(*d)).and_then(Range::single);
+                        if old.is_some() && old == self.facts.get(value).and_then(Range::single) {
+                            continue;
+                        }
+                    }
+                    let range = self.expr(value, 0)?;
+                    if let Dest::Local(i) = d {
+                        if self.spill[*i] {
+                            self.offset(*d);
+                            self.code.push(MSTORE);
+                        } else if let Some(depth) = self.depth(*i) {
+                            if depth > 16 {
+                                return Err("EVM local exceeds SWAP range".into());
+                            }
+                            self.code.extend([SWAP1 + (depth - 1) as u8, POP]);
+                        } else {
+                            self.stack.push(*i);
+                        }
+                    } else {
+                        self.offset(*d);
+                        self.code.push(MSTORE);
+                    }
+                    self.facts.set(*d, range);
                 }
-                Stmt::Require(check) => {
-                    self.failed(check)?;
-                    self.reject_if();
+                Stmt::Require(test) => {
+                    if self.facts.known(test) != Some(true) {
+                        self.failed(test)?;
+                        self.reject_if();
+                        self.facts.assume(test, true);
+                    }
                 }
                 Stmt::If(test, yes, no) => {
+                    if let Some(truth) = self.facts.known(test) {
+                        self.block(if truth { yes } else { no }, last)?;
+                        continue;
+                    }
                     self.failed(test)?;
                     let otherwise = self.branch(JUMPI);
-                    self.block(yes)?;
+                    let before = self.facts.clone();
+                    self.facts.assume(test, true);
+                    self.block(yes, last)?;
+                    let after = std::mem::replace(&mut self.facts, before);
                     let done = (!no.is_empty()).then(|| self.branch(JUMP));
                     self.bind(otherwise)?;
+                    self.facts.assume(test, false);
                     if let Some(end) = done {
-                        self.block(no)?;
-                        self.bind(end)?;
+                        self.block(no, last)?;
+                        if last {
+                            self.exits.push(end);
+                        } else {
+                            self.bind(end)?;
+                        }
                     }
+                    self.facts.merge(&after);
                 }
             }
             if self.code.len() > LIMIT {
                 return Err(TOO_LARGE.into());
             }
         }
+        // At the common exit no stack word below the return operands is read.
+        if !tail {
+            self.code
+                .extend(std::iter::repeat_n(POP, self.stack.len() - mark));
+        }
+        self.stack.truncate(mark);
         Ok(())
     }
 }
-
 // Walk backwards from the complete returned state. A field's original
 // value is needed if a path can read or return it before replacement.
 // Its storage word must still pass canonicality validation in every case.
@@ -277,23 +409,42 @@ pub(super) fn runtime(contract: &Contract) -> Result<Vec<u8>> {
     if !contract.signer {
         return Err("EVM state requires a public account out mut owned signer".into());
     }
+    // One short jump to a shared empty revert for every failing guard.
+    let mut code = vec![CALLVALUE, ISZERO, PUSH1, 0, JUMPI];
+    let reject = code.len() as u8;
+    code.extend([JUMPDEST, RETURNDATASIZE, DUP1, REVERT]);
+    code[3] = code.len() as u8;
+    code.push(JUMPDEST);
     let mut e = Emitter {
         fields: contract.fields.len(),
-        code: vec![CALLVALUE],
-        failures: vec![],
+        code,
+        reject,
+        facts: Facts::new(contract),
+        stack: vec![],
+        spill: spills(contract),
+        cached: contract.inputs.len().min(15),
+        exits: vec![],
     };
-    e.reject_if();
     e.push(e.fields as u64);
     e.code.extend([SLOAD, CALLER, EQ, ISZERO]);
     e.reject_if();
     e.push((contract.inputs.len() * 32) as u64);
     e.code.extend([CALLDATASIZE, EQ, ISZERO]);
     e.reject_if();
-    // OR cannot cancel a high bit. Separate input and storage checks
-    // preserve cheap rejection of malformed calldata before any field read.
-    for i in 0..contract.inputs.len() {
+    // The running OR occupies one slot, leaving 15 within DUP16.
+    // Keep the first inputs below the locals in reverse order. Every
+    // calldata word participates in validation, including uncached inputs.
+    for i in (0..e.cached).rev() {
         e.push((i * 32) as u64);
         e.code.push(CALLDATALOAD);
+    }
+    for i in 0..contract.inputs.len() {
+        if i < e.cached {
+            e.code.push(DUP1 + i as u8 + u8::from(i != 0));
+        } else {
+            e.push((i * 32) as u64);
+            e.code.push(CALLDATALOAD);
+        }
         if i != 0 {
             e.code.push(OR);
         }
@@ -311,6 +462,10 @@ pub(super) fn runtime(contract: &Contract) -> Result<Vec<u8>> {
             e.code.push(DUP1);
             e.offset(Dest::Field(i));
             e.code.push(MSTORE);
+        } else {
+            // This field is definitely overwritten before any read.
+            // Its staging word still has the VM's initial zero value.
+            e.facts.set(Dest::Field(i), Range(0, 0));
         }
         if i != 0 {
             e.code.push(OR);
@@ -318,8 +473,17 @@ pub(super) fn runtime(contract: &Contract) -> Result<Vec<u8>> {
     }
     e.code.extend([PUSH1, 64, SHR]);
     e.reject_if();
-    e.block(&contract.body)?;
 
+    e.block(&contract.body, true)?;
+    if !e.exits.is_empty() {
+        let pc = u16::try_from(e.code.len())
+            .map_err(|_| TOO_LARGE)?
+            .to_be_bytes();
+        for at in e.exits.drain(..) {
+            e.code[at..at + 2].copy_from_slice(&pc);
+        }
+        e.code.push(JUMPDEST);
+    }
     // Only the checked public fields are committed. Locals occupy the memory
     // tail and cannot overlap the reserved controller slot in storage.
     for i in 0..e.fields {
@@ -329,14 +493,11 @@ pub(super) fn runtime(contract: &Contract) -> Result<Vec<u8>> {
         e.code.push(SSTORE);
     }
     e.push((e.fields * 32) as u64);
-    e.code.extend([PUSH1, 0, RETURN]);
-    if e.code.len() + 5 > LIMIT {
+
+    e.push(0);
+    e.code.push(RETURN);
+    if e.code.len() > LIMIT {
         return Err(TOO_LARGE.into());
     }
-    let error = (e.code.len() as u16).to_be_bytes();
-    for at in e.failures {
-        e.code[at..at + 2].copy_from_slice(&error);
-    }
-    e.code.extend([JUMPDEST, PUSH1, 0, DUP1, REVERT]);
     Ok(e.code)
 }

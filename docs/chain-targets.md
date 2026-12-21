@@ -63,6 +63,14 @@ When two adjacent assignments share an immutable fraction a/d with these bounds,
 
 The [EVM emitter](../compiler/src/native/state/evm.rs) tests high bits of a group of words with one right shift of their bitwise OR. A high bit in any word survives the OR. Every prior field is validated, even when every path overwrites it before any read. In that case the compiler can omit the copy to temporary memory.
 
+### How the EVM backend reduces cost
+
+The [interval analysis](../compiler/src/native/state/evm_facts.rs) tracks each public input, local and field. For example, after a guard proves that a fee is at most 10,000, multiplying it by 300 needs no overflow check. After a conditional update, the joined interval must include the values from both arms. A comparison can be folded only for simple operands. If the source computes `(a + 1) * 0`, the addition must still reject when a is the maximum U64.
+
+A second pass plans which locals are reachable by the EVM's [DUP and SWAP instructions](https://ethereum.org/en/developers/docs/evm/opcodes/). It counts pending expression operands and nested bindings at every use. A binding deeper than 16 words at any use lives in separate scratch memory throughout its lifetime. Other locals stay on the stack. At a branch join, both incoming paths restore the same outer bindings. Terminal paths may jump directly to the common commit sequence, which reads only the staged fields.
+
+All failures share one empty revert block. Because the state fragment has no external calls or contract creation, [RETURNDATASIZE](https://eips.ethereum.org/EIPS/eip-211) remains zero throughout each invocation. The emitter uses that one-byte instruction to materialize zero. Adding call-like instructions would require revisiting this invariant.
+
 ### Where privacy applies
 
 All inputs, state, branch effects and outcomes here should be treated as public. Marking a secret `public` publishes it. This language fragment has no private input or cross-execution disclosure ledger. The [Gloam preflight example](../examples/gloam/README.md) checks a private quote-derived field on the host. Its policy and the public relay quota solve separate problems. No amount or proof witness needs to enter the quota.
@@ -146,7 +154,7 @@ We ran [five matched public predicates](../benchmarks/sbpf/README.md) in LiteSVM
 
 In a separate [14-operation finance replay](../benchmarks/finance/README.md), Raspel averaged **130.698 CU** against **139.963 CU** for Rootbit 3.5 range on 140,000 accepted calls. Raspel used less compute on average for all 14 operations on both the published inputs and a [second draw](../benchmarks/finance/holdout.json). The binaries measured 8,256 and 8,392 bytes respectively.
 
-The [EVM comparison](../benchmarks/evm/finance/README.md) uses the same published inputs and a controller check. Mean cold execution gas was **33,256** for Raspel, **33,272** for Solidity and **34,231** for Vyper. Solidity had the lowest P95 and smallest deployed runtime. These local simulations measure public state transitions only.
+The [EVM comparison](../benchmarks/evm/finance/README.md) uses the same published inputs and a controller check. Mean cold execution gas was **32,879** for Raspel, **33,272** for Solidity and **34,231** for Vyper. Raspel used less mean gas on all 14 operations. P95 gas was 33,357, 33,781 and 35,705 respectively. The deployed runtimes were 2,716, 3,383 and 5,781 bytes. These local simulations measure public state transitions only.
 
 Run the [LiteSVM harness](../benchmarks/sbpf/README.md) and [EthereumJS test](../benchmarks/evm/README.md) to execute the artifacts locally. The [admission tests](../tests/test_chain.py) check rejection before code generation. The proof covers the typed model and substitutions. The emitters have execution tests and no end-to-end machine-code proof.
 

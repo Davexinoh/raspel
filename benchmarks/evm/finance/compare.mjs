@@ -13,7 +13,14 @@ import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 
-const lanes = [
+// The second corpus uses the exact two seeds and hashes in the Solana
+// holdout report. Keep both choices pinned and reject any other input.
+const source = process.env.FINANCE_DATASET ?? 'public';
+assert.ok(['public','second'].includes(source), 'FINANCE_DATASET must be public or second');
+const lanes = source === 'second' ? [
+  ['accepted', 'full.csv', 'd41aabee770a5741bcd41d9d7f42a2514a3b979a10a2c4bbdc1127842d96be8b'],
+  ['rejected', 'bad.csv', '1edee04c59adf0dbf62a7a0f7b6b26f9fe381c3adb7ebb39e5391152ad2f9365'],
+] : [
   ['accepted', 'full.csv', '12f6deb263de36b2832c680dd93c91c6ef630eb840701dd64e9e162fc0191c0a'],
   ['rejected', 'bad.csv', 'f9fd103abda75faf08f4ba6de2e7fb02e1c1033acec9e239581b7ce272df98a4'],
 ];

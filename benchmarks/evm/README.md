@@ -17,10 +17,12 @@ The emitted bytes are **runtime code**. Send exactly one 32-byte big-endian word
 
 The same runner also runs [state.mjs](state.mjs). It uses EthereumJS `runCall` with synthetic addresses, executes creation bytecode, and checks the return data, storage, controller and zero balance. It exercises deposit, relay quota, wide arithmetic, malformed calls and reverts. The constructor stores CALLER at the first slot after the declared fields. A caller with the same low 32 address bits and a different high part cannot write. These are local message calls without transaction signatures.
 
+The same test compares sequential state changes against the Rust evaluator with 14, 15, 16, 17 and 32 live variables. It exercises nested assignments, spills, paths with different prior field reads, a contract with zero inputs, every malformed input position and checked expressions such as a failing addition multiplied by zero. The caller, return data, controller and rollback checks run independently of the arithmetic oracle.
+
 To run all 280,000 [finance inputs](../finance/README.md), first prepare the corpus. From the repository root run
 
 ```sh
 FINANCE_CORPUS=tmp/finance-replay FINANCE_SAMPLES=10000 ./benchmarks/evm/run.sh
 ```
 
-Without the sample setting, a supplied corpus runs 32 inputs per operation in each lane. The test adds `signer` to a temporary copy of [full.ras](../../examples/finance/full.ras) and requires unsigned source to fail compilation. The resulting contract has 5,087 creation bytes and 5,060 runtime bytes. The [three-language finance benchmark](finance/README.md) checks all 280,000 calls per implementation and compares cold execution gas with Solidity and Vyper.
+Without the sample setting, a supplied corpus runs 32 inputs per operation in each lane. The test adds `signer` to a temporary copy of [full.ras](../../examples/finance/full.ras) and requires unsigned source to fail compilation. The resulting contract has 2,743 creation bytes and 2,716 runtime bytes. The [three-language finance benchmark](finance/README.md) checks all 280,000 calls per implementation and compares cold execution gas with Solidity and Vyper.
