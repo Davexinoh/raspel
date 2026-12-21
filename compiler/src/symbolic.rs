@@ -676,9 +676,9 @@ impl Problem<'_> {
             let (base, trace) = projection();
             let live = self.dependencies(base.roots().chain(trace.roots()).chain([&target]));
             let (vars, mut constraints) = self.world(2, true, &live);
-            constraints.extend([base.equal(0, 2), trace.equal(0, 2), equal(&[target], 1, 2)]);
-            let missing = format!("(forall ({vars}) (not {}))", and(constraints));
-            if let Some(w) = self.query(2, vec![base.equal(0, 1), missing], true, &live)? {
+            constraints.push(equal(&[target], 1, 2));
+            let missing = base.missing_support(trace, &vars, constraints);
+            if let Some(w) = self.query(2, vec![missing], true, &live)? {
                 report!(self,
                     "DENY {} | preserve: case0's transcript excludes case1's target (policy line {policy_line})\n{w}",
                     s.name

@@ -184,7 +184,17 @@ $$K(x) = \left\lfloor\frac{v-L+d-1}{d}\right\rfloor.$$
 
 Below $a$ the label is zero. At each cut it increases by one and stays constant until the next cut. Thus two labels differ exactly when some observed cut separates the two inputs. For unit spacing the encoder uses $v$ directly since it differs from the count by a constant. A change in spacing ends the run. The encoder never inserts a missing cut and keeps isolated comparisons as individual flags.
 
-If a tuple would need more than two divisions, the encoder groups only consecutive cuts to limit solver cost. The encoder treats the baseline and trace separately and retains other columns such as presence and masked payloads. Bounds use widened arithmetic, including the cut one beyond the maximum signed integer. The solver can order the resulting keys to count distinct traces. The program still emits the original values in source order.
+The encoder treats the baseline and trace separately and retains other columns such as presence and masked payloads. Bounds use widened arithmetic, including the cut one beyond the maximum signed integer. The solver can order the resulting keys to count distinct traces. The program still emits the original values in source order.
+
+**Irregular integer thresholds.** If a source needs more than eight columns or would take the tuple past two divisions, the encoder keeps the sorted distinct cuts for that source. These limits control solver work. Both encodings induce the same equality relation.
+
+For cuts $k_1 < \ldots < k_n$, the equivalence classes are
+
+$$(-\infty,k_1),\ [k_1,k_2),\ \ldots,\ [k_n,+\infty).$$
+
+Two inputs agree on every flag exactly when they lie in the same interval. For width, the solver tests agreement at every cut. A tie defers to the next column. Otherwise the order of the two source values is the order of their disjoint intervals. This gives a strict order on classes even when a class contains many integers.
+
+For preservation, let $x$ supply the transcript, $y$ the protected value and $z$ a possible match. Before quantifying over $z$, the solver chooses adjacent endpoints enclosing the source value in $x$. Each tail has a special endpoint that disables the corresponding bound. The interval is unique, so this choice cannot exclude a valid match. For baseline cuts, $y$ must also lie in the chosen interval. For trace cuts, $y$ remains unrestricted. The solver then asks whether every legal $z$ fails to match the intervals, the remaining columns or the protected value. Each interval costs at most two comparisons against the source in $z$, regardless of how many cuts are in the program. Endpoint choices remain linear in the number of distinct cuts.
 
 Queries for distinct transcripts use the dependencies of the projected baseline and observation tuples, along with every input and assumption. All copies use the same slice so literal labels agree and witnesses still report even unused inputs. For quantified preservation the roots are the two projected tuples and the original protected value. All three worlds use the same dependency slice, including the universally quantified world. Dropping an unused definition preserves the support question because every legal assignment of the inputs has a unique extension to the omitted registers.
 

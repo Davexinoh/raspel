@@ -458,6 +458,59 @@ class Symbolic(unittest.TestCase):
         src = prefix + "".join(f"reveal x >= {k} to r; " for k in cuts)
         self.invoke(rules, src)
 
+    def test_irregular_intervals_check_the_last_matching_point(self):
+        prefix = "input x: Int; input secret: Bool; "
+        rules = prefix + "observer r budget 10; allow r x; preserve r secret;"
+        cuts = [5 + 5*i + i % 2 for i in range(768)]
+        src = prefix + "".join(f"reveal {k} <= x to r; " for k in reversed(cuts))
+        low, high = cuts[384:386]
+        # Only the last point in this interior interval admits false.
+        # Removing that point must yield a witness for the entire interval.
+        for math in (False, True):
+            permitted = f" assume x < {low} || x >= {high-1} || secret;"
+            excluded = f" assume x < {low} || x >= {high} || secret;"
+            self.invoke(rules + permitted, src, math=math)
+            denial = self.invoke(rules + excluded, src, 1, math=math)
+            self.assertIn("DENY r | preserve", denial)
+            self.assertIn("case1_secret", denial)
+
+    def test_irregular_intervals_keep_baseline_and_trace_separate(self):
+        prefix = "input x: Int; input secret: Bool; "
+        rules = prefix + ("assume x >= 1 || secret; observer r budget 6; "
+                          "allow r x; preserve r secret;")
+        rules += "".join(f" knows r x >= {7*i + i%2};" for i in range(1, 25))
+        src = prefix + "reveal x >= 1 to r; " + "".join(
+            f"reveal x < {5*i + i%2} to r; " for i in range(1, 25))
+        # The first baseline already forces secret below 1. Moving
+        # that boundary to 2 lets the first observation split the cell.
+        self.invoke(rules + " knows r x >= 1;", src)
+        denial = self.invoke(rules + " knows r x >= 2;", src, 1)
+        self.assertIn("DENY r | preserve", denial)
+
+    def test_irregular_intervals_have_unbounded_tails(self):
+        prefix = "input x: Int; input secret: Bool; "
+        rules = prefix + "observer r budget 5; allow r x; preserve r secret;"
+        limit = (1 << 63) - 1
+        cuts = [1 + 5*i + i % 2 for i in range(24)] + [limit]
+        src = prefix + "".join(f"reveal x >= {k} to r; " for k in cuts)
+        # A match below 0 exists even on the machine. A match above
+        # the maximum signed input exists only over mathematical Int.
+        policy = rules + f" assume secret || x < 0 || (x >= 1 && x < {limit}) || x > {limit};"
+        self.invoke(policy, src, math=True)
+        self.assertIn("DENY r | preserve", self.invoke(policy, src, 1))
+
+    def test_irregular_width_orders_intervals_and_keeps_ties(self):
+        prefix = "input x: Int; input y: Int; "
+        rules = prefix + ("assume x >= 0 && x < 40; observer r budget 4; "
+                          "allow r x; allow r y;")
+        src = prefix + "".join(f"reveal x >= {5*i + i%2} to r; " for i in range(24))
+        self.new_session(rules)
+        # Eight reachable intervals. Break ties with the flag on y.
+        both = src + "reveal y >= 1 to r;"
+        self.assertIn("step=16 proposed=16", self.propose(both, measure=True))
+        self.assertIn("17 distinct transcripts", self.invoke(
+            rules.replace("x < 40", "x <= 40"), both, 1))
+
     def test_regular_cuts_count_bands_across_duplicates_and_complements(self):
         prefix = "input x: Int; "
         rules = prefix + "assume x >= 0 && x < 80; observer r budget 4; allow r x;"
