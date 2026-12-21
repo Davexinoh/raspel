@@ -5,6 +5,10 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+[features]
+# Synthetic diagnostics only. Keep detailed worker failures out of normal builds.
+worker-diagnostics = []
+
 [dependencies]
 wasmi = { version = "=2.0.6", default-features = false, features = ["std", "stable", "validate", "portable-dispatch"] }
 wasmi_core = { version = "=2.0.6", default-features = false }

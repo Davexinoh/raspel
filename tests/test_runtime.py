@@ -679,6 +679,37 @@ class Runtime(unittest.TestCase):
                   EFFECTS / "temperature.rpl", self.d, data=data)
         return peer, path
 
+    @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists(),
+                         "requires macOS sandbox-exec")
+    def test_effect_worker_failure_before_run_and_commit_never_sends_or_charges(self):
+        peer, _ = self.effect_init("wasm-process")
+        grant = ("--grant", "alarm")
+        src = EFFECTS / "alarm.ras"
+        for command in ("run", "commit"):
+            if command == "commit":
+                self.call("prepare", "first", src, *grant)
+            before = self.snapshot.read_bytes()
+            args = [command, self.d, "first"]
+            if command == "run":
+                args.append(src)
+            result = subprocess.run([
+                "/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny process-fork (with no-log))",
+                *self.cli, *args, *grant
+            ], capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 2, result)
+            self.assertIn(b"Wasm worker unavailable, failed or timed out", result.stderr)
+            self.assertEqual(result.stdout, b"")
+            self.assertEqual(self.snapshot.read_bytes(), before)
+            self.assertIn("charged=0 limit=2", self.call("status"))
+            with self.assertRaises(BlockingIOError):
+                peer.recv(32)
+        self.call("commit", "first", *grant, env=self.offline)
+        self.call("commit", "first", *grant, env=self.offline)
+        self.assertEqual(peer.recv(32), b"\x02")
+        with self.assertRaises(BlockingIOError):
+            peer.recv(32)
+        self.assertIn("charged=1 limit=2", self.call("status"))
+
     def test_effect_replay_compaction_quota_and_shared_history(self):
         peer, _ = self.effect_init("wasm-process" if sys.platform == "darwin" else "wasm")
         src = EFFECTS / "alarm.ras"

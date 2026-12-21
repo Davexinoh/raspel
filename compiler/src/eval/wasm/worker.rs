@@ -37,8 +37,17 @@ pub(super) fn exchange(bytes: &[u8], args: &[Val], out: &mut [Val]) -> Result<()
     let mut cmd = Command::new(exe);
     cmd.arg("__raspel_worker_v1");
     let mut reply = vec![0; REPLY.len() + out.len() * 8];
-    transport::run(&mut cmd, &frame, &mut reply, TIMEOUT)
-        .map_err(|_| "Wasm worker unavailable, failed or timed out")?;
+    if let Err(error) = transport::run(&mut cmd, &frame, &mut reply, TIMEOUT) {
+        // Only synthetic diagnostics may distinguish failures after a
+        // request. Never forward a child message, frame or exit code.
+        #[cfg(feature = "worker-diagnostics")]
+        return Err(format!("Wasm worker failure: {error}"));
+        #[cfg(not(feature = "worker-diagnostics"))]
+        {
+            let _ = error;
+            return Err("Wasm worker unavailable, failed or timed out".into());
+        }
+    }
     if !reply.starts_with(REPLY) {
         return Err("invalid Wasm worker response".into());
     }

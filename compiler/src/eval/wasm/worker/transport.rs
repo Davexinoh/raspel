@@ -67,6 +67,7 @@ fn communicate(
     request: &[u8],
     reply: &mut [u8],
     deadline: Instant,
+    stage: &mut &'static str,
 ) -> io::Result<()> {
     let mut tx = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
     let mut rx = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
@@ -85,10 +86,12 @@ fn communicate(
         Ok(())
     };
     let mut ready = [0; READY.len()];
+    *stage = "readiness";
     receive(&mut ready)?;
     if &ready != READY {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    *stage = "request";
     let mut src = request;
     while !src.is_empty() {
         let n = transfer(tx.as_raw_fd(), libc::POLLOUT, deadline, || tx.write(src))?;
@@ -98,10 +101,13 @@ fn communicate(
         src = &src[n..];
     }
     drop(tx);
+    *stage = "reply";
     receive(reply)?;
+    *stage = "end-of-stream";
     if read(&mut [0])? != 0 {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    *stage = "exit";
     loop {
         let left = remaining(deadline)?;
         if let Some(status) = child.try_wait()? {
@@ -113,6 +119,13 @@ fn communicate(
         }
         std::thread::sleep(left.min(Duration::from_millis(1)));
     }
+}
+
+// Retain only a supervisor-defined stage and an OS error category.
+// Raw OS errors can include paths. The child controls its own bytes.
+fn failure(stage: &'static str, error: io::Error) -> io::Error {
+    let kind = error.kind();
+    io::Error::new(kind, format!("{stage} {kind:?}"))
 }
 
 pub(super) fn run(
@@ -127,13 +140,21 @@ pub(super) fn run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()?;
-    let result = communicate(&mut child, request, reply, Instant::now() + timeout);
+        .spawn()
+        .map_err(|e| failure("spawn", e))?;
+    let mut stage = "pipes";
+    let result = communicate(
+        &mut child,
+        request,
+        reply,
+        Instant::now() + timeout,
+        &mut stage,
+    );
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
     }
-    result
+    result.map_err(|e| failure(stage, e))
 }
 
 #[cfg(test)]
@@ -156,32 +177,47 @@ mod tests {
             peer("printf RDY1; read x; printf OK01", b"test\n", 2000).unwrap(),
             *b"OK01"
         );
-        for script in [
-            "printf BAD1OK01",
-            "printf RDY1OK",
-            "printf RDY1OK01X",
-            "printf RDY1OK01; exit 1",
-            "exit 0",
+        for (script, expected) in [
+            ("printf BAD1OK01", "readiness InvalidData"),
+            ("printf RDY1OK", "reply UnexpectedEof"),
+            ("printf RDY1OK01X", "end-of-stream InvalidData"),
+            ("printf RDY1OK01; exit 1", "exit InvalidData"),
+            ("exit 0", "readiness UnexpectedEof"),
         ] {
-            assert!(peer(script, b"", 2000).is_err(), "{script}");
+            assert_eq!(peer(script, b"", 2000).unwrap_err().to_string(), expected);
         }
     }
 
     #[test]
+    fn diagnostics_exclude_paths_and_request_data() {
+        let mut cmd = Command::new("/nonexistent/raspel-private-path");
+        let error = run(
+            &mut cmd,
+            b"private-frame",
+            &mut [0; 4],
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "spawn NotFound");
+    }
+
+    #[test]
     fn deadline_covers_startup_backpressure_reply_and_exit() {
-        for script in [
-            "kill -STOP $$",
-            "printf RDY1; kill -STOP $$",
-            "printf RDY1; read x; kill -STOP $$",
-            "printf RDY1OK01; exec 1>&-; kill -STOP $$",
+        for (script, stage) in [
+            ("kill -STOP $$", "readiness"),
+            ("printf RDY1; kill -STOP $$", "request"),
+            ("printf RDY1; read x; kill -STOP $$", "reply"),
+            ("printf RDY1OK01; kill -STOP $$", "end-of-stream"),
+            ("printf RDY1OK01; exec 1>&-; kill -STOP $$", "exit"),
         ] {
-            let req = if script == "printf RDY1; kill -STOP $$" {
+            let req = if stage == "request" {
                 vec![1; 132_000]
             } else {
                 vec![]
             };
             let error = peer(script, &req, 150).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{script}");
+            assert_eq!(error.to_string(), format!("{stage} TimedOut"));
         }
     }
 }

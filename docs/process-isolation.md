@@ -86,6 +86,22 @@ The supervisor uses nonblocking pipes and one three-second deadline after spawn 
 
 The deadline does not bound process creation, kernel cleanup, host compilation, proof search or total command latency. The worker has no hard resident-memory quota. Guest linear memory is forbidden, but the engine still allocates native memory. There is no protection here against a malicious operator, OS compromise, rollback, privileged inspection or physical side channels. Inputs and mailboxes remain plaintext.
 
+### Diagnosing a failed exchange
+
+Normal builds deliberately collapse transport failures into one error. For **synthetic local tests only**, build a separate diagnostic executable. A separate target directory keeps it apart from the normal release binary.
+
+```sh
+scratch=$(mktemp -d)
+cargo build --locked --release --manifest-path compiler/Cargo.toml \
+  --features worker-diagnostics --target-dir "$scratch"
+python3 benchmarks/effects.py --backend wasm-process --samples 100 \
+  --cli "$scratch/release/raspelc" --json "$scratch/effects.json"
+```
+
+The supervisor records a fixed stage and an error category on failure. `spawn`, `pipes` and `readiness` precede transmission. `request`, `reply`, `end-of-stream` and `exit` distinguish transfer, truncated replies, extra data or missing EOF, and unsuccessful termination. A timeout identifies where the supervisor was waiting when its single deadline expired. An early EOF alone cannot identify the cause inside the worker.
+
+The diagnostic does not include paths, request or reply bytes, child stderr or exit codes. A faulty worker can influence the stage where it fails, so keep this feature off for private workloads. It leaves the protocol, deadlines, sandbox and admission checks unchanged. Do not retry effects automatically. Check the runtime state and receipt first.
+
 ## Try it
 
 On macOS with Rust 1.89+ and Z3 available via `PATH` or `RASPEL_Z3`, use synthetic inputs from the repository root.
