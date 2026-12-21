@@ -1,7 +1,13 @@
 //! A sufficient width bound for a tuple of observed values, conditional
 //! on a scope's baseline. This does not change the actual trace or its order.
 use crate::{Program, Ty};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+#[derive(PartialEq, Eq, Hash)]
+enum LiteralTest {
+    Point(usize), // Value number of an exact typed literal.
+    Cut(i128),    // Boundary between integers below this value and the rest.
+}
 
 pub(crate) struct Values {
     // First register with the same typed operation and operand values.
@@ -26,23 +32,30 @@ impl Values {
         self.representative[id]
     }
 
-    // Only literal cut points are fixed independently of the world. Two
-    // predicates comparing x with unrelated private inputs can vary freely.
-    fn cut_source(&self, program: &Program, id: usize) -> Option<usize> {
+    // Group tests only when the other operand is a fixed literal.
+    // This identifies partitions for counting, never interchangeable values.
+    fn literal_test(&self, program: &Program, id: usize) -> Option<(usize, LiteralTest)> {
         let inst = &program.code[id];
-        if !matches!(inst.op.as_str(), "<" | "<=" | ">" | ">=") {
-            return None;
-        }
         let [a, b] = *inst.args.as_slice() else {
             return None;
         };
-        if program.code[a].op.starts_with("const ") {
-            Some(self.representative[b])
-        } else if program.code[b].op.starts_with("const ") {
-            Some(self.representative[a])
+        let (source, literal, reversed) = if program.code[a].op.starts_with("const ") {
+            (b, a, true)
         } else {
-            None
-        }
+            (a, b, false)
+        };
+        let raw = program.code[literal].op.strip_prefix("const ")?;
+        let test = match inst.op.as_str() {
+            "==" | "!=" => LiteralTest::Point(self.number(literal)),
+            op @ ("<" | "<=" | ">" | ">=") => {
+                // x > k and x <= k split at k+1. Reversing the operands
+                // interchanges the two cases. Widen before adding one.
+                let successor = matches!(op, ">" | "<=") ^ reversed;
+                LiteralTest::Cut(raw.parse::<i128>().ok()? + i128::from(successor))
+            }
+            _ => return None,
+        };
+        Some((self.number(source), test))
     }
 
     // Number of possible labels for a select after fixing the baseline
@@ -81,7 +94,7 @@ impl Values {
         // only if it cannot be reconstructed from the baseline, constants
         // and earlier paid values. Learning a result never marks its inputs.
         let mut bits = 0u64;
-        let mut cuts = HashMap::<usize, usize>::new();
+        let mut tests = HashMap::<usize, HashSet<LiteralTest>>::new();
         for (id, inst) in program.code.iter().enumerate() {
             if id != class[id] || sizes[id] == Some(1) {
                 continue;
@@ -98,14 +111,13 @@ impl Values {
             }
             if requested[id] {
                 let cost = match inst.ty {
-                    Ty::Bool => match self.cut_source(program, id) {
-                        Some(source) => {
-                            // m single-transition comparisons of one integer
-                            // have at most m+1 joint answers. The rounded bit
-                            // cost increases at m = 1, 2, 4, 8, ...
-                            let m = cuts.entry(source).or_default();
-                            *m += 1;
-                            u64::from(m.is_power_of_two())
+                    Ty::Bool => match self.literal_test(program, id) {
+                        Some((source, test)) => {
+                            // m ordered cuts yield at most m+1 patterns.
+                            // Isolating a point adds at most one pattern.
+                            // ceil(log2(n+1)) grows at n = 1, 2, 4, ...
+                            let group = tests.entry(source).or_default();
+                            u64::from(group.insert(test) && group.len().is_power_of_two())
                         }
                         None => 1,
                     },
@@ -233,7 +245,7 @@ mod tests {
         let values = Values::new(&graph);
         let ids: Vec<_> = graph.releases.iter().map(|r| r.reg).collect();
         assert_eq!(values.bits(&graph, &[], &ids[..6], true), 3);
-        assert_eq!(values.bits(&graph, &[], &ids, true), 6);
+        assert_eq!(values.bits(&graph, &[], &ids, true), 5);
         let mut rows = Vec::new();
         for x in -1..=10 {
             for y in -1..=10 {

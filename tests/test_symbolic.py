@@ -825,6 +825,43 @@ class Symbolic(unittest.TestCase):
         self.assertIn("INCONCLUSIVE", self.invoke(rules, raw, 2, math=True))
         self.assertIn("DENY r | authority", self.invoke(prefix + "observer r budget 5;", src, 1))
 
+    def test_point_comparisons_share_width_across_polarities(self):
+        for ty in ("Text", "Int"):
+            prefix = f"input x: {ty}; "
+            rules = prefix + "observer r budget 5; allow r x;"
+            src = prefix
+            for i in range(31):
+                literal = str(i) if ty == "Int" else f'"id{i}"'
+                src += f"reveal x == {literal} to r; reveal {literal} != x to r; "
+            result = self.invoke(rules, src, math=True)
+            self.assertIn("releases=62 | static bound <= 5 bits", result)
+            extra = "31" if ty == "Int" else '"id31"'
+            self.assertIn("INCONCLUSIVE", self.invoke(
+                rules, src + f"reveal x == {extra} to r;", 2, math=True))
+            self.assertIn("DENY r | budget", self.invoke(
+                rules.replace("budget 5", "budget 1"),
+                prefix + f"reveal x == {literal} to r; reveal x != {extra} to r;", 1))
+
+    def test_normalized_integer_cuts_preserve_label_and_boundary_semantics(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 1; allow r x;"
+        comparisons = ("x >= 4", "4 <= x", "x < 4", "4 > x",
+                       "x > 3", "3 < x", "x <= 3", "3 >= x")
+        src = prefix + "".join(f"reveal {expr} to r; " for expr in comparisons)
+        self.assertIn("static bound <= 1 bits", self.invoke(rules, src))
+        out = self.root / "opposite-cuts"
+        self.invoke(rules, src, output=out)
+        for x in (3, 4):
+            expected = [x >= 4, x >= 4, x < 4, x < 4, x > 3, x > 3, x <= 3, x <= 3]
+            actual = subprocess.check_output([out], input=f"{x}\n", text=True)
+            self.assertEqual(actual, "".join(f"r\t{str(v).lower()}\n" for v in expected))
+        # An equality test inside a cut can still split a class.
+        self.assertIn("DENY r | budget", self.invoke(rules, src + "reveal x == 4 to r;", 1))
+        limit = prefix + ("reveal x > 9223372036854775807 to r; "
+                          "reveal x >= 9223372036854775807 to r;")
+        self.invoke(rules, limit)
+        self.assertIn("DENY r | budget", self.invoke(rules, limit, 1, math=True))
+
     def test_threshold_width_respects_sources_and_literal_cut_points(self):
         example = ROOT / "examples/native"
         policy = (example / "bands.rpl").read_text()
