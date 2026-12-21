@@ -58,6 +58,10 @@ impl BoundProgram {
         &self.graph
     }
 
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
     pub fn into_parts(self) -> (Program, Policy) {
         (self.graph, self.policy)
     }

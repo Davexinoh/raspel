@@ -7,7 +7,7 @@ Start with the [use-case guide](../docs/use-cases.md) for build commands, sample
 | [Calendar, sensor and wallet](use-cases) | Compile three small programs and change the sample input to flip each decision. |
 | [Reserve](../apps/reserve/README.md) | Ask two shops for prices in a local browser. Watch the range of possible limits change. |
 | [Zcash wallet](zcash/README.md) | Run four off-chain requests against a synthetic allocation. No keys or network required. |
-| [Changing balances](../docs/changing-data.md) | Advance a [two-day wallet](transitions) and see a release blocked because of yesterday's answer. |
+| [Changing balances](../docs/bounded-memory.md) | Advance a [two-day wallet](transitions) and see a release blocked because of yesterday's answer. |
 | [Linked apps](session) | Compare age thresholds under a shared [policy](symbolic/eligibility.rpl). |
 | [Checkout](capabilities) | Give a program authority to check coverage and see why it cannot reveal loyalty. |
 | [Adaptive questions](adaptive) | A coach chooses a follow-up from a previous answer. Silence can carry information too. |

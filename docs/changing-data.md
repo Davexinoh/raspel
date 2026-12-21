@@ -4,6 +4,8 @@ A shop asks whether a wallet covers 2 units. Tomorrow, after a possible top-up, 
 
 The Rust runtime can check that inference before it sends the second answer. It binds each message to the state that produced it. An update changes the inputs while every recipient keeps the same history and budget.
 
+For a small finite domain, [bounded-memory checking](bounded-memory.md) runs the same wallet example without a solver. Use `./examples/transitions/demo.sh` after building the compiler. The following walkthrough uses the default symbolic backend.
+
 ## Try the two-day wallet
 
 Use synthetic inputs on a trusted Unix host with [Rust and Z3](alpha.md). The [policy](../examples/transitions/wallet.rpl) requires at least two possible balances for **each day** after every answer.

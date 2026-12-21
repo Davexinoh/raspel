@@ -11,6 +11,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 export const SITE_PAGES = {
   "docs/use-cases.md": "/docs/use-cases/",
   "docs/minimum-support.md": "/docs/minimum-support/",
+  "docs/bounded-memory.md": "/docs/bounded-memory/",
   "docs/changing-data.md": "/docs/changing-data/",
   "apps/reserve/README.md": "/docs/reserve/",
   "apps/reserve": "/docs/reserve/",

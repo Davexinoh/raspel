@@ -41,7 +41,7 @@ Use [preview](../compiler/README.md#preview-a-conversation) or [saved sessions](
 
 ## Follow a changing balance
 
-A shop asks whether a balance covers 2 units. After a top-up, asking about 3 would identify both balances for one possible pair of answers. Asking about 2 again passes and can give a different answer. [Run the two-day wallet](changing-data.md) and inspect the [transition rule](../examples/transitions/top-up.rpt).
+A shop asks whether a balance covers 2 units. After a top-up, asking about 3 would identify both balances for one possible pair of answers. Asking about 2 again passes and can give a different answer. After the Rust build, run `./examples/transitions/demo.sh`. [Check the compact proof](bounded-memory.md) or [run the two-day wallet step by step](changing-data.md) and inspect the [transition rule](../examples/transitions/top-up.rpt).
 
 ## Try a local demo
 

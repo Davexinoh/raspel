@@ -37,6 +37,8 @@ export const DOCS: DocEntry[] = [
     summary: "Prepare, commit and read verified releases on fixed inputs." },
   { slug: "changing-data", file: "docs/changing-data.md", supplement: "05", title: "Changing data", group: "Design notes",
     summary: "Advance a balance while protecting both its old and new values against the full history." },
+  { slug: "bounded-memory", file: "docs/bounded-memory.md", supplement: "05", title: "Bounded memory", group: "Design notes",
+    summary: "Summarize past disclosures on small domains and check the next answer without replaying the history." },
   { slug: "persistent-specialization", file: "docs/persistent-specialization.md", supplement: "05", title: "Persistent specialization", group: "Design notes",
     summary: "Reuse proven disclosure history across runs in the Rust runtime." },
   { slug: "capabilities", file: "docs/capabilities.md", note: "06", title: "Capabilities", group: "Design notes",

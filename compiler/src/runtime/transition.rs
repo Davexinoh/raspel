@@ -11,6 +11,7 @@ use std::{collections::HashSet, io, path::Path};
 #[derive(Clone, PartialEq)]
 pub(super) struct Timeline {
     pub edge: String,
+    pub summary: Option<String>,
     pub epoch: usize,
 }
 
@@ -176,6 +177,11 @@ fn path(rules: &str, edge: &str, epoch: usize, targets: Targets) -> Result<PathP
     })
 }
 
+pub(super) fn pair(rules: &str, edge: &str) -> Result<(Program, Policy)> {
+    let proof = path(rules, edge, 1, Targets::All)?;
+    Ok((proof.graph, proof.contract))
+}
+
 impl Timeline {
     pub(super) fn new(rules: &str, edge: String, base: (&Program, &Policy)) -> Result<Self> {
         if base.1.inputs.is_empty() {
@@ -187,7 +193,11 @@ impl Timeline {
         if !symbolic::total_transition(base, (&graph, &contract))? {
             return Err("transition is not total over the policy domain".into());
         }
-        Ok(Self { edge, epoch: 0 })
+        Ok(Self {
+            edge,
+            epoch: 0,
+            summary: None,
+        })
     }
 
     fn history(&self, basis: &Basis, targets: Targets) -> Result<PathProof> {
@@ -214,7 +224,7 @@ impl Timeline {
 pub(super) fn advance(dir: &Path, expected: usize) -> Result<bool> {
     let inputs = io::read_to_string(io::stdin()).map_err(|_| "expected UTF-8 input")?;
     let (basis, needs_proof) = {
-        let (_lock, state) = load(dir)?;
+        let (_lock, mut state) = load(dir)?;
         let timeline = state
             .timeline
             .as_ref()
@@ -226,6 +236,23 @@ pub(super) fn advance(dir: &Path, expected: usize) -> Result<bool> {
             graph, contract, ..
         } = path(&state.rules, &timeline.edge, 1, Targets::Successor)?;
         eval::validate_pair(&graph, &contract, &state.inputs, &inputs)?;
+        if let Some(saved) = &timeline.summary {
+            let Some(summary) = super::bounded::advance(saved, &state.rules, &graph, &contract)?
+            else {
+                eprintln!("DENIED | no transition committed");
+                return Ok(false);
+            };
+            let epoch = expected.checked_add(1).ok_or("epoch overflow")?;
+            state.timeline = Some(Timeline {
+                edge: timeline.edge.clone(),
+                epoch,
+                summary: Some(summary),
+            });
+            state.inputs = inputs;
+            state.save(dir)?;
+            eprintln!("ADVANCED | epoch={epoch}");
+            return Ok(true);
+        }
         // The two-row transfer test depends only on the pinned edge
         // and schema. No path construction if every target transfers.
         let pending = contract

@@ -1,6 +1,7 @@
 //! Local reference monitor. The caller is a trusted host. Untrusted Raspel
 //! source has no filesystem or transport operations. Only read emits stdout payloads.
 //! A host-bound datagram is attempted only after a durable reservation.
+pub(crate) mod bounded;
 mod effects;
 mod transition;
 use super::{
@@ -20,6 +21,7 @@ use std::{
 
 use transition::Timeline;
 
+const BOUNDED: &str = "raspel-runtime-v5-bounded1";
 const EVOLVING: &str = "raspel-runtime-v4-transition1";
 const EFFECTS: &str = "raspel-runtime-v3-effects1";
 const STATE: &str = "state.rruntime";
@@ -97,8 +99,16 @@ impl State {
             writeln!(out, "{EFFECTS}")?;
         }
         if let Some(t) = &self.timeline {
-            writeln!(out, "{EVOLVING}\n{}", t.epoch)?;
+            let header = if t.summary.is_some() {
+                BOUNDED
+            } else {
+                EVOLVING
+            };
+            writeln!(out, "{header}\n{}", t.epoch)?;
             frame(out, &t.edge)?;
+            if let Some(summary) = &t.summary {
+                frame(out, summary)?;
+            }
         } else {
             writeln!(out, "{version}")?;
         }
@@ -142,19 +152,24 @@ impl State {
         let header = r.line()?;
         let external = header == EFFECTS;
         let version = if external { r.line()? } else { header };
-        if external && matches!(version, LEGACY | EVOLVING) {
+        if external && matches!(version, LEGACY | EVOLVING | BOUNDED) {
             return Err(invalid());
         }
         let backend = match version {
-            MAGIC | LEGACY | EVOLVING => Backend::Rust,
+            MAGIC | LEGACY | EVOLVING | BOUNDED => Backend::Rust,
             WASM => Backend::Wasm,
             PROCESS => Backend::WasmProcess,
             _ => return Err(invalid()),
         };
-        let timeline = if version == EVOLVING {
+        let timeline = if matches!(version, EVOLVING | BOUNDED) {
             Some(Timeline {
                 epoch: r.number()?,
                 edge: r.text()?,
+                summary: if version == BOUNDED {
+                    Some(r.text()?)
+                } else {
+                    None
+                },
             })
         } else {
             None
@@ -425,6 +440,35 @@ fn submit(
                 return Ok(false);
             }
         }
+        // Bounded admission is local and runs under the publication lock.
+        // Recompute a prepared change at commit after validating its epoch,
+        // generation and grants. No draft summary is visible before commit.
+        if let Some(saved) = state.timeline.as_ref().and_then(|t| t.summary.as_ref()) {
+            if prepare && prior.is_some() {
+                eprintln!("ALREADY PREPARED {id}");
+                return Ok(true);
+            }
+            let Some(next) = bounded::release(saved, bound.graph(), bound.policy())? else {
+                eprintln!("DENIED | no release committed");
+                return Ok(false);
+            };
+            let op = Operation {
+                epoch: state.epoch(),
+                id: id.into(),
+                source: src.to_owned(),
+                at: state.generation(),
+                keep: next != *saved,
+                mail: None,
+                receipt: None,
+            };
+            if let Some(i) = prior {
+                state.ops.remove(i);
+            }
+            if !prepare {
+                state.timeline.as_mut().unwrap().summary = Some(next);
+            }
+            return state.publish(dir, op, prepare, bound, None);
+        }
         if let Some(i) = prior {
             if prepare {
                 eprintln!("ALREADY PREPARED {id}");
@@ -506,15 +550,20 @@ fn init(
     backend: Backend,
     sockets: Vec<(String, String)>,
     edge: Option<String>,
+    bounded: bool,
 ) -> Result<bool> {
     let rules = read(policy_path)?;
     let (graph, contract) = policy::parse(&rules)?;
     if strict && !contract.requires_grants() {
         return Err("expected at least one capability in the runtime policy".into());
     }
+    if bounded && edge.is_none() {
+        return Err("--bounded requires --transition".into());
+    }
     // An absolute floor must already hold before the first operation.
     // Check every possible baseline without reading a concrete input.
-    if (edge.is_some() || contract.scopes.iter().any(|s| !s.minimums.is_empty()))
+    if !bounded
+        && (edge.is_some() || contract.scopes.iter().any(|s| !s.minimums.is_empty()))
         && !super::symbolic::verify(&graph, &contract, false, false)?
     {
         eprintln!("DENIED | minimum not met at baseline");
@@ -527,7 +576,19 @@ fn init(
         {
             return Err("transitions require the Rust mailbox runtime".into());
         }
-        Some(Timeline::new(&rules, edge, (&graph, &contract))?)
+        if bounded {
+            let Some(summary) = bounded::init(&rules, &edge)? else {
+                eprintln!("DENIED | minimum not met at baseline");
+                return Ok(false);
+            };
+            Some(Timeline {
+                edge,
+                epoch: 0,
+                summary: Some(summary),
+            })
+        } else {
+            Some(Timeline::new(&rules, edge, (&graph, &contract))?)
+        }
     } else {
         None
     };
@@ -575,11 +636,16 @@ pub fn driver(args: &[String]) -> Result<bool> {
             let mut backend = None;
             let mut sockets = vec![];
             let mut edge = None;
+            let mut bounded = false;
             let mut rest = flags;
             while !rest.is_empty() {
                 match rest {
                     [flag, tail @ ..] if flag == "--require-capabilities" && !strict => {
                         strict = true;
+                        rest = tail;
+                    }
+                    [flag, tail @ ..] if flag == "--bounded" && !bounded => {
+                        bounded = true;
                         rest = tail;
                     }
                     [flag, path, tail @ ..] if flag == "--transition" && edge.is_none() => {
@@ -609,6 +675,7 @@ pub fn driver(args: &[String]) -> Result<bool> {
                 backend.unwrap_or(Backend::Rust),
                 sockets,
                 edge,
+                bounded,
             );
         }
     }
@@ -672,6 +739,14 @@ pub fn driver(args: &[String]) -> Result<bool> {
             let stale = state.ops.len() - generation - prepared - blocked;
             eprintln!("RUNTIME | committed={generation} prepared={prepared} stale={stale} blocked={blocked} revoked={} backend={}",state.revoked.len(), state.backend.name());
             if let Some(t) = &state.timeline {
+                if let Some(summary) = &t.summary {
+                    eprintln!(
+                        "TIMELINE | epoch={} bounded proof_bytes={}",
+                        t.epoch,
+                        summary.len()
+                    );
+                    return Ok(true);
+                }
                 let retained = state
                     .ops
                     .iter()

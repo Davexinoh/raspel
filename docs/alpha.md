@@ -4,6 +4,8 @@ Build the Rust compiler, compile a Raspel program and check what two apps can le
 
 [Browse the use cases](use-cases.md) for runnable examples, including a calendar agent, a sensor, Reserve and a synthetic Zcash wallet. [Changing data](changing-data.md) walks through an update that keeps earlier disclosures in scope.
 
+For a first demo with Rust and Cargo alone, [try the two-day wallet](bounded-memory.md#try-it-locally). It checks joint answers across a balance update.
+
 ## Build and test from source
 
 Install Rust 1.89+ with Cargo, a system linker and the Z3 command-line solver. On macOS use Xcode Command Line Tools and `brew install z3`. On Ubuntu install `build-essential` and `z3` alongside Rust.

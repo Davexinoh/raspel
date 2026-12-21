@@ -1,6 +1,6 @@
 //! Persistent symbolic analysis of a fixed sequence of deterministic programs.
 //! The session belongs to the trusted checker. It contains source, never runtime inputs.
-use super::{parser, policy, read, storage, symbolic, Program, Result, USAGE};
+use super::{parser, policy, read, runtime::bounded, storage, symbolic, Program, Result, USAGE};
 use std::{
     fs,
     io::{self, Write},
@@ -190,12 +190,43 @@ fn init(policy: &str, dir: &Path, math_int: bool) -> Result<bool> {
     Ok(true)
 }
 
-fn visit(dir: &Path, proposal: Option<String>, measure: bool) -> Result<bool> {
+fn init_bounded(rules: &str, edge: &str, dir: &Path) -> Result<bool> {
+    let Some(checker) = bounded::Session::new(read(rules)?, read(edge)?)? else {
+        println!("REJECTED | minimum not met at baseline");
+        return Ok(false);
+    };
+    let _lock =
+        storage::create(dir).map_err(|e| format!("session requires a new directory: {e}"))?;
+    checker.save(dir, STATE)?;
+    checker.report()?;
+    Ok(true)
+}
+
+fn visit(dir: &Path, proposal: Option<String>, measure: bool, advance: bool) -> Result<bool> {
     // The lock has its own stable inode. Hold it across read, verification and
     // atomic replacement, so concurrent writers cannot both spend the same budget.
     let _lock = storage::lock(dir).map_err(|e| format!("cannot open session: {e}"))?;
     let data =
         fs::read_to_string(dir.join(STATE)).map_err(|e| format!("cannot read session: {e}"))?;
+    if data.lines().next() == Some(bounded::MAGIC) {
+        if measure {
+            return Err("--measure requires a symbolic session".into());
+        }
+        let mut checker = bounded::Session::decode(&data)?;
+        if advance || proposal.is_some() {
+            if !checker.step(proposal.as_deref())? {
+                println!("REJECTED | state unchanged");
+                return Ok(false);
+            }
+            checker.save(dir, STATE)?;
+            println!("COMMITTED");
+        }
+        checker.report()?;
+        return Ok(true);
+    }
+    if advance {
+        return Err("advance requires a bounded temporal session".into());
+    }
     let mut history = History::decode(&data)?;
     let (allowed, keep) = history.check(proposal.as_deref(), measure)?;
     if !allowed {
@@ -257,12 +288,18 @@ pub(super) fn preview(args: &[String]) -> Result<bool> {
 
 pub fn driver(args: &[String]) -> Result<bool> {
     match args {
+        [cmd, flag, t, edge, p, d]
+            if cmd == "init" && flag == "--bounded" && t == "--transition" =>
+        {
+            init_bounded(p, edge, Path::new(d))
+        }
+        [cmd, d] if cmd == "advance" => visit(Path::new(d), None, false, true),
         [cmd, p, d] if cmd == "init" => init(p, Path::new(d), false),
         [cmd, flag, p, d] if cmd == "init" && flag == "--math-int" => init(p, Path::new(d), true),
-        [cmd, d] if cmd == "status" => visit(Path::new(d), None, false),
-        [cmd, d, s] if cmd == "step" => visit(Path::new(d), Some(read(s)?), false),
+        [cmd, d] if cmd == "status" => visit(Path::new(d), None, false, false),
+        [cmd, d, s] if cmd == "step" => visit(Path::new(d), Some(read(s)?), false, false),
         [cmd, flag, d, s] if cmd == "step" && flag == "--measure" => {
-            visit(Path::new(d), Some(read(s)?), true)
+            visit(Path::new(d), Some(read(s)?), true, false)
         }
         _ => Err(USAGE.into()),
     }

@@ -617,10 +617,12 @@ const USAGE: &str = "usage: raspelc prove [--math-int] POLICY.rpl PROGRAM.ras
        raspelc llvm [--no-rewrite | --specialize-known] POLICY.rpl PROGRAM.ras -o OUTPUT.ll
        raspelc preview POLICY.rpl PROGRAM.ras ...
        raspelc session init [--math-int] POLICY.rpl NEW_DIR
+       raspelc session init --bounded --transition EDGE.rpt POLICY.rpl NEW_DIR
+       raspelc session advance DIR
        raspelc session step [--measure] DIR PROGRAM.ras
        raspelc session status DIR
        raspelc runtime init [--backend rust|wasm|wasm-process] [--require-capabilities] [--socket NAME PATH]... POLICY.rpl NEW_DIR < INPUTS
-       raspelc runtime init --transition EDGE.rpt [--require-capabilities] POLICY.rpl NEW_DIR < INPUTS
+       raspelc runtime init [--bounded] --transition EDGE.rpt [--require-capabilities] POLICY.rpl NEW_DIR < INPUTS
        raspelc runtime advance DIR EXPECTED_EPOCH < INPUTS
        raspelc runtime run DIR ID PROGRAM.ras [--specialize-known] [--grant NAME]...
        raspelc runtime prepare DIR ID PROGRAM.ras [--grant NAME]...

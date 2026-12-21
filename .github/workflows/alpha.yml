@@ -46,6 +46,11 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_language.py' -v
           python3 -m unittest discover -s tests -p 'test_retain.py' -v
           python3 -m unittest discover -s tests -p 'test_transitions.py' -v
+          python3 -m unittest discover -s tests -p 'test_bounded.py' -v
+      - name: Check bounded temporal disclosure without a solver
+        run: |
+          ./examples/transitions/demo.sh
+          python3 benchmarks/bounded.py --bits 8
       - name: Check synthetic wallet disclosure
         run: ./examples/zcash/demo.sh
       - name: Exercise Reserve with the release compiler
