@@ -4,6 +4,7 @@ use super::{signed_predicate, Program, Slot, Ty};
 use std::fmt::Write;
 
 const BLOCK: usize = 32;
+const MIN_WIDTH: usize = 8;
 
 #[derive(Clone, Copy)]
 enum Pattern {
@@ -46,27 +47,23 @@ fn threshold(
     Some((numbers[source], pred, value))
 }
 
-// Count complete blocks that translate the first block by a common
-// signed delta. A rejected start compares fewer than two blocks.
-fn translated(cuts: &[i64]) -> Option<(usize, i64)> {
-    let delta = cuts[BLOCK].checked_sub(cuts[0])?;
+// A fixed difference between corresponding lanes of adjacent blocks
+// implies by induction that cut[i * width + j] = cut[j] + i * delta.
+// Return the length of the matching prefix, including a partial block.
+fn translated(cuts: &[i64], width: usize) -> Option<(usize, i64)> {
+    debug_assert!((MIN_WIDTH..=BLOCK).contains(&width));
+    let delta = cuts.get(width)?.checked_sub(cuts[0])?;
     if delta == 0 {
         return None;
     }
-    let first = &cuts[..BLOCK];
-    let mut len = BLOCK;
-    for block in cuts[BLOCK..].chunks_exact(BLOCK) {
-        let offset = i128::from(delta) * (len / BLOCK) as i128;
-        if block
-            .iter()
-            .zip(first)
-            .any(|(&x, &k)| i128::from(x) != i128::from(k) + offset)
-        {
+    let mut len = width;
+    for (&prev, &next) in cuts.iter().zip(&cuts[width..]) {
+        if next.checked_sub(prev) != Some(delta) {
             break;
         }
-        len += BLOCK;
+        len += 1;
     }
-    (len >= 2 * BLOCK).then_some((len, delta))
+    (len >= 2 * width).then_some((len, delta))
 }
 
 fn table_bits(cuts: &[i64]) -> usize {
@@ -81,24 +78,52 @@ fn table_bits(cuts: &[i64]) -> usize {
 }
 
 // Split only where the store emitter can pack an entire repeated
-// value. Short ties are ordinary table entries, including at a block
+// value. Short ties remain in the sequence even across a block
 // boundary. Round each independent span down to complete blocks.
-fn tables(cuts: &[i64], base: usize, source: usize, predicate: &'static str, runs: &mut Vec<Run>) {
+fn remaining_runs(
+    cuts: &[i64],
+    base: usize,
+    source: usize,
+    predicate: &'static str,
+    runs: &mut Vec<Run>,
+) {
     let mut emit = |start: usize, end: usize| {
-        let len = (end - start) / BLOCK * BLOCK;
-        if len >= 4 * BLOCK {
-            let values = &cuts[start..start + len];
-            runs.push(Run {
-                start: base + start,
-                end: base + start + len,
-                source,
-                predicate,
-                cuts: values.to_vec(),
-                pattern: Pattern::Table {
-                    bits: table_bits(values),
-                },
-            });
+        let span = &cuts[start..end];
+        if span.len() < 4 * BLOCK {
+            return;
         }
+        // A period such as 17 never lines up with 32 lanes. Try a
+        // bounded set of narrower widths once per remaining span.
+        // Require every cut to match, including the scalar tail.
+        let candidate = (MIN_WIDTH..BLOCK).find_map(|width| {
+            let (len, delta) = translated(span, width)?;
+            (len == span.len()).then_some((width, delta))
+        });
+        let (len, values, pattern) = match candidate {
+            Some((width, delta)) => {
+                let len = span.len() / width * width;
+                (len, &span[..width], Pattern::Translated { delta })
+            }
+            None => {
+                let len = span.len() / BLOCK * BLOCK;
+                let values = &span[..len];
+                (
+                    len,
+                    values,
+                    Pattern::Table {
+                        bits: table_bits(values),
+                    },
+                )
+            }
+        };
+        runs.push(Run {
+            start: base + start,
+            end: base + start + len,
+            source,
+            predicate,
+            cuts: values.to_vec(),
+            pattern,
+        });
     };
     let mut start = 0;
     let mut pos = 0;
@@ -130,13 +155,14 @@ pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<
                 _ => break,
             }
         }
-        // Prefer translated blocks. Consider literal tables for the
+        // Prefer 32-lane translations. Consider narrower loops and tables for
         // unclaimed spans before, between and after them.
         let mut pending = 0;
         let mut i = 0;
         while cuts.len() - i >= 2 * BLOCK {
-            if let Some((len, delta)) = translated(&cuts[i..]) {
-                tables(
+            if let Some((len, delta)) = translated(&cuts[i..], BLOCK) {
+                let len = len / BLOCK * BLOCK;
+                remaining_runs(
                     &cuts[pending..i],
                     base + pending,
                     source,
@@ -157,7 +183,7 @@ pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<
                 i += 1;
             }
         }
-        tables(
+        remaining_runs(
             &cuts[pending..],
             base + pending,
             source,
@@ -194,7 +220,12 @@ bands{start}:
             writeln!(ir, "  %delta{start} = phi i64 [ 0, %begin{start} ], [ %advance{start}, %bands{start} ]").unwrap();
         }
         writeln!(ir, "  %base{start} = shl i64 %i{start}, 1").unwrap();
-        for (k, cut) in cuts[..BLOCK].iter().enumerate() {
+        let width = match pattern {
+            Pattern::Translated { .. } => cuts.len(),
+            Pattern::Table { .. } => BLOCK,
+        };
+        debug_assert!(len.is_multiple_of(width));
+        for (k, cut) in cuts[..width].iter().enumerate() {
             let id = start + k;
             let word = 2 * id;
             match pattern {
@@ -240,7 +271,7 @@ bands{start}:
         }
         writeln!(
             ir,
-            "  %next{start} = add i64 %i{start}, {BLOCK}
+            "  %next{start} = add i64 %i{start}, {width}
   %done{start} = icmp eq i64 %next{start}, {len}
   br i1 %done{start}, label %tail{start}, label %bands{start}, !llvm.loop !{metadata}
 tail{start}:"
@@ -280,5 +311,33 @@ pub(super) fn definitions(ir: &mut String, runs: &[Run]) {
         }
         let id = run.start + 3;
         writeln!(ir, "!{id} = distinct !{{!{id}, !0, !1, !2}}").unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translations_check_every_difference_and_reject_wraparound() {
+        for width in MIN_WIDTH..=BLOCK {
+            for delta in [-101_i64, 101] {
+                let mut cuts: Vec<_> = (0..5 * width + 3)
+                    .map(|i| (i % width) as i64 * 13 + (i / width) as i64 * delta)
+                    .collect();
+                assert_eq!(translated(&cuts, width), Some((cuts.len(), delta)));
+                for i in width..cuts.len() {
+                    cuts[i] += 1;
+                    let expected = (i >= 2 * width).then_some((i, delta));
+                    assert_eq!(translated(&cuts, width), expected);
+                    cuts[i] -= 1;
+                }
+            }
+        }
+        let mut cuts = [i64::MAX; 2 * BLOCK];
+        cuts[BLOCK..].fill(i64::MIN);
+        assert_eq!(translated(&cuts, BLOCK), None);
+        cuts.reverse();
+        assert_eq!(translated(&cuts, BLOCK), None);
     }
 }

@@ -1439,14 +1439,55 @@ class Symbolic(unittest.TestCase):
         self.assertIn("fill0:", ir.read_text())
         self.assertIn("@cuts512 = private unnamed_addr constant [128 x i16]", ir.read_text())
 
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_periodic_runs_keep_direction_ties_and_scalar_tails(self):
+        prefix = "input x: Int; input y: Int; "
+        policy = prefix + "observer r budget 128; allow r x; allow r y;"
+        top = (1 << 63) - 1
+        # Both spans have a partial last block. The first has a tie
+        # in each period. The second starts at the signed maximum.
+        a = [17 * (i // 17) + max(0, i % 17 - 1) for i in range(171)]
+        b = [top - 41*i - i%31 for i in range(158)]
+        src = prefix + "".join(f"reveal {k} <= x to r; " for k in a)
+        src += f"reveal y to r when x >= {a[-1]}; "
+        src += "".join(f"reveal y < {k} to r; " for k in b)
+        ir, _ = self.native_artifact(policy, src, "periodic.ll", mode="llvm", rewrite=False)
+        text = ir.read_text()
+        self.assertNotIn("@cuts", text)
+        for start, width, length in ((0, 17, 170), (172, 31, 155)):
+            self.assertIn(f"%next{start} = add i64 %i{start}, {width}", text)
+            self.assertIn(f"icmp eq i64 %next{start}, {length}", text)
+        for rewrite in (False, True):
+            f, _ = self.kernel(policy, src, f"periodic{rewrite}", rewrite=rewrite)
+            for i in range(len(a)):
+                for d in (-1, 0, 1):
+                    x, y = a[i] + d, min(top, b[i % len(b)] + d)
+                    words = [w for k in a for w in (1, x >= k)]
+                    words.extend((x >= a[-1], y if x >= a[-1] else 0))
+                    words.extend(w for k in b for w in (1, y < k))
+                    self.assertEqual(f([x, y], 330, alias=True), words)
+
     def test_native_irregular_tables_share_a_source_with_translated_blocks(self):
         prefix = "input x: Int; "
         policy = prefix + "observer r budget 10; allow r x;"
         a = [i * 7 + i % 3 for i in range(129)]
         b = list(range(2000, 2064))
-        c = [3000 + i * 7 + i % 5 for i in range(130)]
-        src = prefix + "".join(f"reveal x < {k} to r; " for k in a + b + c)
-        ir, _ = self.native_artifact(policy, src, "mixed.ll", mode="llvm", rewrite=False)
+        c = [3000 + i * 7 + i % 5 for i in range(131)]
+
+        def program(cuts):
+            return prefix + "".join(f"reveal x < {k} to r; " for k in cuts)
+
+        # Periods 3 and 5 both qualify for narrower translated loops.
+        ir, _ = self.native_artifact(policy, program(a + b + c), "regular.ll",
+                                     mode="llvm", rewrite=False)
+        self.assertNotIn("@cuts", ir.read_text())
+        self.assertEqual(ir.read_text().count("!llvm.loop !"), 3)
+        # Break the final complete block on one side and the scalar
+        # tail on the other. Both must fall back to their exact tables.
+        a[125] += 1
+        c[-1] += 1
+        ir, _ = self.native_artifact(policy, program(a + b + c), "mixed.ll",
+                                     mode="llvm", rewrite=False)
         text = ir.read_text()
         self.assertIn("@cuts0 = private", text)
         self.assertIn("bands129:", text)
