@@ -116,6 +116,14 @@ struct Problem<'a> {
 }
 
 impl Problem<'_> {
+    fn closed_text(&self) -> bool {
+        !self
+            .policy
+            .inputs
+            .iter()
+            .any(|&r| self.program.code[r].ty == Ty::Text)
+    }
+
     // Exists a legal execution by default. In the support query, a third
     // execution is universally bound, including its SSA definitions.
     fn world(&self, w: usize, universal: bool) -> (String, Vec<String>) {
@@ -124,11 +132,7 @@ impl Problem<'_> {
         // Without Text inputs every possible string originates at a literal.
         // Assign IDs in register order, identically in every world (including
         // the universal preservation copy). Only equality and select use Text.
-        let closed_text = !self
-            .policy
-            .inputs
-            .iter()
-            .any(|&r| self.program.code[r].ty == Ty::Text);
+        let closed_text = self.closed_text();
         let mut labels = std::collections::HashMap::new();
         for (r, i) in self.program.code.iter().enumerate() {
             let name = reg(w, r);
@@ -251,6 +255,26 @@ impl Problem<'_> {
         }
     }
 
+    // Strict lexicographic order for scalar tuples with a solver order.
+    // On equality defer to the remaining suffix. An empty suffix never
+    // compares strictly. Build the nested expression in linear time.
+    fn ordered(&self, trace: &[usize], a: usize, b: usize) -> String {
+        let mut expr = String::new();
+        for &r in trace {
+            write!(expr, "(ite (= {} {}) ", reg(a, r), reg(b, r)).unwrap();
+        }
+        expr.push_str("false");
+        for &r in trace.iter().rev() {
+            let (left, right) = (reg(a, r), reg(b, r));
+            match self.program.code[r].ty {
+                Ty::Bool => write!(expr, " (and (not {left}) {right}))"),
+                Ty::Int | Ty::Text => write!(expr, " (< {left} {right}))"),
+            }
+            .unwrap();
+        }
+        expr
+    }
+
     // At least n distinct traces within a single cell of the given baseline.
     fn distinct_traces(
         &self,
@@ -260,10 +284,18 @@ impl Problem<'_> {
         witness: bool,
     ) -> Result<Option<String>> {
         let mut clauses = Vec::new();
+        // All copies share the same domain and agree on the baseline. Any
+        // witness can be permuted into strict order without losing a slot.
+        let ordered = n > 2
+            && (self.closed_text() || trace.iter().all(|&r| self.program.code[r].ty != Ty::Text));
         for w in 1..n {
             clauses.push(equal(base, 0, w));
-            for v in 0..w {
-                clauses.push(format!("(not {})", equal(trace, v, w)));
+            if ordered {
+                clauses.push(self.ordered(trace, w - 1, w));
+            } else {
+                for v in 0..w {
+                    clauses.push(format!("(not {})", equal(trace, v, w)));
+                }
             }
         }
         self.query(n, clauses, witness)

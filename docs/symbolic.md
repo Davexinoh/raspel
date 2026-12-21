@@ -55,6 +55,12 @@ $$
 
 **Equivalence.** Each satisfying assignment supplies N distinct labels in one baseline cell. Conversely, if a cell is too wide, select one representative for each of any N distinct labels. This proof holds even on an infinite input domain. The witness size depends on the permitted *output* count.
 
+**Removing permutation symmetry.** A witness is a set of executions. When the trace has a total solver order, the checker can require
+$T(x_1) <_{\mathrm{lex}} \cdots <_{\mathrm{lex}} T(x_N)$
+instead of every pairwise disequality. Any witness can be sorted because all its worlds obey the same domain and agree on the baseline. Conversely, a strict chain has distinct entries by transitivity. Sorting the worlds leaves the order of slots inside each trace intact.
+
+For $N>2$ the checker compares consecutive traces using false before true, ordinary integer order and the internal identifiers for closed text labels. On equal fields it proceeds to the next field. The full tuple includes presence flags and masked payloads. For two worlds or when a trace contains unrestricted Text it retains pairwise disequality. The ordering is solely a proof device and adds no ordering operation to the language.
+
 In the wallet example, `age >= 18` and `age >= 21` yield exactly three possible pairs at a fixed date. A one-bit cap therefore fails. One possible witness consists of the ages 0, 18 and 21. No actual wallet data enters the analysis.
 
 **Shortcut.** The checker computes two upper bounds inside each baseline cell. The first bounds the observed tuple. The second bounds the allowed facts, which determine the trace once authority has been proved. It uses the smaller result.
@@ -75,7 +81,7 @@ The [level indicator](../examples/native/bands.ras) emits sixteen flags. The [po
 
 For example, six releases of the same threshold predicate have a static upper bound of one bit. A five-bit cap would otherwise need 33 symbolic copies when the permission is a full integer. If the recipient already knows that integer, any deterministic function of it adds zero bits. These are sufficient bounds, not measurements of actual leakage.
 
-**Limits.** The exact query contains $N(N-1)/2$ trace comparisons. This implementation limits that expansion to 17 copies, covering budgets up to four bits when the shortcut does not apply. Larger unresolved queries are inconclusive, never successful. This construction is related to [bounded quantitative information-flow problems](https://arxiv.org/abs/1112.4237).
+**Limits.** The exact query uses $N-1$ ordered comparisons or $N(N-1)/2$ pairwise disequalities. This implementation limits that expansion to 17 copies, covering budgets up to four bits when the shortcut does not apply. Larger unresolved queries are inconclusive, never successful. This construction is related to [bounded quantitative information-flow problems](https://arxiv.org/abs/1112.4237).
 
 ### How releases compose
 

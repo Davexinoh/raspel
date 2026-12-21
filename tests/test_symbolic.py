@@ -238,6 +238,44 @@ class Symbolic(unittest.TestCase):
             self.assertIn("PASS " + scope, proof)
         self.assertEqual(counter.read_text().splitlines(), ["start"])
 
+    def test_ordered_exact_width_at_copy_limit(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 4; allow r x;"
+        src = prefix + "reveal x to r;"
+        for math in (True, False):
+            bounded = rules + "assume x >= 0 && x < 16;"
+            self.assertIn("17-copy budget proof", self.invoke(bounded, src, math=math))
+            # A witness necessarily includes negative values.
+            wide = rules + "assume x <= 1;"
+            result = self.invoke(wide, src, 1, math=math)
+            self.assertIn("17 distinct transcripts", result)
+            self.assertIn("case16_x", result)
+        self.new_session(rules + "assume x >= 0 && x < 16;")
+        self.assertIn("widths before=1 step=16 proposed=16", self.propose(src, measure=True))
+
+    def test_ordered_exact_width_preserves_ties_tags_and_baselines(self):
+        prefix = "input x: Int; input group: Bool; "
+        rules = prefix + ("assume x >= 0 && x <= 8; observer r budget 4; "
+                          "knows r group; allow r x;")
+        # The absent answer and the present zero have equal padding. The
+        # leading fields tie for several rows and the baseline must be fixed.
+        src = prefix + ('reveal group to r; reveal if x < 4 { "z" } else { "a" } to r; '
+                        'reveal x >= 6 to r; reveal x to r when x != 2;')
+        self.new_session(rules)
+        self.assertIn("widths before=1 step=9 proposed=9", self.propose(src, measure=True))
+        self.assertIn("9 distinct transcripts", self.invoke(
+            rules.replace("budget 4", "budget 3"), src, 1))
+        # Two tied prefixes can describe different sets of possible outputs.
+        # A four-bit observer can learn 16 classes per group, 32 in total.
+        rules = prefix + "assume x >= 0 && x < 16; observer r budget 4; knows r group; allow r x;"
+        self.invoke(rules, prefix + "reveal group to r; reveal x to r;")
+
+    def test_unrestricted_text_keeps_pairwise_distinctness(self):
+        rules = "input t: Text; observer r budget 1; allow r t;"
+        src = 'input t: Text; reveal t == "a" to r; reveal t to r;'
+        self.assertIn("3 distinct transcripts", self.invoke(rules, src, 1))
+        self.invoke(rules + ' assume t == "a" || t == "b";', src)
+
     def test_session_repeat_and_lifetime_width(self):
         self.new_session((ROOT / "examples/symbolic/eligibility.rpl").read_text(), math=True)
         files = ROOT / "examples/session"
