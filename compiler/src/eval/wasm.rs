@@ -21,7 +21,8 @@ use wasm_encoder::{
     CodeSection, ExportKind, ExportSection, Function, FunctionSection, Instruction as I, Module,
     TypeSection, ValType::I64,
 };
-use wasmi::{Config, Engine, Linker, Store, Val};
+use wasmi::{CompilationMode, Config, Engine, Linker, Store, Val};
+use wasmi_core::FuelCostsProvider;
 use wasmparser::{Operator as Op, Parser, Payload};
 
 const MAX_REGS: usize = 4096;
@@ -60,8 +61,41 @@ impl<'a> Atoms<'a> {
 
 struct Plan<'a> {
     bytes: Vec<u8>,
+    fuel: u64,
     args: Vec<usize>,
     atoms: Atoms<'a>,
+}
+
+// One audited, straight-line function in a fresh Wasmi 2.0.6 engine.
+// The default meter charges one unit per block and one per allowed
+// operator except End. Count while encoding so process mode needs no
+// guest parser or engine in the supervisor.
+struct Body {
+    code: Function,
+    execution: u64,
+}
+
+impl Body {
+    fn new(locals: u32) -> Self {
+        Self {
+            code: Function::new([(locals, I64)]),
+            execution: 1 + FuelCostsProvider::default().fuel_for_zeroed_locals(locals),
+        }
+    }
+
+    fn instruction(&mut self, op: &I<'_>) {
+        self.code.instruction(op);
+        self.execution += 1;
+    }
+
+    fn finish(mut self) -> (Function, u64) {
+        self.code.instruction(&I::End);
+        // Lazy translation charges the body (including local declarations
+        // and End), not the surrounding module or body length prefix.
+        let translation =
+            FuelCostsProvider::default().fuel_for_translating_bytes(self.code.byte_len() as u64);
+        (self.code, translation + self.execution)
+    }
 }
 
 fn count_uses(program: &Program, number: impl Fn(usize) -> usize) -> Vec<usize> {
@@ -158,7 +192,7 @@ fn module<'a>(
     funcs.function(0);
     let mut exports = ExportSection::new();
     exports.export(EXPORT, ExportKind::Func, 0);
-    let mut body = Function::new([(shared.len() as u32, I64)]);
+    let mut body = Body::new(shared.len() as u32);
     // Each shared definition is emitted once before its users. Single-use
     // definitions are emitted directly on the operand stack at their use.
     let mut stack = Emission::new(program, numbers, uses);
@@ -180,7 +214,7 @@ fn module<'a>(
             &mut body, program, numbers, &locals, &atoms, &mut stack, slot.reg,
         )?;
     }
-    body.instruction(&I::End);
+    let (body, fuel) = body.finish();
     let mut code = CodeSection::new();
     code.function(&body);
     let mut m = Module::new();
@@ -192,7 +226,12 @@ fn module<'a>(
     if bytes.len() > MAX_BYTES {
         return Err("Wasm byte limit exceeded".into());
     }
-    Ok(Plan { bytes, args, atoms })
+    Ok(Plan {
+        bytes,
+        fuel,
+        args,
+        atoms,
+    })
 }
 
 // Boolean values are canonical 0 or 1 at either width. Locals, select
@@ -324,7 +363,7 @@ impl Emission {
 // Iterative postorder keeps long chains of let bindings off the host call
 // stack. Each root leaves one i64 above any earlier arguments or outputs.
 fn emit(
-    body: &mut Function,
+    body: &mut Body,
     program: &Program,
     numbers: &[usize],
     locals: &[Option<u32>],
@@ -478,7 +517,9 @@ fn audit(bytes: &[u8]) -> Result<()> {
 fn compile(bytes: &[u8]) -> Result<(Engine, wasmi::Module)> {
     audit(bytes)?;
     let mut config = Config::default();
-    config.consume_fuel(true);
+    config
+        .compilation_mode(CompilationMode::LazyTranslation)
+        .consume_fuel(true);
     let engine = Engine::new(&config);
     let module = wasmi::Module::new(&engine, bytes).map_err(|_| "Wasm validation failed")?;
     if module.imports().next().is_some() {
@@ -506,6 +547,11 @@ fn invoke(bytes: &[u8], args: &[Val], outputs: &mut [Val], fuel: u64) -> Result<
 
 pub(super) fn preflight(program: &Program, backend: Backend) -> Result<()> {
     let plan = lower(program)?;
+    // Check only the selected encoding. Large literals may have made
+    // the discarded plain module too expensive. Keep the runtime meter.
+    if plan.fuel > FUEL {
+        return Err("Wasm fuel limit exceeded during preflight".into());
+    }
     if backend == Backend::WasmProcess {
         return worker::exchange(&plan.bytes, &[], &mut []);
     }
@@ -588,6 +634,30 @@ mod tests {
         assert!(invoke(&plan.bytes, &[Val::I64(0)], &mut out, 0).is_err());
         invoke(&plan.bytes, &[Val::I64(0)], &mut out, FUEL).unwrap();
         assert_eq!(out[1].i64(), Some(1));
+    }
+
+    #[test]
+    fn predicted_fuel_matches_a_fresh_engine_at_the_exact_boundary() {
+        // Cross the local-zeroing charge boundary and the one-byte
+        // function-length boundary. Include shared guards and select.
+        for count in [0, 1, 8, 9, 30] {
+            let mut src = String::from(
+                "input x: Int; input y: Int; input b: Bool;
+                 reveal if b { x } else { y } to r;
+                 reveal (!b || x < y) && x != 9223372036854775807 to r;",
+            );
+            for k in 0..count {
+                src.push_str(&format!("reveal x >= {k} to r; reveal x >= {k} to r;"));
+            }
+            let program = parser(&src).unwrap().program().unwrap();
+            let plan = lower(&program).unwrap();
+            let mut out = vec![Val::I64(0); 2 * program.releases.len()];
+            for b in [0, 1] {
+                let args = [Val::I64(i64::MIN), Val::I64(i64::MAX), Val::I64(b)];
+                invoke(&plan.bytes, &args, &mut out, plan.fuel).unwrap();
+                assert!(invoke(&plan.bytes, &args, &mut out, plan.fuel - 1).is_err());
+            }
+        }
     }
 
     #[test]

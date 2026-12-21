@@ -36,7 +36,7 @@ check exit and compare every word
 commit reference records and history together
 ```
 
-`init` probes the sandbox before reading the input tuple. `prepare` sends the module without private arguments for validation before proving. `commit` rebinds the grants and checks the generation under the runtime lock, then evaluates the pinned source with a fresh child and the Rust reference. A fresh `run` normally starts two workers, one for preflight and one for evaluation. A prepared commit needs no Z3 process. No worker survives to handle the next operation.
+`init` probes the sandbox before reading the input tuple. `prepare` checks the [static fuel cost](wasm.md) while generating the module. If the plan fits, the parent sends it to the worker without private arguments for validation before proving. `commit` rebinds the grants and checks the generation under the runtime lock, then evaluates the pinned source with a fresh child and the Rust reference. A fresh `run` normally starts two workers, one for preflight and one for evaluation. A prepared commit needs no Z3 process. No worker survives to handle the next operation.
 
 ## 2. What can a faulty reply change?
 

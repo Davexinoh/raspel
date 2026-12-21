@@ -33,7 +33,7 @@ The symbolic check quantifies over the policy domain. The equality check covers 
 ```text
 trusted policy + proposed source + host grants
                    │
-          bind typed slots ─── preflight Wasm shape
+          bind typed slots ─── preflight Wasm shape and fuel
                    │
          prove against history
                    │
@@ -50,7 +50,7 @@ Rust reference on x           fresh Wasmi instance
 ```
 
 - `init --backend wasm` pins the backend in the local snapshot. The default is `rust`. Prior Rust snapshots keep their semantics. No later command can switch the backend.
-- `prepare` binds the supplied grants, builds and validates a module without running it, and proves the proposal against the current history. The runtime pins source and generation. It saves no executable artifact supplied by a caller.
+- `prepare` binds the supplied grants, checks the fuel cost of the selected encoding and validates the module without running it, and proves the proposal against the current history. The runtime pins source and generation. It saves no executable artifact supplied by a caller.
 - `commit` checks freshness and rebinds the exact grants, including ancestor revocations. It regenerates Wasm from the pinned source, evaluates both paths, then publishes in one snapshot. A prepared commit needs no solver.
 - `run` combines admission and delivery. If the proof context changes while the solver is working, the runtime rechecks under the [runtime rules](runtime.md). A denial, failed preflight, trap or mismatched result publishes no new mail and spends no budget. There is no automatic fallback to Rust.
 - `read` uses the existing host mailboxes. Neither evaluator can grant authority or send a message to a destination of its own choosing.
@@ -117,7 +117,17 @@ The [WebAssembly security model](https://webassembly.org/docs/security/) leaves 
 | Encoded module | 128 KiB |
 | Guest fuel | 100,000 units |
 
-The pinned Wasmi engine charges fuel for lazy translation of the function body as well as execution. Eliminating unnecessary local loads and stores reduces both costs. A successful preflight establishes module validity, with no guarantee that the later invocation fits the fuel limit. A fuel failure leaves the approval unspent and publishes nothing. The parser, inliner, solver, host evaluation, text interning, module validation and filesystem operations also consume resources outside that budget. The host still evaluates the full graph in process. Use synthetic inputs. The trusted operator can read the plaintext snapshot. See [capability assumptions](capabilities.md) for grant and recipient authority.
+**Static fuel accounting.** The emitter generates a single straight-line block. Every allowed operator runs once, including both arms feeding a select. In a fresh Wasmi 2.0.6 engine with lazy translation, let $B$ be the byte length of the function body including its local declarations and closing `End`, $L$ the number of non-parameter locals and $N$ the number of operators before `End`. The default charge is
+
+$$
+F = 7B + \lceil L/8 \rceil + 1 + N.
+$$
+
+The terms cover translation, local initialization, block entry and execution. The emitter gets the first two costs from the same pinned `wasmi_core` library as the engine. The module header, function length prefix and parameter declarations are outside $B$. The closing `End` costs zero to execute. All other operators in the allowlist cost one unit each. No term depends on the private inputs.
+
+Preflight checks $F$ after choosing between plain integers and order codes. It rejects a proposal above 100,000 before asking the solver for approval. The engine independently meters every real invocation. A successful preflight cannot guarantee worker availability, grant validity or agreement with Rust. A failure at commit leaves the approval unspent and publishes nothing. Changes to the instruction allowlist, engine version or configuration require rechecking the cost model. The boundary tests invoke fresh engines at the predicted cost and one unit below it.
+
+The parser, inliner, solver, host evaluation, text interning, module validation and filesystem operations also consume resources outside that budget. The host still evaluates the full graph in process. Use synthetic inputs. The trusted operator can read the plaintext snapshot. See [capability assumptions](capabilities.md) for grant and recipient authority.
 
 The guarantee concerns committed records. A party who observes rejection, process failure, timing or retries may have a larger trace. If private data chooses between two proposals and only one is admissible, a visible verdict can itself reveal the choice. A deployment must keep these signals private, establish that they are determined by the recipient's prior observations, or account for them explicitly.
 

@@ -486,6 +486,51 @@ class Runtime(unittest.TestCase):
                     str(min(x, y)), str(maximum-1), str(x) if x > y else "absent", str(y)]
                 self.assertEqual(self.call("read", "mixed", "r").splitlines(), expected)
 
+    def test_wasm_preflight_counts_execution_as_well_as_translation(self):
+        names = [f"x{i}" for i in range(126)]
+        prefix = "input a: Bool; input b: Bool; " + "".join(f"input {x}: Int; " for x in names)
+        rules = prefix + "observer r budget 64; allow r a; allow r b; " + "".join(
+            f"allow r {x}; " for x in names)
+        policy = self.source("fuel.rpl", rules)
+        values = [(i // 4) % 2 for i in range(len(names))]
+        data = "true\nfalse\n" + "".join(f"{x}\n" for x in values)
+
+        def choices(depth):
+            src, expected = prefix, []
+            for i in range(64):
+                expr, answer = "a", True
+                for j in reversed(range(depth)):
+                    left = (2 * i + j % 2) % len(names)
+                    right = (left + j + 1) % len(names)
+                    other = "b" if j % 2 else "a"
+                    expr = f"if x{left} >= x{right} {{ {expr} }} else {{ {other} }}"
+                    if values[left] < values[right]:
+                        answer = other == "a"
+                src += f"reveal {expr} to r; "
+                expected.append(str(answer).lower())
+            return self.source(f"fuel{depth}.ras", src), expected
+
+        # At depth 26 translation alone fits. At depth 28 even translation
+        # exceeds the limit. Neither should save an unusable approval.
+        too_large = [choices(depth)[0] for depth in (26, 28)]
+        fits, expected = choices(25)
+        backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
+        for backend in backends:
+            self.d = self.root / backend
+            self.call("init", "--backend", backend, policy, self.d, data=data)
+            snapshot = self.d / "state.rruntime"
+            before = snapshot.read_bytes()
+            for program in too_large:
+                for mode in ("prepare", "run"):
+                    msg = self.call(mode, "op", program, env=self.offline, code=2)
+                    self.assertIn("Wasm fuel limit exceeded during preflight", msg)
+                    self.assertEqual(snapshot.read_bytes(), before)
+            self.call("commit", "op", code=2)
+            self.call("read", "op", "r", code=2)
+            self.call("prepare", "op", fits)
+            self.call("commit", "op", env=self.offline)
+            self.assertEqual(self.call("read", "op", "r").splitlines(), expected)
+
     def test_wasm_resource_failure_cannot_commit_or_downgrade(self):
         policy = self.source("slots.rpl", "observer r budget 0;")
         for bad in (["--backend", "other"], ["--backend", "wasm", "--backend", "rust"]):
