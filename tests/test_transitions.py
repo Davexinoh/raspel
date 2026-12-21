@@ -42,11 +42,12 @@ class Transitions(unittest.TestCase):
         path.write_text(text)
         return path
 
-    def call(self, cmd, *args, data=None, code=0, offline=False):
+    def call(self, cmd, *args, data=None, code=0, offline=False, env=None):
         paths = args if cmd == "init" else (self.d, *args)
         snapshot = self.d / "state.rruntime"
         before = snapshot.read_bytes() if code and cmd != "init" else None
-        env = dict(os.environ, RASPEL_Z3=str(self.root/"missing")) if offline else None
+        if offline:
+            env = dict(os.environ, RASPEL_Z3=str(self.root/"missing"))
         result = subprocess.run([*self.cli, cmd, *paths], input=data, text=True, env=env,
                                 capture_output=True, timeout=30)
         if isinstance(code, tuple):
@@ -65,6 +66,17 @@ class Transitions(unittest.TestCase):
         rules = self.file("rules.rpl", policy)
         relation = self.file("edge.rpl", edge)
         self.call("init", "--transition", relation, *options, rules, self.d, data=inputs, code=code)
+
+    def test_mixed_extension_answers_distinguish_refinement_from_denial(self):
+        self.init()
+        solver = self.file("answers", '#!/bin/sh\ncat >/dev/null\nprintf "%s" "$ANSWERS"\n')
+        solver.chmod(0o700)
+        # Domain, history split, authority violation. Neither result may commit.
+        for replies, code in [("sat\nsat\nunknown", 2), ("sat\nunknown\nsat", 1)]:
+            with self.subTest(replies=replies):
+                env = dict(os.environ, RASPEL_Z3=str(solver), ANSWERS=replies)
+                self.call("run", "mixed", self.source, code=code, env=env)
+        self.call("run", "mixed", self.source)
 
     def test_fresh_bit_spends_lifetime_budget_even_if_concrete_value_repeats(self):
         self.init()

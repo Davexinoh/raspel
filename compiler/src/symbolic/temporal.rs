@@ -1,6 +1,6 @@
 //! Inductive checks over a previously admitted, nonempty path prefix.
 //! These entry points are only sound for the trusted transition runtime.
-use super::{Pair, Problem, Values};
+use super::{Answer, Pair, Problem, Values};
 use crate::{policy::Policy, Program, Result};
 
 fn admitted<'a>(program: &'a Program, policy: &'a Policy) -> Problem<'a> {
@@ -64,12 +64,18 @@ pub(crate) fn check_extension(
     if checks.is_empty() {
         return Ok((true, false));
     }
+    let answers = problem.pairs(&values, checks.into_iter())?;
+    // A split alone only requires further checks. Only an authority
+    // counterexample can settle this batch in the presence of unknowns.
+    if answers
+        .iter()
+        .any(|((_, authority), a)| *authority && *a == Answer::Sat)
+    {
+        return Ok((false, false));
+    }
     let mut changed = Vec::new();
-    for ((i, authority), witness) in problem.pairs(&values, checks.into_iter())? {
-        if witness {
-            if authority {
-                return Ok((false, false));
-            }
+    for ((i, _), witness) in answers {
+        if witness.decided()? {
             changed.push(i);
         }
     }

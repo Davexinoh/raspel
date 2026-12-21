@@ -38,6 +38,38 @@ class Symbolic(unittest.TestCase):
         self.assertEqual(r.returncode, status, (policy, source, r.stdout, r.stderr))
         return r.stdout + r.stderr
 
+    def test_text_input_coalition_has_a_presence_witness(self):
+        # Regression input from @DrApkFile (#13). Keep the redundant
+        # comparisons that affect Z3's incremental search.
+        policy = """
+            input x0: Int;
+            input x1: Int;
+            input t0: Text;
+            assume ((x0 >= 0) && (4 >= x0));
+            assume ((x1 >= 0) && (4 >= x1));
+            assume ((t0 == "a") || ((t0 == "b") || (t0 == "c")));
+            observer o budget 1;
+            observer p budget 2;
+            coalition c o p budget 2;
+            allow p (if ((x1 <= 2) || (x0 >= 1)) { (if (x1 < 3) { (x0 >= 1) } else { (x1 > 4) }) } else { (x1 < 1) });
+            allow p (if ((x0 < 0) && (x1 <= 2)) { (if (x1 < 3) { x0 } else { x0 }) } else { x1 });
+            allow p (if (x0 > x1) { "a" } else { t0 });
+            allow c (((x1 > 2) || (x1 < 4)) || ("c" == t0));
+            allow c (if (if (x1 <= 3) { (x1 <= 0) } else { (x1 >= 2) }) { "b" } else { (if (x1 > 2) { t0 } else { "b" }) });
+        """
+        source = """
+            input x0: Int;
+            input x1: Int;
+            input t0: Text;
+            stop when !((x1 >= 4));
+            reveal (if (x0 > x1) { "a" } else { t0 }) to p;
+        """
+        log = self.invoke(policy, source, 1)
+        self.assertIn("PASS p", log)
+        self.assertIn("DENY c | authority", log)
+        self.assertIn("case0_t0", log)
+        self.assertIn("case1_t0", log)
+
     def test_boolean_truth_tables_against_finite_oracle(self):
         # Every Boolean function of two inputs, under four distinct contracts.
         prefix = "input x: Bool; input y: Bool; "
@@ -485,12 +517,35 @@ class Symbolic(unittest.TestCase):
         wrapper.chmod(0o700)
         artifact = self.state.parent / "unchecked"
         for reply in ["sat\nunsat", "sat\nunsat\nunsat\nsat", "sat\nunknown\nunsat",
-                      "unknown\nunsat\nunsat", "sat\nunsat\nbroken"]:
+                      "unknown\nunsat\nunsat", "sat\nunsat\nbroken",
+                      "unknown\nsat\nsat", "sat\nsat\nbroken", "sat\nsat\nunknown\nunsat"]:
             env = dict(os.environ, RASPEL_Z3=str(wrapper), REPLIES=reply)
             with self.subTest(reply=reply):
                 self.invoke(policy, src, 2, output=artifact, env=env)
                 self.assertFalse(artifact.exists())
                 self.propose(src, 2, env=env)
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_mixed_batch_reports_only_the_proven_authority_failure(self):
+        wrapper = self.root / "mixed-answers"
+        wrapper.write_text('#!/bin/sh\ncat > "$CAPTURE"\n'
+                           'if grep -q "(push 1)" "$CAPTURE"; then\n'
+                           '  printf "%s" "$REPLIES"\n'
+                           'else\n  exec "$SOLVER" "$@" < "$CAPTURE"\nfi\n')
+        wrapper.chmod(0o700)
+        prefix = "input x: Bool; "
+        src = prefix + "reveal x to a; reveal x to b;"
+        rules = prefix + "observer a budget 1; observer b budget 1;"
+        for replies, denied, other in [("sat\nunknown\nsat", "b", "a"),
+                                       ("sat\nsat\nunknown", "a", "b")]:
+            env = dict(os.environ, RASPEL_Z3=str(wrapper), REPLIES=replies,
+                       CAPTURE=str(self.root / "mixed.smt2"),
+                       SOLVER=shutil.which(os.environ.get("RASPEL_Z3", "z3")))
+            log = self.invoke(rules + f" allow {other} x;", src, 1, env=env)
+            self.assertIn(f"DENY {denied} | authority", log)
+            self.assertIn("case1_x", log)
+            self.assertNotIn(f"DENY {other}", log)
+            self.assertNotIn("VERIFIED", log)
 
     @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
     def test_solver_starts_once_for_domain_and_all_authority_pairs(self):

@@ -24,6 +24,7 @@ use tuple::Tuple;
 pub(crate) use width::Values;
 
 const MAX_COPIES: usize = 17;
+const INCONCLUSIVE: &str = "INCONCLUSIVE: solver returned unknown or timed out";
 
 // Runtime admission never prints solver models to the output channel.
 macro_rules! report {
@@ -115,6 +116,39 @@ fn solve(script: &str) -> Result<String> {
         ));
     }
     Ok(answer.trim().to_string())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Sat,
+    Unsat,
+    Unknown,
+}
+
+impl Answer {
+    fn parse(line: &str) -> Result<Self> {
+        match line {
+            "sat" => Ok(Self::Sat),
+            "unsat" => Ok(Self::Unsat),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err("unexpected solver response to paired checks".into()),
+        }
+    }
+
+    fn decided(self) -> Result<bool> {
+        match self {
+            Self::Sat => Ok(true),
+            Self::Unsat => Ok(false),
+            Self::Unknown => Err(INCONCLUSIVE.into()),
+        }
+    }
+}
+
+// An unknown cannot identify a failing scope or supply its witness.
+fn first_sat<T: Copy>(checks: &[(T, Answer)]) -> Option<T> {
+    checks
+        .iter()
+        .find_map(|&(tag, a)| (a == Answer::Sat).then_some(tag))
 }
 
 struct Pair<'a> {
@@ -268,6 +302,17 @@ impl Problem<'_> {
         live
     }
 
+    // Some Z3 versions time out on incremental String checks that the
+    // default tactic decides immediately in isolation. Run that tactic
+    // on the current assertion stack, preserving the domain and prefixes.
+    fn paired_check(&self) -> &'static str {
+        if self.closed_text() {
+            "(check-sat)"
+        } else {
+            "(check-sat-using default)"
+        }
+    }
+
     // A proof uses one fresh solver for the common domain and all of
     // its independent two-world checks. The tag travels with the exact
     // assertion that generated each answer, including for sparse scopes.
@@ -275,25 +320,27 @@ impl Problem<'_> {
         &self,
         values: &Values,
         cases: impl Iterator<Item = (T, Pair<'a>)>,
-    ) -> Result<Vec<(T, bool)>> {
+    ) -> Result<Vec<(T, Answer)>> {
         let mut live = vec![false; self.program.code.len()];
         let mut checks = String::new();
         let mut tags = Vec::new();
+        let check = self.paired_check();
         for (tag, pair) in cases {
             let condition = pair
                 .condition(self.program, values, &mut live)
                 .unwrap_or_else(|| "false".into());
-            writeln!(
-                checks,
-                "(push 1)\n(assert {condition})\n(check-sat)\n(pop 1)"
-            )
-            .unwrap();
+            writeln!(checks, "(push 1)\n(assert {condition})\n{check}\n(pop 1)").unwrap();
             tags.push(tag);
         }
         self.batch(tags, &checks, live)
     }
 
-    fn batch<T>(&self, tags: Vec<T>, checks: &str, mut live: Vec<bool>) -> Result<Vec<(T, bool)>> {
+    fn batch<T>(
+        &self,
+        tags: Vec<T>,
+        checks: &str,
+        mut live: Vec<bool>,
+    ) -> Result<Vec<(T, Answer)>> {
         // Keep the full legal input domain, even when every pair reduces
         // to false. Both worlds use the same dependency-closed slice.
         self.include_domain_and_dependencies(&mut live);
@@ -313,20 +360,12 @@ impl Problem<'_> {
         if answers.clone().count() != tags.len() + 1 {
             return Err("incomplete or extra solver answers".into());
         }
-        let parse = |answer: &str| -> Result<bool> {
-            match answer {
-                "sat" => Ok(true),
-                "unsat" => Ok(false),
-                "unknown" => Err("INCONCLUSIVE: solver returned unknown or timed out".into()),
-                _ => Err("unexpected solver response to paired checks".into()),
-            }
-        };
-        if !parse(answers.next().unwrap())? {
+        if !Answer::parse(answers.next().unwrap())?.decided()? {
             return Err("empty input domain: inconsistent assumptions".into());
         }
         tags.into_iter()
             .zip(answers)
-            .map(|(tag, answer)| Ok((tag, parse(answer)?)))
+            .map(|(tag, answer)| Ok((tag, Answer::parse(answer)?)))
             .collect()
     }
 
@@ -383,7 +422,7 @@ impl Problem<'_> {
             "unsat" => Ok(None),
             "sat" if witness => self.witness(smt, names).map(Some),
             "sat" => Ok(Some(String::new())),
-            "unknown" => Err("INCONCLUSIVE: solver returned unknown or timed out".into()),
+            "unknown" => Err(INCONCLUSIVE.into()),
             other => Err(format!("unexpected solver response: {other}")),
         }
     }
@@ -526,34 +565,37 @@ impl Problem<'_> {
             live[id] = true;
         }
         let mut checks = format!("(assert {})\n", equal(&s.known, 0, 1));
+        let check = self.paired_check();
         let mut start = 0;
         for gate in &gates {
             let prefix = equal(&s.trace[start..gate.prefix], 0, 1);
             let decision = equal(&s.trace[gate.prefix..=gate.prefix], 0, 1);
             writeln!(
                 checks,
-                "(assert {prefix})\n(push 1)\n(assert (not {decision}))\n(check-sat)\n(pop 1)"
+                "(assert {prefix})\n(push 1)\n(assert (not {decision}))\n{check}\n(pop 1)"
             )
             .unwrap();
             // The next prefix includes this tag as well as its masked answer.
             start = gate.prefix;
         }
-        for (gate, violation) in self.batch(gates, &checks, live)? {
-            if violation {
-                if self.verbose {
-                    let mut prior = s.known.clone();
-                    prior.extend_from_slice(&s.trace[..gate.prefix]);
-                    let decision = &s.trace[gate.prefix..=gate.prefix];
-                    let w = self
-                        .distinct_traces(&Tuple::raw(&prior), &Tuple::raw(decision), 2, true)?
-                        .ok_or("inconsistent request strategy witness")?;
-                    report!(self,
-                        "DENY {} | strategy at line {}: identical prior knowledge, different request decisions\n{w}",
-                        s.name, gate.line
-                    );
-                }
-                return Ok(false);
+        let answers = self.batch(gates, &checks, live)?;
+        if let Some(gate) = first_sat(&answers) {
+            if self.verbose {
+                let mut prior = s.known.clone();
+                prior.extend_from_slice(&s.trace[..gate.prefix]);
+                let decision = &s.trace[gate.prefix..=gate.prefix];
+                let w = self
+                    .distinct_traces(&Tuple::raw(&prior), &Tuple::raw(decision), 2, true)?
+                    .ok_or("inconsistent request strategy witness")?;
+                report!(self,
+                    "DENY {} | strategy at line {}: identical prior knowledge, different request decisions\n{w}",
+                    s.name, gate.line
+                );
             }
+            return Ok(false);
+        }
+        if answers.iter().any(|(_, a)| *a == Answer::Unknown) {
+            return Err(INCONCLUSIVE.into());
         }
         Ok(true)
     }
@@ -572,25 +614,22 @@ impl Problem<'_> {
             equal(&s.known, 0, 1),
             equal(&s.allowed, 0, 1)
         );
+        let check = self.paired_check();
         for gate in &s.gates {
             let tag = s.trace[gate.prefix];
             if seen.insert(values.number(tag)) {
                 gates.push(gate);
                 live[tag] = true;
                 let same = equal(&[tag], 0, 1);
-                writeln!(
-                    checks,
-                    "(push 1)\n(assert (not {same}))\n(check-sat)\n(pop 1)"
-                )
-                .unwrap();
+                writeln!(checks, "(push 1)\n(assert (not {same}))\n{check}\n(pop 1)").unwrap();
             }
         }
         let first = if gates.is_empty() {
             None
         } else {
-            self.batch(gates, &checks, live)?
-                .into_iter()
-                .find_map(|(gate, differs)| differs.then_some(gate))
+            // If no individual gate is proven to differ, use the
+            // counterexample for the full trace below.
+            first_sat(&self.batch(gates, &checks, live)?)
         };
         // Regenerate the exact failing condition, including every input
         // name even when an input plays no role in this observation.
@@ -786,8 +825,15 @@ pub fn verify(program: &Program, policy: &Policy, math_int: bool, verbose: bool)
         });
     let values = Values::new(program);
     let answers = problem.pairs(&values, checks)?;
+    if answers.iter().any(|(_, a)| *a == Answer::Unknown) {
+        let scope = first_sat(&answers).ok_or(INCONCLUSIVE)?;
+        if verbose {
+            problem.authority_witness(scope, &values)?;
+        }
+        return Ok(false);
+    }
     for (scope, unauthorized) in answers {
-        if !problem.verify(scope, &values, unauthorized, 0)? {
+        if !problem.verify(scope, &values, unauthorized.decided()?, 0)? {
             return Ok(false);
         }
     }
@@ -901,6 +947,7 @@ pub fn refines_history(
     let values = Values::new(program);
     let mut changed = false;
     for ((scope, len), split) in problem.pairs(&values, checks)? {
+        let split = split.decided()?;
         if verbose {
             problem.report_refinement(scope, len, split, measure.then_some(&values))?;
         }
