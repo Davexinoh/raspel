@@ -51,10 +51,88 @@ pub(super) fn generate(program: &Program, policy: &Policy, plan: &Plan) -> Resul
             valid = format!("%valid{r}");
         }
     }
-    for (r, inst) in program.code.iter().enumerate() {
-        if !plan.live[r] || inst.op.starts_with("input ") {
-            continue;
+    let schedule = schedule(program, policy, plan);
+    emit(&mut ir, program, &schedule[0])?;
+    for (i, r) in policy.assumptions.iter().enumerate() {
+        writeln!(
+            ir,
+            "  %check{i} = icmp eq i64 %r{r}, 1
+  %domain{i} = and i1 {valid}, %check{i}"
+        )
+        .unwrap();
+        valid = format!("%domain{i}");
+    }
+    writeln!(
+        ir,
+        "  br i1 {valid}, label %publish, label %bad
+bad:
+  ret i32 2
+publish:"
+    )
+    .unwrap();
+    for (index, slot) in plan.slots.iter().enumerate() {
+        emit(&mut ir, program, &schedule[index + 1])?;
+        let (presence, payload) = match slot.tag {
+            None => ("1".into(), format!("%r{}", slot.value)),
+            Some(tag) if !slot.remask => (format!("%r{tag}"), format!("%r{}", slot.value)),
+            Some(tag) => {
+                // Re-mask even when a rewrite is only equal on enabled worlds.
+                writeln!(
+                    ir,
+                    "  %present{index} = icmp eq i64 %r{tag}, 1
+  %masked{index} = select i1 %present{index}, i64 %r{}, i64 0",
+                    slot.value
+                )
+                .unwrap();
+                (format!("%r{tag}"), format!("%masked{index}"))
+            }
+        };
+        for (j, value) in [presence, payload].iter().enumerate() {
+            let pos = index * 2 + j;
+            writeln!(
+                ir,
+                "  %out{pos} = getelementptr i64, ptr %outputs, i64 {pos}
+  store i64 {value}, ptr %out{pos}, align 1"
+            )
+            .unwrap();
         }
+    }
+    ir.push_str("  ret i32 0\n}\n");
+    Ok(ir)
+}
+
+// Stage zero must complete before publishing anything. Later stages compute
+// values just before the first slot that needs them. Reverse SSA order
+// propagates the earliest deadline to every dependency in one pass.
+fn schedule(program: &Program, policy: &Policy, plan: &Plan) -> Vec<Vec<usize>> {
+    let mut first = vec![usize::MAX; program.code.len()];
+    for &root in &policy.assumptions {
+        first[root] = 0;
+    }
+    for (i, slot) in plan.slots.iter().enumerate() {
+        for root in slot.tag.into_iter().chain([slot.value]) {
+            first[root] = first[root].min(i + 1);
+        }
+    }
+    for (id, inst) in program.code.iter().enumerate().rev() {
+        for &arg in &inst.args {
+            first[arg] = first[arg].min(first[id]);
+        }
+    }
+    let mut stages = vec![Vec::new(); plan.slots.len() + 1];
+    for (id, stage) in first.into_iter().enumerate() {
+        debug_assert_eq!(stage != usize::MAX, plan.live[id]);
+        // Load all inputs before any stores, even for overlapping buffers.
+        if stage != usize::MAX && !program.code[id].op.starts_with("input ") {
+            stages[stage].push(id);
+        }
+    }
+    stages
+}
+
+fn emit(ir: &mut String, program: &Program, stage: &[usize]) -> Result<()> {
+    for &r in stage {
+        let inst = &program.code[r];
         if let Some(literal) = inst.op.strip_prefix("const ") {
             let value = match literal {
                 "true" => 1,
@@ -102,49 +180,5 @@ pub(super) fn generate(program: &Program, policy: &Policy, plan: &Plan) -> Resul
             }
         }
     }
-    for (i, r) in policy.assumptions.iter().enumerate() {
-        writeln!(
-            ir,
-            "  %check{i} = icmp eq i64 %r{r}, 1
-  %domain{i} = and i1 {valid}, %check{i}"
-        )
-        .unwrap();
-        valid = format!("%domain{i}");
-    }
-    writeln!(
-        ir,
-        "  br i1 {valid}, label %publish, label %bad
-bad:
-  ret i32 2
-publish:"
-    )
-    .unwrap();
-    for (index, slot) in plan.slots.iter().enumerate() {
-        let (presence, payload) = match slot.tag {
-            None => ("1".into(), format!("%r{}", slot.value)),
-            Some(tag) if !slot.remask => (format!("%r{tag}"), format!("%r{}", slot.value)),
-            Some(tag) => {
-                // Re-mask even when a rewrite is only equal on enabled worlds.
-                writeln!(
-                    ir,
-                    "  %present{index} = icmp eq i64 %r{tag}, 1
-  %masked{index} = select i1 %present{index}, i64 %r{}, i64 0",
-                    slot.value
-                )
-                .unwrap();
-                (format!("%r{tag}"), format!("%masked{index}"))
-            }
-        };
-        for (j, value) in [presence, payload].iter().enumerate() {
-            let pos = index * 2 + j;
-            writeln!(
-                ir,
-                "  %out{pos} = getelementptr i64, ptr %outputs, i64 {pos}
-  store i64 {value}, ptr %out{pos}, align 1"
-            )
-            .unwrap();
-        }
-    }
-    ir.push_str("  ret i32 0\n}\n");
-    Ok(ir)
+    Ok(())
 }

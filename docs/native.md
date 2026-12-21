@@ -88,6 +88,12 @@ The planner accepts a proven substitution only if it strictly reduces the total 
 
 The compiler reports `verify_us` for original admission, `plan_us` for slicing and optional proofs, and `codegen_us` for emission, tool invocation and installation. Compiler startup, parsing and linking the source graph contribute to elapsed build time outside those fields.
 
+### Scheduling by first use
+
+The LLVM emitter assigns domain checks to stage zero and each output slot to its own later stage. A reverse pass over the register graph assigns each dependency the earliest stage of any consumer. Within a stage the original register order puts operands before users. Shared expressions are computed once. Independent results can be computed immediately before their stores, reducing the number of values that must remain live at once.
+
+All required input loads and every domain check precede the first output write. This preserves the original input values even if the caller reuses the same buffer for inputs and outputs. The later stages contain only total scalar operations on validated inputs. Nothing in this scheduling rule authorizes external delivery.
+
 ## 5. Scalar ABI and trust boundary
 
 The [header](../compiler/include/raspel.h) declares one C-callable function per object.

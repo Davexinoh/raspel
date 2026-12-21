@@ -453,16 +453,21 @@ class Symbolic(unittest.TestCase):
         fn.argtypes = [ptr, c.c_uint64, ptr, c.c_uint64]
         fn.restype = c.c_int32
 
-        def execute(inputs, slots, code=0, arity=None, capacity=None, no_out=False):
+        def execute(inputs, slots, code=0, arity=None, capacity=None, no_out=False, alias=False):
             n = len(inputs) if inputs is not None else 0
             fields = None if inputs is None else (c.c_int64 * n)(*inputs)
             words = slots * 2
             values = (c.c_int64 * words)(*([-77] * words))
+            if alias:
+                self.assertLessEqual(n, words)
+                values[:n] = inputs
+                fields = values
+            before = list(values)
             rc = fn(fields, n if arity is None else arity, None if no_out else values,
                     words if capacity is None else capacity)
             self.assertEqual(rc, code)
             if code:
-                self.assertEqual(list(values), [-77] * words)
+                self.assertEqual(list(values), before)
             return list(values)
         return execute, log
 
@@ -599,6 +604,26 @@ class Symbolic(unittest.TestCase):
                     else:
                         on = x >= lo
                         self.assertEqual(f([x, lo, hi], 2), [1, on, on, on and x > hi])
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_first_use_order_preserves_inputs_and_domain(self):
+        prefix = "input x: Int; input y: Int; "
+        rules = prefix + "assume x <= y; observer r budget 2; allow r x; allow r y;"
+        # Both stores in the first slot overwrite input words. The second
+        # comparison must still read the original input. A rejected domain
+        # must leave this same buffer completely untouched.
+        src = prefix + ("let later = y > 5; reveal x > 0 to r; "
+                        "reveal later to r; reveal !later to r;")
+        for opt in (True, False):
+            f, _ = self.kernel(rules, src, "schedule" + str(opt), opt)
+            self.assertEqual(f([0, 9], 3, alias=True), [1, 0, 1, 1, 1, 0])
+            self.assertEqual(f([1, 3], 3, alias=True), [1, 1, 1, 0, 1, 1])
+            f([2, 1], 3, code=2, alias=True)
+        ir, _ = self.native_artifact(rules, src, "schedule.ll", mode="llvm", rewrite=False)
+        text = ir.read_text()
+        self.assertLess(text.rindex("load i64"), text.index("store i64"))
+        self.assertLess(text.index("store i64"), text.index("add i64 0, 5"))
+        self.assertEqual(text.count("add i64 0, 5"), 1)
 
     def test_native_search_reaches_late_thresholds_in_either_policy_order(self):
         example = ROOT / "examples/native"
