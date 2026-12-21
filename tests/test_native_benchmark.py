@@ -16,9 +16,10 @@ SCRIPT = Path(__file__).resolve().parents[1] / "benchmarks/native.py"
 
 class ChoiceInputs(unittest.TestCase):
     @unittest.skipUnless(shutil.which("rustc") and shutil.which("clang"), "requires rustc and clang")
-    def test_direct_and_selector_controls_pass_the_same_choice_oracle(self):
+    def test_direct_selector_and_helper_controls_pass_the_same_choice_oracle(self):
         bench = runpy.run_path(str(SCRIPT))
-        names = [f"{lang}/{mode}" for lang in ("rust", "c") for mode in ("direct", "selector")]
+        names = [f"{lang}/{mode}" for lang in ("rust", "c") for mode in ("direct", "selector", "helpers")]
+        self.assertTrue(set(names).issubset(bench["CHOICE_NAMES"]))
         args = SimpleNamespace(guarded=False, guarded_routed=False, descending=False,
                                tables=False, passes=1, samples=1, builds=1, period=1, stride=1)
         with redirect_stdout(None):

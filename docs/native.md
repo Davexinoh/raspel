@@ -120,7 +120,7 @@ The compiler reports `verify_us` for original admission, `plan_us` for slicing a
 
 After planning, the LLVM emitter assigns a common value number to identical typed expressions within the live graph. This also applies with `--no-rewrite`. It recognizes a comparison written in either direction, such as `x >= k` and `k <= x`. All other operations keep their operand order. Value sharing uses no facts about the input domain. The reported live register counts describe the plan before this step. Sharing the computation leaves every output slot and its masking obligation intact.
 
-The LLVM emitter assigns domain checks to stage zero and each output slot to its own later stage. A reverse pass over the register graph assigns each dependency the earliest stage of any consumer. Within a stage the original register order puts operands before users. Shared expressions are computed once. Independent results can be computed immediately before their stores, reducing the number of values that must remain live at once.
+The LLVM emitter assigns domain checks to stage zero and each output slot to its own later stage. A reverse pass over the register graph assigns each dependency the earliest stage of any consumer. Within a stage the original register order puts operands before users. The ordinary schedule computes shared expressions once. Independent results can be computed immediately before their stores, reducing the number of values that must remain live at once.
 
 For a run of at least 48 consecutive slots with the same presence, payload and masking rule, the emitter constructs a single two-word LLVM vector after masking. It stores one copy at each slot’s original offset. Shorter runs use scalar stores. The threshold is a tuning choice based on measurements on ARM64. Both paths allow the same buffer alignment and write exactly two words per slot.
 
@@ -133,6 +133,20 @@ Suppose `q = if test { a } else { b }`. The expression `if g { q } else { a }` s
 Write $s$ for the flag that selects the first word of the inner pair. Orient the outer condition so a hit $h$ returns its immediate leaf. A hit choosing the first word gives $h \lor s$. A hit choosing the second gives $\neg h \land s$. Induction over the scheduled definitions proves that the final flag selects the same word as the original expression. A third distinct value ends the chain. Only exact value numbers can identify the alternatives, so the choice of lowering is independent of runtime inputs.
 
 The reverse scheduling pass counts consumers after value sharing. It reserves words for assumptions, output values, presence tags and threshold loop inputs. Only an intermediate with one use can be replaced by an LLVM `i1` flag. Other consumers keep the original word. The forward pass checks at most two children per choice and emits no new branches. This works with `--no-rewrite` because it needs no optional equality queries. Slot masks, admission and the output ABI are unchanged.
+
+### Outlining wide tuples
+
+When many decisions share input words, keeping every intermediate result live across the entire function can force the machine to spill registers to memory. The [outlining pass](../compiler/src/native/llvm/outline.rs) can trade a bounded amount of recomputation for shorter lifetimes. It emits a private function per slot and asks LLVM to keep those functions separate.
+
+Let $D_i$ be the set of non-input definitions reachable from slot $i$ after exact value sharing. The pass considers 16 to 128 unguarded choices with distinct roots, at most 128 declared inputs and at least 48 distinct inputs used by the outputs. Each $D_i$ must contain 32 to 64 definitions. The pass requires
+
+$$
+\frac{16}{15}\left|\bigcup_i D_i\right| \le \sum_i |D_i| \le \frac{3}{2}\left|\bigcup_i D_i\right|.
+$$
+
+The lower bound means at least one in sixteen definitions across the functions would otherwise be shared. Below that point the ordinary schedule has few intermediate values to keep live across slots, so calls can cost more than they save. The upper bound limits duplicated work to 50% of the distinct output definitions. These thresholds tune code generation. Programs outside them retain the ordinary schedule.
+
+After the original shape, Boolean and domain checks succeed, the caller snapshots the required input words before writing any output. At most 1,024 bytes are needed for this copy. Each function reads its own inputs from the snapshot, evaluates its dependencies in SSA order and writes its single pair at the original offset. Induction over that order gives the same value at every definition, even if a previous output overwrote the caller's input buffer. The functions have internal linkage and run in slot order. Guarded releases and threshold loops keep their existing lowering.
 
 ### Consecutive thresholds
 
@@ -199,7 +213,9 @@ python3 benchmarks/native.py --kernel choices --samples 24 --builds 3 --json "$d
 
 Each call reads two Boolean words $a,b$ and 126 signed integers. Each of 64 slots examines a different window of 32 integers. Window $i$ starts at $5i$ modulo 126. At depth $j$ from 0 through 29, compare window element $j \bmod 2$ with element $2+j$. If the first is smaller, return $a$ at even depths or $b$ at odd depths. Otherwise continue, returning $a$ if all comparisons pass. The policy allows all inputs and budgets 64 bits for the 64 Boolean results.
 
-The direct programs choose a word at each step. The selector programs compute one Boolean indicating whether $a$ wins and select a word once. The harness builds both forms in C and Rust. Raspel runs the direct form with the optional solver pass enabled (`optimized`) and disabled (`plain`), plus the explicit `selector` with the pass disabled. LLVM choice factoring applies in both compiler modes. Comparing `plain` with `optimized` measures the optional pass only. To measure changes to LLVM lowering, use the same harness and inputs with both compiler revisions.
+The direct programs choose a word at each step. The selector programs compute one Boolean indicating whether $a$ wins and select a word once. The harness builds both forms in C and Rust. It also runs a `helpers` version in each language with the same selector expressions, a snapshot of the validated inputs and one non-inlined function per slot. Include these versions when comparing the fastest implementations.
+
+Raspel runs the direct form with the optional solver pass enabled (`optimized`) and disabled (`plain`), plus the explicit `selector` with the pass disabled. LLVM choice factoring and outlining apply in both compiler modes. Comparing `plain` with `optimized` measures the optional pass only. To measure changes to LLVM lowering, use the same harness and inputs with both compiler revisions.
 
 The driver walks each decision forward and checks every output, including with the input and output buffers aliased. Before timing, it also forces the first failure at every depth of every slot, checks signed extremes and ties, and verifies that malformed inputs leave the output untouched. This kernel defaults to eight passes over 8,192 rows per sample.
 

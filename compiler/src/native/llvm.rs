@@ -1,6 +1,7 @@
 //! Scalar object ABI. Only compiler-generated names and canonical integers
 //! enter LLVM IR. The caller owns typed, readable/writable i64 buffers.
 mod choices;
+mod outline;
 mod thresholds;
 
 use super::plan::{Plan, Slot};
@@ -79,6 +80,12 @@ bad:
 publish:"
     )
     .unwrap();
+    if runs.is_empty() {
+        if let Some(parts) = outline::partition(program, policy, plan, &numbers) {
+            outline::publish(&mut ir, program, &numbers, &choices, &parts)?;
+            return Ok(ir);
+        }
+    }
     // Outside threshold loops, only adjacent slots with identical final
     // words can share a store pattern. Stop before the next loop even
     // if its first comparison is identical to the preceding slot.

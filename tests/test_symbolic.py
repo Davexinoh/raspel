@@ -1394,6 +1394,51 @@ class Symbolic(unittest.TestCase):
                         1, shared if g else -9, 1, (-9 if g else 33) if h else 17, 1, shared])
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_outlined_choices_validate_before_snapshot_and_preserve_overlap(self):
+        xs = [f"x{i}" for i in range(49)]
+        inputs = "".join(f"input {x}: Int; " for x in ["a", "b", *xs])
+        # The unused Boolean is still checked. The limit is used only
+        # for admission. Neither belongs to the output snapshot.
+        rules = ("input spare: Bool; input limit: Int; " + inputs
+                 + "assume x0 <= limit; observer r budget 3200; "
+                 + "".join(f"allow r {x}; " for x in ["a", "b", *xs]))
+
+        def chain(i, independent=False):
+            value = "a"
+            for j in reversed(range(16)):
+                leaf = "b" if j % 2 else "a"
+                left = i if independent else i + j % 2
+                value = f"if x{left} >= x{i+j+2} {{ {value} }} else {{ {leaf} }}"
+            return value
+
+        src = inputs + "".join(f"reveal {chain(i)} to r; " for i in range(32))
+        ir, _ = self.native_artifact(rules, src, "outline.ll", mode="llvm", rewrite=False)
+        text = ir.read_text()
+        self.assertEqual(text.count("define internal fastcc void @choice"), 32)
+        self.assertLess(text.index("br i1 %domain"), text.index("%snapshot = alloca i64, i64 51,"))
+        self.assertEqual(text.count(" = load i64, ptr %saved"), 32 * 20)
+        f, _ = self.kernel(rules, src, "outline", rewrite=False)
+        lo, hi = -(1 << 63), (1 << 63) - 1
+        for values in ([lo, hi, 0, -1] * 12 + [hi], [0] * 49, list(range(49, 0, -1))):
+            expected = []
+            for i in range(32):
+                first = next((j for j in range(16) if values[i+j%2] < values[i+j+2]), 16)
+                expected.extend([1, hi if first % 2 else lo])
+            for offset in (0, 1, 11):
+                self.assertEqual(f([1, hi, lo, hi, *values], 32, alias=True, offset=offset), expected)
+        for spare, limit in ((2, hi), (1, -1)):
+            f([spare, limit, lo, hi] + [0] * 49, 32, alias=True, code=2)
+
+        # Keep the ordinary schedule for guards and both extremes of sharing.
+        guarded = src.rstrip()[:-1] + " when x0 >= x1;"
+        shared = inputs + f"let common = {chain(0)}; " + "".join(
+            f"reveal if x0 < x{i} {{ common }} else {{ b }} to r; " for i in range(16, 48))
+        independent = inputs + "".join(f"reveal {chain(i, True)} to r; " for i in range(32))
+        for name, program in (("guarded", guarded), ("shared", shared), ("independent", independent)):
+            path, _ = self.native_artifact(rules, program, f"outline-{name}.ll", mode="llvm", rewrite=False)
+            self.assertNotIn("%snapshot", path.read_text())
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_native_choice_benchmark_can_decide_at_every_depth(self):
         import runpy
         bench = runpy.run_path(str(ROOT / "benchmarks/native.py"))

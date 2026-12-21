@@ -20,7 +20,8 @@ INCLUDES = ROOT / "compiler/include"
 COMPILER = ROOT / "compiler/target/release/raspelc"
 KERNELS = ("clearance", "temperature", "bands", "fanout")
 CHOICE_NAMES = ("raspel/optimized", "raspel/plain", "raspel/selector",
-                "rust/direct", "rust/selector", "c/direct", "c/selector")
+                "rust/direct", "rust/selector", "rust/helpers",
+                "c/direct", "c/selector", "c/helpers")
 
 
 def write_choices(root):
@@ -41,13 +42,22 @@ def write_choices(root):
               'if p.is_null() || out.is_null() || n != 128 || words != 128 { return 2; }',
               'if (*p as u64) > 1 || (*p.add(1) as u64) > 1 { return 2; }']
         # The ABI permits overlapping buffers. Capture every input first.
-        for j, x in enumerate(inputs):
-            c.append(f"const int64_t {x} = p[{j}];")
-            rs.append(f"let {x} = *p.add({j});")
+        c_loads = [f"const int64_t {x} = p[{j}];" for j, x in enumerate(inputs)]
+        rs_loads = [f"let {x} = *p.add({j});" for j, x in enumerate(inputs)]
+        if selector:
+            # Keep the same validation and decision bodies for a second
+            # control that limits register pressure to one slot at a time.
+            c_helpers = [c[0], '#include <string.h>']
+            rs_helpers = [rs[0]]
+            c_main = c[1:] + ["int64_t snap[128]; memcpy(snap, p, sizeof snap);"]
+            rs_main = rs[1:] + ["let snap = *(p as *const [i64; 128]);"]
+        c.extend(c_loads)
+        rs.extend(rs_loads)
         for i in range(64):
             # Coprime stride for distinct windows. Each comparison has
             # a fresh right operand, so any level can be the first miss.
             start = 5 * i
+            c_start, rs_start = len(c), len(rs)
             value = "a"
             for j in reversed(range(30)):
                 left = (start + j % 2) % 126
@@ -78,6 +88,19 @@ def write_choices(root):
             ras.append(f"reveal {result} to r;")
             c.append(f"out[{2*i}] = 1; out[{2*i+1}] = {c_result};")
             rs.append(f"*out.add({2*i}) = 1; *out.add({2*i+1}) = {result};")
+            if selector:
+                reads = [0, 1] + [2 + (start + k) % 126 for k in range(32)]
+                c_helpers.append(f"static __attribute__((noinline)) void slot{i}(const int64_t *p, int64_t *out) {{")
+                rs_helpers.append(f"#[inline(never)] unsafe fn slot{i}(p: *const i64, out: *mut i64) {{")
+                c_helpers.extend(c_loads[k] for k in sorted(reads))
+                rs_helpers.extend(rs_loads[k] for k in sorted(reads))
+                c_helpers.extend(c[c_start:] + ["}"])
+                rs_helpers.extend(rs[rs_start:] + ["}"])
+                c_main.append(f"slot{i}(snap, out);")
+                rs_main.append(f"slot{i}(snap.as_ptr(), out);")
+        if selector:
+            (root / "choices_helpers.c").write_text("\n".join(c_helpers + c_main + ["return 0; }"]) + "\n")
+            (root / "choices_helpers.rs").write_text("\n".join(rs_helpers + rs_main + ["0 }"]) + "\n")
         for ext, lines in (("ras", ras), ("c", c + ["return 0; }"]), ("rs", rs + ["0 }"])):
             (root / f"choices_{mode}.{ext}").write_text("\n".join(lines) + "\n")
 
