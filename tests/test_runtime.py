@@ -328,6 +328,31 @@ class Runtime(unittest.TestCase):
             self.call("commit", "levels", env=self.offline)
             self.assertEqual(self.call("read", "levels", "r"), expected)
 
+    def test_wasm_comparison_trees_fit_fuel_at_full_input_and_slot_counts(self):
+        # 128 inputs + 64 * (31 comparisons + 30 joins) = 4,032 live registers.
+        # Extending each flag separately used to exhaust fuel after prepare.
+        prefix = "".join(f"input x{i}: Int; " for i in range(128))
+        rules = prefix + "observer r budget 64; " + "".join(f"allow r x{i}; " for i in range(128))
+        policy = self.source("trees.rpl", rules)
+        rows = []
+        for i in range(64):
+            terms = []
+            for j in range(31):
+                left = 2 * i + j % 2
+                terms.append(f"x{left} >= x{(left + j + 1) % 128}")
+            rows.append((" || " if i % 2 else " && ").join(terms))
+        program = self.source("trees.ras", prefix + "".join(f"reveal {row} to r; " for row in rows))
+        # Both left inputs in a row agree. The first comparison is a tie,
+        # so all disjunctions hold. Low conjunctions also see a higher pair.
+        data = "".join(f"{(i // 4) % 2}\n" for i in range(128))
+        backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
+        for backend in backends:
+            self.d = self.root / backend
+            self.call("init", "--backend", backend, policy, self.d, data=data)
+            self.call("prepare", "trees", program)
+            self.call("commit", "trees", env=self.offline)
+            self.assertEqual(self.call("read", "trees", "r"), "false\ntrue\ntrue\ntrue\n" * 16)
+
     def test_wasm_repeated_large_integer_tests_share_translation_work(self):
         # 3,777 live registers before sharing. Each row has its own answer,
         # but many of the individual comparisons occur in several rows.

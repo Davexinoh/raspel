@@ -161,21 +161,23 @@ fn module<'a>(
     let mut body = Function::new([(shared.len() as u32, I64)]);
     // Each shared definition is emitted once before its users. Single-use
     // definitions are emitted directly on the operand stack at their use.
-    let mut work = Vec::new();
+    let mut stack = Emission::new(program, numbers, uses);
     for (index, id) in shared.into_iter().enumerate() {
-        emit(&mut body, program, numbers, &locals, &atoms, &mut work, id)?;
+        emit(&mut body, program, numbers, &locals, &atoms, &mut stack, id)?;
         let local = (args.len() + index) as u32;
         body.instruction(&I::LocalSet(local));
         locals[id] = Some(local);
     }
     for slot in &program.releases {
         if let Some(tag) = slot.enabled {
-            emit(&mut body, program, numbers, &locals, &atoms, &mut work, tag)?;
+            emit(
+                &mut body, program, numbers, &locals, &atoms, &mut stack, tag,
+            )?;
         } else {
             body.instruction(&I::I64Const(1));
         }
         emit(
-            &mut body, program, numbers, &locals, &atoms, &mut work, slot.reg,
+            &mut body, program, numbers, &locals, &atoms, &mut stack, slot.reg,
         )?;
     }
     body.instruction(&I::End);
@@ -193,17 +195,63 @@ fn module<'a>(
     Ok(Plan { bytes, args, atoms })
 }
 
+// The ABI, locals and select arms are i64. Comparisons produce i32.
+// Extend a flag only at the boundary of a single-use Boolean subtree.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StackResult {
+    Word,
+    Extend,
+    Flag,
+}
+
+struct Emission {
+    results: Vec<StackResult>,
+    work: Vec<(usize, bool)>,
+}
+
+impl Emission {
+    fn new(program: &Program, numbers: &[usize], uses: &[usize]) -> Self {
+        use StackResult::*;
+        let mut results = vec![Word; program.code.len()];
+        for (id, inst) in program.code.iter().enumerate() {
+            if uses[id] == 0 {
+                continue;
+            }
+            match inst.op.as_str() {
+                "!" | "==" | "!=" | "<" | "<=" | ">" | ">=" => results[id] = Extend,
+                "&&" | "||" => {
+                    let a = numbers[inst.args[0]];
+                    let b = numbers[inst.args[1]];
+                    // Shared children are materialized as i64 locals.
+                    // Never change a value needed by another consumer.
+                    if [a, b].iter().all(|&r| uses[r] == 1 && results[r] == Extend) {
+                        results[a] = Flag;
+                        results[b] = Flag;
+                        results[id] = Extend;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Self {
+            results,
+            work: Vec::new(),
+        }
+    }
+}
+
 // Iterative postorder keeps long chains of let bindings off the host call
-// stack. Each visit leaves one i64 above any earlier arguments or outputs.
+// stack. Each root leaves one i64 above any earlier arguments or outputs.
 fn emit(
     body: &mut Function,
     program: &Program,
     numbers: &[usize],
     locals: &[Option<u32>],
     atoms: &Atoms<'_>,
-    work: &mut Vec<(usize, bool)>,
+    stack: &mut Emission,
     root: usize,
 ) -> Result<()> {
+    let Emission { results, work } = stack;
     work.push((root, false));
     while let Some((id, ready)) = work.pop() {
         let id = numbers[id];
@@ -240,12 +288,14 @@ fn emit(
                 "<=" => I::I64LeS,
                 ">" => I::I64GtS,
                 ">=" => I::I64GeS,
+                "&&" if results[id] != StackResult::Word => I::I32And,
+                "||" if results[id] != StackResult::Word => I::I32Or,
                 "&&" => I::I64And,
                 "||" => I::I64Or,
                 _ => return Err("unsupported Wasm instruction".into()),
             };
             body.instruction(&op);
-            if !matches!(inst.op.as_str(), "&&" | "||") {
+            if results[id] == StackResult::Extend {
                 body.instruction(&I::I64ExtendI32U);
             }
         }
@@ -304,6 +354,8 @@ fn audit(bytes: &[u8]) -> Result<()> {
                         | Op::I64LeS
                         | Op::I64GtS
                         | Op::I64GeS
+                        | Op::I32And
+                        | Op::I32Or
                         | Op::I64And
                         | Op::I64Or
                         | Op::End => {}
@@ -433,6 +485,32 @@ mod tests {
         assert!(invoke(&plan.bytes, &[Val::I64(0)], &mut out, 0).is_err());
         invoke(&plan.bytes, &[Val::I64(0)], &mut out, FUEL).unwrap();
         assert_eq!(out[1].i64(), Some(1));
+    }
+
+    #[test]
+    fn boolean_flags_widen_at_shared_values_and_select_boundaries() {
+        let src = "input x: Int; input y: Int; input b: Bool;
+                   let q = (x < y && x >= 0) || !b;
+                   reveal q to r;
+                   reveal if q { x == 1 && y != 2 } else { b } to r;
+                   reveal q && b to r when q;";
+        let program = parser(src).unwrap().program().unwrap();
+        let plan = lower(&program).unwrap();
+        for x in [-1, 0, 1, 2] {
+            for y in [0, 1, 2, 3] {
+                for b in [false, true] {
+                    let args = [Val::I64(x), Val::I64(y), Val::I64(i64::from(b))];
+                    let mut results = vec![Val::I64(0); 6];
+                    invoke(&plan.bytes, &args, &mut results, FUEL).unwrap();
+                    let q = (x < y && x >= 0) || !b;
+                    let branch = if q { x == 1 && y != 2 } else { b };
+                    let expected = [true, q, true, branch, q, q && b];
+                    for (actual, bit) in results.iter().zip(expected) {
+                        assert_eq!(actual.i64(), Some(i64::from(bit)));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
