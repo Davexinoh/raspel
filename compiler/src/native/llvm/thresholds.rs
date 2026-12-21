@@ -10,8 +10,8 @@ pub(super) struct Run {
     pub end: usize,
     pub source: usize,
     predicate: &'static str,
-    first: i64,
-    step: i64,
+    cuts: [i64; BLOCK],
+    delta: i64,
 }
 
 fn threshold(
@@ -46,40 +46,47 @@ pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<
             start += 1;
             continue;
         };
-        // Repeated constants belong to the store-run pass. Stop
-        // at the corresponding signed limit without wrapping.
-        let step = match threshold(program, numbers, slots[start + 1])
-            .and_then(|(_, _, second)| second.checked_sub(first))
-        {
-            Some(step) if step != 0 => step,
-            _ => {
-                start += 1;
-                continue;
-            }
+        // Each lane has a fixed starting value. Only the change
+        // between corresponding lanes in successive blocks is shared.
+        let literal = |slot| {
+            let (r, p, k) = threshold(program, numbers, slot)?;
+            (r == source && p == predicate).then_some(k)
         };
-        let len = slots[start..]
-            .iter()
-            .zip(std::iter::successors(Some(first), |cut| {
-                cut.checked_add(step)
-            }))
-            .take_while(|(slot, value)| {
-                threshold(program, numbers, **slot) == Some((source, predicate, *value))
-            })
-            .count();
-        if len >= 2 * BLOCK {
-            let end = start + len - len % BLOCK;
+        let Some(delta) = literal(slots[start + BLOCK])
+            .and_then(|next| next.checked_sub(first))
+            .filter(|&d| d != 0)
+        else {
+            start += 1;
+            continue;
+        };
+        let mut cuts = [0; BLOCK];
+        let mut end = start;
+        'blocks: for chunk in slots[start..].chunks_exact(BLOCK) {
+            let offset = i128::from(delta) * ((end - start) / BLOCK) as i128;
+            for (k, slot) in cuts.iter_mut().zip(chunk) {
+                let Some(value) = literal(*slot) else {
+                    break 'blocks;
+                };
+                if end == start {
+                    *k = value;
+                } else if i128::from(*k) + offset != i128::from(value) {
+                    break 'blocks;
+                }
+            }
+            end += BLOCK;
+        }
+        if end - start >= 2 * BLOCK {
             runs.push(Run {
                 start,
                 end,
                 source,
                 predicate,
-                first,
-                step,
+                cuts,
+                delta,
             });
             start = end;
         } else {
-            // A short run may end at the start of a longer reverse run.
-            start += (len - 1).max(1);
+            start += 1;
         }
     }
     runs
@@ -92,8 +99,8 @@ impl Run {
             end,
             source,
             predicate,
-            first,
-            step,
+            cuts,
+            delta,
         } = *self;
         let len = end - start;
         let metadata = start + 3;
@@ -104,27 +111,16 @@ begin{start}:
   br label %bands{start}
 bands{start}:
   %i{start} = phi i64 [ 0, %begin{start} ], [ %next{start}, %bands{start} ]
+  %delta{start} = phi i64 [ 0, %begin{start} ], [ %advance{start}, %bands{start} ]
   %base{start} = shl i64 %i{start}, 1"
         )
         .unwrap();
-        // Compute one offset per block. Unflagged i64 arithmetic
-        // gives the low 64 bits even if the offset alone exceeds i64.
-        // Every final sum was checked against an actual signed literal.
-        if !matches!(step, -1 | 1) {
-            writeln!(ir, "  %delta{start} = mul i64 %i{start}, {step}").unwrap();
-        }
-        for k in 0..BLOCK {
+        // These unflagged additions are modulo 2^64. Every final
+        // signed cut was verified in widened arithmetic during detection.
+        for (k, cut) in cuts.iter().enumerate() {
             let id = start + k;
             let word = 2 * id;
-            // Detection witnessed first + step * (i + k) for every lane.
-            let cut = i64::try_from(i128::from(first) + i128::from(step) * k as i128)
-                .expect("verified threshold in first block");
-            match step {
-                1 => writeln!(ir, "  %cut{id} = add i64 %i{start}, {cut}"),
-                -1 => writeln!(ir, "  %cut{id} = sub i64 {cut}, %i{start}"),
-                _ => writeln!(ir, "  %cut{id} = add i64 %delta{start}, {cut}"),
-            }
-            .unwrap();
+            writeln!(ir, "  %cut{id} = add i64 %delta{start}, {cut}").unwrap();
             writeln!(
                 ir,
                 "  %flag{id} = icmp {predicate} i64 %r{source}, %cut{id}
@@ -139,7 +135,8 @@ bands{start}:
         }
         writeln!(
             ir,
-            "  %next{start} = add i64 %i{start}, {BLOCK}
+            "  %advance{start} = add i64 %delta{start}, {delta}
+  %next{start} = add i64 %i{start}, {BLOCK}
   %done{start} = icmp eq i64 %next{start}, {len}
   br i1 %done{start}, label %tail{start}, label %bands{start}, !llvm.loop !{metadata}
 tail{start}:"

@@ -1357,6 +1357,25 @@ class Symbolic(unittest.TestCase):
                     words += [w for k in falling for w in (1, y < k)]
                     self.assertEqual(f([x, y], 133, alias=True), words)
 
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_translated_blocks_verify_each_lane(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 8; allow r x;"
+        # Unsorted lanes and repeated cuts. The third block differs
+        # only in its final lane, so the loop must stop after two.
+        first = [(i % 7) * 11 + i % 2 for i in range(32)]
+        cuts = [k + offset for offset in (400, 200, 0) for k in first]
+        cuts[-1] += 1
+        src = prefix + "".join(f"reveal x >= {k} to r; " for k in cuts)
+        ir, _ = self.native_artifact(rules, src, "translated.ll", mode="llvm", rewrite=False)
+        self.assertIn("bands0:", ir.read_text())
+        self.assertIn("icmp eq i64 %next0, 64", ir.read_text())
+        for optimized in (False, True):
+            f, _ = self.kernel(rules, src, f"translated{optimized}", rewrite=optimized)
+            for x in {k + d for k in cuts for d in (-1, 0)}:
+                expected = [w for k in cuts for w in (1, x >= k)]
+                self.assertEqual(f([x], len(cuts), alias=True), expected)
+
     def test_threshold_run_does_not_infer_a_missing_cut(self):
         prefix = "input x: Int; "
         rules = prefix + "observer r budget 7; allow r x;"
