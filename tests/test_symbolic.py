@@ -699,19 +699,24 @@ class Symbolic(unittest.TestCase):
         fn.argtypes = [ptr, c.c_uint64, ptr, c.c_uint64]
         fn.restype = c.c_int32
 
-        def execute(inputs, slots, code=0, arity=None, capacity=None, no_out=False, alias=False):
+        def execute(inputs, slots, code=0, arity=None, capacity=None, no_out=False,
+                    alias=False, offset=0):
             n = len(inputs) if inputs is not None else 0
             fields = None if inputs is None else (c.c_int64 * n)(*inputs)
             words = slots * 2
-            values = (c.c_int64 * words)(*([-77] * words))
+            # Keep a sentinel on both sides. The output need only be
+            # aligned for i64, including when a slot uses a vector store.
+            buffer = (c.c_int64 * (words + 2))(*([-77] * (words + 2)))
+            values = (c.c_int64 * words).from_buffer(buffer, c.sizeof(c.c_int64))
             if alias:
-                self.assertLessEqual(n, words)
-                values[:n] = inputs
-                fields = values
+                self.assertLessEqual(n + offset, words)
+                values[offset:offset+n] = inputs
+                fields = c.cast(c.byref(values, offset * c.sizeof(c.c_int64)), ptr)
             before = list(values)
             rc = fn(fields, n if arity is None else arity, None if no_out else values,
                     words if capacity is None else capacity)
             self.assertEqual(rc, code)
+            self.assertEqual((buffer[0], buffer[-1]), (-77, -77))
             if code:
                 self.assertEqual(list(values), before)
             return list(values)
@@ -782,7 +787,8 @@ class Symbolic(unittest.TestCase):
         path, summary = self.native_artifact(rules, src, "copies.ll", mode="llvm")
         self.assertIn("live_after=8 queries=3 rewrites=128", summary)
         self.assertNotIn("%r2 = load", path.read_text())
-        self.assertEqual(path.read_text().count("store i64"), 256)
+        self.assertEqual(path.read_text().count("store <2 x i64>"), 128)
+        self.assertNotIn("store i64", path.read_text())
         f, _ = self.kernel(rules, src, "copies")
         for bid, reserve in [(0, 1), (1, 1), (9, 2)]:
             self.assertEqual(f([bid, reserve, -1], 128), [1, bid >= reserve] * 128)
@@ -791,6 +797,26 @@ class Symbolic(unittest.TestCase):
         src = "input x: Bool; reveal !x to r; reveal !x to r;"
         _, summary = self.native_artifact(rules, src, "rollback.ll", mode="llvm")
         self.assertIn("live_before=3 live_after=3 queries=3 rewrites=0", summary)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_packed_stores_respect_run_boundaries_masks_and_overlap(self):
+        prefix = "input x: Bool; input y: Bool; input spare: Bool; "
+        rules = prefix + "observer r budget 2; allow r x; allow r y;"
+        src = (prefix + "reveal y to r when x; " * 48 + "reveal y to r; " +
+               "reveal y to r when !x; " * 49 + "reveal !y to r when x; " * 47)
+        for opt in (True, False):
+            path, _ = self.native_artifact(rules, src, f"runs{opt}.ll", mode="llvm", rewrite=opt)
+            text = path.read_text()
+            self.assertEqual(text.count("store <2 x i64>"), 48 + 49)
+            self.assertEqual(text.count("store i64"), 2 * (1 + 47))
+            f, _ = self.kernel(rules, src, f"runs{opt}", opt)
+            for x in (0, 1):
+                for y in (0, 1):
+                    expected = ([x, x*y] * 48 + [1, y] + [1-x, (1-x)*y] * 49 +
+                                [x, x*(1-y)] * 47)
+                    self.assertEqual(f([x, y, 0], 145, alias=True, offset=1), expected)
+            f([1, 0, 2], 145, code=2, alias=True, offset=1)
+            f([1, 0, 0], 145, code=2, capacity=289)
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_native_shared_presence_preserves_distinct_payloads(self):

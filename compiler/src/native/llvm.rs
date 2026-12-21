@@ -1,6 +1,6 @@
 //! Scalar object ABI. Only compiler-generated names and canonical integers
 //! enter LLVM IR. The caller owns typed, readable/writable i64 buffers.
-use super::plan::Plan;
+use super::plan::{Plan, Slot};
 use crate::{policy::Policy, Program, Result, Ty};
 use std::fmt::Write;
 
@@ -74,12 +74,24 @@ bad:
 publish:"
     )
     .unwrap();
-    for (index, slot) in plan.slots.iter().enumerate() {
+    // Only adjacent slots with identical final words can share a store
+    // pattern. Presence and the obligation to mask are part of the key.
+    let key = |slot: &Slot| {
+        (
+            slot.tag.map(|r| numbers[r]),
+            numbers[slot.value],
+            slot.remask,
+        )
+    };
+    let mut index = 0;
+    for run in plan.slots.chunk_by(|a, b| key(a) == key(b)) {
+        let (tag, value, remask) = key(&run[0]);
         emit(&mut ir, program, &numbers, &schedule[index + 1])?;
-        let value = numbers[slot.value];
-        let (presence, payload) = match slot.tag.map(|r| numbers[r]) {
+        let end = index + run.len();
+        debug_assert!(schedule[index + 2..end + 1].iter().all(Vec::is_empty));
+        let (presence, payload) = match tag {
             None => ("1".into(), format!("%r{value}")),
-            Some(tag) if !slot.remask => (format!("%r{tag}"), format!("%r{value}")),
+            Some(tag) if !remask => (format!("%r{tag}"), format!("%r{value}")),
             Some(tag) => {
                 // Re-mask even when a rewrite is only equal on enabled worlds.
                 writeln!(
@@ -91,18 +103,45 @@ publish:"
                 (format!("%r{tag}"), format!("%masked{index}"))
             }
         };
-        for (j, value) in [presence, payload].iter().enumerate() {
-            let pos = index * 2 + j;
-            writeln!(
-                ir,
-                "  %out{pos} = getelementptr i64, ptr %outputs, i64 {pos}
-  store i64 {value}, ptr %out{pos}, align 1"
-            )
-            .unwrap();
-        }
+        store_run(&mut ir, index, end, &presence, &payload);
+        index = end;
     }
     ir.push_str("  ret i32 0\n}\n");
     Ok(ir)
+}
+
+// Packing pays off for long runs on the measured ARM64 host. Keep the
+// scalar ABI, exact output length and conservative alignment in both paths.
+fn store_run(ir: &mut String, start: usize, end: usize, presence: &str, payload: &str) {
+    const PACK_AT: usize = 48;
+    if end - start >= PACK_AT {
+        writeln!(
+            ir,
+            "  %tag{start} = insertelement <2 x i64> zeroinitializer, i64 {presence}, i32 0
+  %slot{start} = insertelement <2 x i64> %tag{start}, i64 {payload}, i32 1"
+        )
+        .unwrap();
+        for pos in (2 * start..2 * end).step_by(2) {
+            writeln!(
+                ir,
+                "  %out{pos} = getelementptr i64, ptr %outputs, i64 {pos}
+  store <2 x i64> %slot{start}, ptr %out{pos}, align 1"
+            )
+            .unwrap();
+        }
+    } else {
+        for index in start..end {
+            for (j, value) in [presence, payload].iter().enumerate() {
+                let pos = index * 2 + j;
+                writeln!(
+                    ir,
+                    "  %out{pos} = getelementptr i64, ptr %outputs, i64 {pos}
+  store i64 {value}, ptr %out{pos}, align 1"
+                )
+                .unwrap();
+            }
+        }
+    }
 }
 
 // Stage zero must complete before publishing anything. Later stages compute

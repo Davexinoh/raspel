@@ -104,6 +104,8 @@ After planning, the LLVM emitter assigns a common value number to identical type
 
 The LLVM emitter assigns domain checks to stage zero and each output slot to its own later stage. A reverse pass over the register graph assigns each dependency the earliest stage of any consumer. Within a stage the original register order puts operands before users. Shared expressions are computed once. Independent results can be computed immediately before their stores, reducing the number of values that must remain live at once.
 
+For a run of at least 48 consecutive slots with the same presence, payload and masking rule, the emitter constructs a single two-word LLVM vector after masking. It stores one copy at each slot’s original offset. Shorter runs use scalar stores. The threshold is a tuning choice based on measurements on ARM64. Both paths allow the same buffer alignment and write exactly two words per slot.
+
 All required input loads and every domain check precede the first output write. This preserves the original input values even if the caller reuses the same buffer for inputs and outputs. The later stages contain only total scalar operations on validated inputs. Nothing in this scheduling rule authorizes external delivery.
 
 ## 5. Scalar ABI and trust boundary
