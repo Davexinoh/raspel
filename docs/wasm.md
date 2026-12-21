@@ -90,6 +90,8 @@ A negative sum favors flags, a positive sum favors words, and a tie uses the wid
 
 Two Boolean conditionals can use this same width selection. The emitter lowers `if g { x } else { false }` to `g && x` and `if g { true } else { y }` to `g || y`. Each identity follows by checking both values of the guard. Only a Boolean literal disappears. The emitter checks the original live register count before this transformation. The policy checker still sees the original program, and each release keeps its own presence and payload.
 
+When the literal is on the opposite arm and the guard is a single-use comparison, the emitter complements the comparison and exchanges the arms. For example, `if x < y { false } else { b }` becomes `x >= y && b`. This also handles ties and signed limits without shifting either operand. The emitter counts uses after merging equivalent comparisons. If another use needs the original result, including a presence tag, the comparison keeps its original meaning.
+
 For other conditionals, the emitter puts the two alternatives on the stack before the guard, as required by Wasm `select`. All expressions in this fragment are pure and total. Literal IDs are assigned before this traversal, so their order stays independent of emission order.
 
 To see why the lowering should agree, proceed in register order. Inputs and constants have their assigned encodings. Each comparison uses the source type's equality or signed ordering. Boolean operations preserve the two valid encodings. A `select` chooses the encoded value of the same arm as Rust. Thus the claim for each register follows from its operands. Lookup of the final slots preserves their order. This is a design argument for the current fragment. The executable cross-check remains mandatory.

@@ -208,6 +208,8 @@ struct Emission {
     // required with i64 operands. A fixed-width producer contributes
     // -1 for a flag and +1 for a word.
     delta: Vec<i8>,
+    // Only single-use comparison registers may change polarity.
+    reversed: BTreeMap<usize, &'static str>,
     work: Vec<(usize, bool, Width)>,
 }
 
@@ -216,15 +218,56 @@ enum Join {
     Or,
 }
 
+// select(g, a, b) = select(!g, b, a). Complementing a comparison
+// exposes the opposite literal arms without an extra instruction.
+// Count uses after sharing, including presence tags and releases.
+fn reversed_guard(
+    program: &Program,
+    id: usize,
+    numbers: &[usize],
+    uses: &[usize],
+) -> Option<(usize, &'static str)> {
+    let inst = &program.code[id];
+    let ("select", Ty::Bool, &[g, a, b]) = (inst.op.as_str(), inst.ty, inst.args.as_slice()) else {
+        return None;
+    };
+    let guard = numbers[g];
+    if uses[guard] != 1
+        || (program.code[a].op != "const false" && program.code[b].op != "const true")
+    {
+        return None;
+    }
+    let inverse = match program.code[guard].op.as_str() {
+        "==" => "!=",
+        "!=" => "==",
+        "<" => ">=",
+        "<=" => ">",
+        ">" => "<=",
+        ">=" => "<",
+        _ => return None,
+    };
+    Some((guard, inverse))
+}
+
 // For canonical Boolean values, select(g, x, false) = g AND x
 // and select(g, true, y) = g OR y. Only a literal can disappear.
 // Apply the same operand choice when costing and emitting the tree.
-fn boolean_join(program: &Program, id: usize) -> Option<(Join, [usize; 2])> {
+fn boolean_join(
+    program: &Program,
+    id: usize,
+    numbers: &[usize],
+    reversed: &BTreeMap<usize, &'static str>,
+) -> Option<(Join, [usize; 2])> {
     let inst = &program.code[id];
     match (inst.op.as_str(), inst.args.as_slice()) {
         ("&&", &[a, b]) => Some((Join::And, [a, b])),
         ("||", &[a, b]) => Some((Join::Or, [a, b])),
         ("select", &[g, a, b]) if inst.ty == Ty::Bool => {
+            let (a, b) = if reversed.contains_key(&numbers[g]) {
+                (b, a)
+            } else {
+                (a, b)
+            };
             if program.code[b].op == "const false" {
                 Some((Join::And, [g, a]))
             } else if program.code[a].op == "const true" {
@@ -240,11 +283,15 @@ fn boolean_join(program: &Program, id: usize) -> Option<(Join, [usize; 2])> {
 impl Emission {
     fn new(program: &Program, numbers: &[usize], uses: &[usize]) -> Self {
         let mut delta = vec![1i8; program.code.len()];
+        let mut reversed = BTreeMap::new();
         for (id, inst) in program.code.iter().enumerate() {
             if uses[id] == 0 {
                 continue;
             }
-            delta[id] = if let Some((_, [a, b])) = boolean_join(program, id) {
+            if let Some((guard, op)) = reversed_guard(program, id, numbers, uses) {
+                reversed.insert(guard, op);
+            }
+            delta[id] = if let Some((_, [a, b])) = boolean_join(program, id, numbers, &reversed) {
                 // Each edge can convert the cheaper result for one
                 // cast, so a child's contribution is in -1..=1.
                 // A shared child is already stored as a word.
@@ -268,6 +315,7 @@ impl Emission {
         }
         Self {
             delta,
+            reversed,
             work: Vec::new(),
         }
     }
@@ -285,7 +333,11 @@ fn emit(
     root: usize,
 ) -> Result<()> {
     use Width::{Flag, Word};
-    let Emission { delta, work } = stack;
+    let Emission {
+        delta,
+        reversed,
+        work,
+    } = stack;
     work.push((root, false, Word));
     while let Some((id, ready, wanted)) = work.pop() {
         let id = numbers[id];
@@ -311,7 +363,7 @@ fn emit(
             body.instruction(&I::I64Const(literal));
         } else if !ready {
             work.push((id, true, wanted));
-            if let Some((_, [a, b])) = boolean_join(program, id) {
+            if let Some((_, [a, b])) = boolean_join(program, id, numbers, reversed) {
                 work.push((b, false, width));
                 work.push((a, false, width));
             } else if inst.op == "select" {
@@ -323,7 +375,7 @@ fn emit(
                 work.extend(inst.args.iter().rev().map(|&arg| (arg, false, Word)));
             }
             continue;
-        } else if let Some((op, _)) = boolean_join(program, id) {
+        } else if let Some((op, _)) = boolean_join(program, id, numbers, reversed) {
             body.instruction(&match (op, width) {
                 (Join::And, Flag) => I::I32And,
                 (Join::Or, Flag) => I::I32Or,
@@ -333,7 +385,7 @@ fn emit(
         } else if inst.op == "select" {
             body.instruction(&I::Select);
         } else {
-            let op = match inst.op.as_str() {
+            let op = match reversed.get(&id).copied().unwrap_or(&inst.op) {
                 "!" => I::I64Eqz,
                 "==" => I::I64Eq,
                 "!=" => I::I64Ne,
@@ -582,6 +634,55 @@ mod tests {
                 invoke(&plan.bytes, &[Val::I64(g), Val::I64(bit)], &mut out, FUEL).unwrap();
                 let words: Vec<_> = out.iter().map(|v| v.i64().unwrap()).collect();
                 assert_eq!(words, [1, g & bit, 1, g | bit]);
+            }
+        }
+    }
+
+    #[test]
+    fn reversed_literal_arms_use_the_complementary_comparison() {
+        let prefix = "input x: Int; input y: Int; input b: Bool;";
+        for (op, inverse) in [
+            ("==", "!="),
+            ("!=", "=="),
+            ("<", ">="),
+            ("<=", ">"),
+            (">", "<="),
+            (">=", "<"),
+        ] {
+            for (a, b, join) in [("false", "b", "&&"), ("b", "true", "||")] {
+                let src = format!("{prefix} reveal if x {op} y {{ {a} }} else {{ {b} }} to r;");
+                let direct = format!("{prefix} reveal x {inverse} y {join} b to r;");
+                let program = parser(&src).unwrap().program().unwrap();
+                let reference = parser(&direct).unwrap().program().unwrap();
+                assert_eq!(
+                    lower(&program).unwrap().bytes,
+                    lower(&reference).unwrap().bytes
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_mirrored_presence_guard_cannot_be_reversed_for_one_use() {
+        let program = parser(
+            "input x: Int; input y: Int; input b: Bool;
+             reveal if x >= y { false } else { b } to r;
+             reveal b to r when y <= x;",
+        )
+        .unwrap()
+        .program()
+        .unwrap();
+        let plan = lower(&program).unwrap();
+        for x in [i64::MIN, 0, i64::MAX] {
+            for y in [i64::MIN, 0, i64::MAX] {
+                for b in [0, 1] {
+                    let args = [Val::I64(x), Val::I64(y), Val::I64(b)];
+                    let mut out = vec![Val::I64(0); 4];
+                    invoke(&plan.bytes, &args, &mut out, FUEL).unwrap();
+                    let words: Vec<_> = out.iter().map(|v| v.i64().unwrap()).collect();
+                    let g = i64::from(x >= y);
+                    assert_eq!(words, [1, (1 - g) & b, g, g & b]);
+                }
             }
         }
     }

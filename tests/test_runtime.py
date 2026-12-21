@@ -388,24 +388,30 @@ class Runtime(unittest.TestCase):
         rules = prefix + "observer r budget 64; allow r flag; " + "".join(
             f"allow r {x}; " for x in names)
         policy = self.source("choices.rpl", rules)
-        src = prefix + "let yes = true; let no = false; "
-        for i in range(64):
-            expr = "flag"
-            for j in reversed(range(30)):
-                left = (2 * i + j % 2) % len(names)
-                cond = f"x{left} >= x{(left + j + 1) % len(names)}"
-                expr = (f"if {cond} {{ yes }} else {{ {expr} }}" if i % 2 else
-                        f"if {cond} {{ {expr} }} else {{ no }}")
-            src += f"reveal {expr} to r; "
-        program = self.source("choices.ras", src)
         data = "true\n" + "".join(f"{(i // 4) % 2}\n" for i in range(len(names)))
         backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
-        for backend in backends:
-            self.d = self.root / backend
-            self.call("init", "--backend", backend, policy, self.d, data=data)
-            self.call("prepare", "choices", program)
-            self.call("commit", "choices", env=self.offline)
-            self.assertEqual(self.call("read", "choices", "r"), "false\ntrue\ntrue\ntrue\n" * 16)
+        for op, swap in ((">=", False), ("<", True)):
+            # Swapping the branches and complementing each comparison
+            # preserves the answers and must also fit the same fuel limit.
+            src = prefix + "let yes = true; let no = false; "
+            for i in range(64):
+                expr = "flag"
+                for j in reversed(range(30)):
+                    left = (2 * i + j % 2) % len(names)
+                    cond = f"x{left} {op} x{(left + j + 1) % len(names)}"
+                    a, b = ("yes", expr) if i % 2 else (expr, "no")
+                    if swap:
+                        a, b = b, a
+                    expr = f"if {cond} {{ {a} }} else {{ {b} }}"
+                src += f"reveal {expr} to r; "
+            program = self.source("choices.ras", src)
+            for backend in backends:
+                with self.subTest(backend=backend, op=op):
+                    self.d = self.root / f"{backend}-{swap}"
+                    self.call("init", "--backend", backend, policy, self.d, data=data)
+                    self.call("prepare", "choices", program)
+                    self.call("commit", "choices", env=self.offline)
+                    self.assertEqual(self.call("read", "choices", "r"), "false\ntrue\ntrue\ntrue\n" * 16)
 
     def test_wasm_repeated_large_integer_tests_share_translation_work(self):
         # 3,777 live registers before sharing. Each row has its own answer,
