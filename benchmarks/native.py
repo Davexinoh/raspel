@@ -25,7 +25,7 @@ def call(*args):
     return run(args, check=True, capture_output=True, text=True, timeout=90).stdout.strip()
 
 
-def prepare(root, kernel, slots):
+def prepare(root, kernel, slots, descending=False):
     """Generate matching inputs before the compiler timers start."""
     if kernel not in ("bands", "fanout"):
         return
@@ -35,10 +35,10 @@ def prepare(root, kernel, slots):
     if kernel == "fanout":
         clearance = (EXAMPLE / "clearance.ras").read_text()
         (root / "fanout.ras").write_text(clearance + "\n" + "reveal clears to auction;\n" * (slots - 1))
-    elif slots != 16:
+    elif slots != 16 or descending:
         # The default workload uses the checked-in example verbatim.
         prefix = "input reading: Int; input pivot: Int; input ceiling: Int;\n"
-        cuts = range(1, slots + 1)
+        cuts = range(slots, 0, -1) if descending else range(1, slots + 1)
         (root / "bands.rpl").write_text(
             prefix + f"assume reading <= ceiling; observer panel budget {slots.bit_length()};\n"
             + "".join(f"allow panel reading >= {i};\n" for i in cuts))
@@ -48,21 +48,25 @@ def prepare(root, kernel, slots):
                 f"else {{ pivot >= {i} && reading >= {i} }} to panel;\n" for i in cuts))
 
 
-def compile_one(kernel, name, obj, slots):
+def compile_one(kernel, name, obj, slots, descending=False):
     lang, mode = name.split("/")
     source = "clearance" if kernel == "fanout" else kernel
     if lang == "raspel":
         flags = ["--no-rewrite"] if mode == "plain" else []
-        rules = obj.parent if kernel == "bands" and slots != 16 else EXAMPLE
+        rules = obj.parent if kernel == "bands" and (slots != 16 or descending) else EXAMPLE
         program = (obj.parent if kernel == "fanout" else rules) / f"{kernel}.ras"
         cmd = [COMPILER, "object", *flags, rules / f"{source}.rpl", program]
     elif lang == "c":
         flags = ["-DROUTED"] if mode == "routed" else []
         if kernel in ("bands", "fanout"):
             flags.append(f"-DSLOTS={slots}")
+        if descending:
+            flags.append("-DDESCENDING")
         cmd = ["clang", "-std=c11", "-O3", *flags, "-I", INCLUDES, "-c", SOURCES / f"{source}.c"]
     else:
         flags = ["--cfg", "routed"] if mode == "routed" else []
+        if descending:
+            flags.extend(["--cfg", "descending"])
         rust = SOURCES
         if kernel in ("bands", "fanout"):
             flags.extend(["--cfg", "custom_slots"])
@@ -88,8 +92,11 @@ def main():
     parser.add_argument("--json", type=Path)
     parser.add_argument("--kernel", choices=KERNELS, help="benchmark only this workload")
     parser.add_argument("--slots", type=int, help="output count for bands (1–1024) or fanout (1–8192)")
+    parser.add_argument("--descending", action="store_true", help="emit bands in descending threshold order")
     parser.add_argument("--passes", type=int, default=512, help="passes over 8192 rows per sample")
     args = parser.parse_args()
+    if args.descending and args.kernel != "bands":
+        parser.error("--descending requires --kernel bands")
     if args.slots is not None:
         limit = {"bands": 1024, "fanout": 8192}.get(args.kernel)
         if limit is None:
@@ -110,19 +117,22 @@ def main():
                "clang": call("clang", "--version").splitlines()[0],
                "z3": call(os.getenv("RASPEL_Z3", "z3"), "-version"),
                "rows": 8192, "passes": args.passes, "slots": sizes,
-               "warmups": 1, "shuffle_seed": 1138}
+               "descending": args.descending, "warmups": 1, "shuffle_seed": 1138}
         args.json.write_text(json.dumps({"environment": env, "results": data}, indent=2) + "\n")
 
 
 def measure(args, names, kernel, slots):
-    print(f"{kernel} (slots={slots}, passes={args.passes})")
+    direction = " descending" if args.descending else ""
+    print(f"{kernel}{direction} (slots={slots}, passes={args.passes})")
     data = {name: {"compile": [], "ns_per_call": []} for name in names}
     rng = Random(1138)
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
-        prepare(root, kernel, slots)
+        prepare(root, kernel, slots, args.descending)
         driver = root / "driver.o"
         flags = [f"-D{kernel.upper()}", f"-DSLOTS={slots}", f"-DPASSES={args.passes}"]
+        if args.descending:
+            flags.append("-DDESCENDING")
         call("clang", "-std=c11", "-O3", *flags, "-I", INCLUDES, "-c", SOURCES / "driver.c", "-o", driver)
         bins = {}
         for rep in range(-1, args.builds):
@@ -130,7 +140,7 @@ def measure(args, names, kernel, slots):
                 binary = root / name.replace("/", "-")
                 obj = binary.with_suffix(".o")
                 obj.unlink(missing_ok=True)
-                stats = compile_one(kernel, name, obj, slots)
+                stats = compile_one(kernel, name, obj, slots, args.descending)
                 if rep >= 0:
                     data[name]["compile"].append(stats)
                 if rep == args.builds - 1:

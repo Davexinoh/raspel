@@ -124,9 +124,9 @@ At 512 identical slots or more, the emitter uses a counted loop for the complete
 
 ### Consecutive thresholds
 
-A run of 64 or more unconditional comparisons can use a separate loop. After orienting the literal to the right, each comparison must use the same typed value and signed ordering operator. For instance, `x > 3`, `4 < x` and `x > 5` can belong to the same run. The literals must increase by exactly one at every step. The scan stops at the largest signed integer, so a wrap cannot extend a run. A different guard, source, operator or step ends the run.
+A run of 64 or more unconditional comparisons can use a separate loop. After orienting the literal to the right, each comparison must use the same typed value and signed ordering operator. For instance, `x > 3`, `4 < x` and `x > 5` can belong to the same run. Successive literals must differ by a fixed step of $+1$ or $-1$. The scan uses checked arithmetic at both signed limits. A turn can begin a new run at a slot that the preceding loop did not consume. A different guard, source, operator or step ends the run.
 
-Let $s$ be the first slot and $a$ its literal. For each complete block of 32, iteration $i$ and position $0 \le j < 32$ write the presence word 1 and the result of comparing the source with $a+32i+j$ at slot $s+32i+j$. These are precisely the original literals and positions. The loop count depends only on the program. The ordinary emitter handles any remaining slots. Other consumers of a comparison, such as a later guard, still receive its original value.
+Let $s$ be the first slot, $a$ its literal and $d$ the step. For each complete block of 32, iteration $i$ and position $0 \le j < 32$ write the presence word 1 and the result of comparing the source with $a+d(32i+j)$ at slot $s+32i+j$. These are precisely the original literals and positions. The loop count depends only on the program. The ordinary emitter handles any remaining slots. Other consumers of a comparison, such as a later guard, still receive its original value.
 
 Only the final, checked expressions participate. For example, the 64-output variant of `bands` first needs a proof that removes its routing expressions. An already direct sequence qualifies even with `--no-rewrite`. The block size and LLVM loop hints are tuning choices based on ARM64 measurements.
 
@@ -159,10 +159,11 @@ The [bands program](../examples/native/bands.ras) computes sixteen distinct thre
 
 By default the `fanout` workload repeats the clearance decision 128 times under the same policy. Each implementation writes 256 words (2 KiB) per call. The driver checks every presence and payload word before timing. Run `python3 benchmarks/native.py --kernel fanout` to isolate output throughput. The reported nanoseconds cover the entire 128-slot call.
 
-To vary the number of outputs, use `--slots` with a single kernel. The `bands` driver accepts 1 through 1,024 different thresholds. For $n$ thresholds its policy covers $n+1$ possible patterns. The `fanout` driver accepts 1 through 8,192 copies of the same answer. The driver checks every slot for all six implementations. The JSON records the slot count and the number of passes per sample.
+To vary the number of outputs, use `--slots` with a single kernel. The `bands` driver accepts 1 through 1,024 different thresholds. For $n$ thresholds its policy covers $n+1$ possible patterns. The `fanout` driver accepts 1 through 8,192 copies of the same answer. The driver checks every slot for all six implementations. Use `--descending` with `--kernel bands` to reverse the threshold sequence for all six implementations and the output oracle. The JSON records the slot count, direction and passes per sample.
 
 ```sh
 python3 benchmarks/native.py --kernel bands --slots 64 --json "$d/bands64.json"
+python3 benchmarks/native.py --kernel bands --slots 256 --descending --passes 96 --json "$d/descending.json"
 python3 benchmarks/native.py --kernel fanout --slots 4096 --passes 8 --json "$d/fanout4096.json"
 ```
 

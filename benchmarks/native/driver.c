@@ -43,8 +43,14 @@ static int correct(const int64_t *in) {
     if (raspel_eval(in, 3, out, WORDS) != 0 || out[0] != 1) return 0;
     if (buffer[0] != -1 || buffer[WORDS + 1] != -1) return 0;
 #if defined(BANDS)
-    for (int i = 0; i < SLOTS; ++i)
-        if (out[2*i] != 1 || out[2*i + 1] != (in[0] > i)) return 0;
+    for (int i = 0; i < SLOTS; ++i) {
+#ifdef DESCENDING
+        const int index = SLOTS - 1 - i;
+#else
+        const int index = i;
+#endif
+        if (out[2*index] != 1 || out[2*index + 1] != (in[0] > i)) return 0;
+    }
     return 1;
 #elif defined(TEMPERATURE)
     const int active = in[0] >= in[1];

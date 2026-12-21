@@ -1219,6 +1219,29 @@ class Symbolic(unittest.TestCase):
         changed = rules.replace("allow r x >= 257;", "allow r 256 <= x;")
         self.assertIn("DENY r | authority", self.invoke(changed, src, 1))
 
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_threshold_loops_descend_without_crossing_a_turn_or_mask(self):
+        prefix = "input x: Int; input y: Int; "
+        policy = prefix + "observer r budget 128; allow r x; allow r y;"
+        top = (1 << 63) - 1
+        # The first three cuts turn around at 64. The descending loop
+        # starts there, leaves a scalar tail at 0 and reuses a flag later.
+        a = [62, 63] + list(range(64, -1, -1))
+        b = list(range(top, top - 96, -1))
+        source = prefix + "".join(f"reveal {k} < x to r; " for k in a)
+        source += "reveal y to r when x > 33; "
+        source += "".join(f"reveal y <= {k} to r; " for k in b)
+        ir, _ = self.native_artifact(policy, source, "descending.ll", mode="llvm", rewrite=False)
+        self.assertEqual(ir.read_text().count("!llvm.loop !"), 2)
+        self.assertIn("bands2:", ir.read_text())
+        f, _ = self.kernel(policy, source, "descending", rewrite=False)
+        for x in (-(1 << 63), 0, 1, 31, 33, 34, 63, 64, 65, top):
+            for y in (0, top - 96, top - 64, top - 1, top):
+                words = [w for k in a for w in (1, x > k)]
+                words += [x > 33, y if x > 33 else 0]
+                words += [w for k in b for w in (1, y <= k)]
+                self.assertEqual(f([x, y], len(a) + len(b) + 1, alias=True), words)
+
     def test_native_threshold_loops_stop_at_changes_in_semantics(self):
         prefix = "input x: Int; input y: Int; input b: Bool; "
         rules = prefix + "observer r budget 129; allow r x; allow r y; allow r b;"

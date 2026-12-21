@@ -20,6 +20,9 @@ pub unsafe extern "C" fn raspel_eval(input: *const i64, n: u64, out: *mut i64, w
     #[cfg(routed)]
     let pivot = *input.add(1);
     for i in 0..SLOTS {
+        #[cfg(descending)]
+        let cut = (SLOTS - i) as i64;
+        #[cfg(not(descending))]
         let cut = i as i64 + 1;
         #[cfg(routed)]
         let above = if reading >= pivot {

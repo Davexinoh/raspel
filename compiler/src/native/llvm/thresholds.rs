@@ -11,6 +11,7 @@ pub(super) struct Run {
     pub source: usize,
     predicate: &'static str,
     first: i64,
+    step: i64,
 }
 
 fn threshold(
@@ -45,24 +46,41 @@ pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<
             start += 1;
             continue;
         };
-        // The inclusive range stops at MAX without computing MAX + 1.
+        // Only a unit stride in one direction can form a loop. Stop
+        // at the corresponding signed limit without wrapping.
+        let step = match threshold(program, numbers, slots[start + 1])
+            .and_then(|(_, _, second)| second.checked_sub(first))
+        {
+            Some(step @ (-1 | 1)) => step,
+            _ => {
+                start += 1;
+                continue;
+            }
+        };
         let len = slots[start..]
             .iter()
-            .zip(first..=i64::MAX)
+            .zip(std::iter::successors(Some(first), |cut| {
+                cut.checked_add(step)
+            }))
             .take_while(|(slot, value)| {
                 threshold(program, numbers, **slot) == Some((source, predicate, *value))
             })
             .count();
         if len >= 2 * BLOCK {
+            let end = start + len - len % BLOCK;
             runs.push(Run {
                 start,
-                end: start + len - len % BLOCK,
+                end,
                 source,
                 predicate,
                 first,
+                step,
             });
+            start = end;
+        } else {
+            // A short run may end at the start of a longer reverse run.
+            start += (len - 1).max(1);
         }
-        start += len;
     }
     runs
 }
@@ -75,6 +93,7 @@ impl Run {
             source,
             predicate,
             first,
+            step,
         } = *self;
         let len = end - start;
         let metadata = start + 3;
@@ -91,12 +110,16 @@ bands{start}:
         for k in 0..BLOCK {
             let id = start + k;
             let word = 2 * id;
-            // Detection witnessed every literal first + i + k in this block.
-            let cut = first + k as i64;
+            // Detection witnessed first + step * (i + k) for every lane.
+            let cut = first + step * k as i64;
+            if step == 1 {
+                writeln!(ir, "  %cut{id} = add i64 %i{start}, {cut}").unwrap();
+            } else {
+                writeln!(ir, "  %cut{id} = sub i64 {cut}, %i{start}").unwrap();
+            }
             writeln!(
                 ir,
-                "  %cut{id} = add i64 %i{start}, {cut}
-  %flag{id} = icmp {predicate} i64 %r{source}, %cut{id}
+                "  %flag{id} = icmp {predicate} i64 %r{source}, %cut{id}
   %val{id} = zext i1 %flag{id} to i64
   %offset{id} = add i64 %base{start}, {word}
   %pair{id} = getelementptr i64, ptr %outputs, i64 %offset{id}

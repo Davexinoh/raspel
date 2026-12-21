@@ -13,7 +13,11 @@ int32_t raspel_eval(const int64_t *in, uint64_t n, int64_t *out, uint64_t words)
     const int upper = reading >= pivot;
 #endif
     for (int i = 0; i < SLOTS; ++i) {
+#ifdef DESCENDING
+        const int64_t cut = SLOTS - i;
+#else
         const int64_t cut = i + 1;
+#endif
 #ifdef ROUTED
         const int above = upper ? (pivot >= cut || reading >= cut)
                                 : (pivot >= cut && reading >= cut);
