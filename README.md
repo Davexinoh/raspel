@@ -140,7 +140,7 @@ Fetch the locked compiler dependencies once with `cargo fetch --locked --manifes
 
 ## Documentation
 
-Start with the developer alpha, then read the design notes in order. Every note is also published, with Raspel code coloured, at [raspel.org/docs](https://raspel.org/docs/).
+Start with the installation guide, then read the design notes in order. Every note is also published, with Raspel code coloured, at [raspel.org/docs](https://raspel.org/docs/).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/docs-dark.webp">
@@ -149,8 +149,10 @@ Start with the developer alpha, then read the design notes in order. Every note 
 
 | | Read | What it covers |
 | --- | --- | --- |
-| Guide | [Developer alpha](docs/alpha.md) | Build the Rust compiler, compile a program and check what two apps learn across runs. |
+| Guide | [Getting started](docs/alpha.md) | Build the Rust compiler, compile a program and check what two apps learn across runs. |
 | Guide | [Compiler guide](compiler/README.md) | Prove, build, check sessions and run the local runtime with raspelc. |
+| Guide | [Solana and EVM](docs/chain-targets.md) | Emit direct sBPF and EVM code for public predicates. [Run the paired benchmark](benchmarks/sbpf/README.md). |
+| Guide | [Wallet examples](docs/bounded-memory.md) | Check changing [Solana](examples/solana/README.md) and [Zcash](examples/zcash/README.md) allocations locally. |
 | Guide | [Finite checker](docs/checker.md) | The Python reference model: worlds, views, budgets and weighted lift. |
 | 01 | [Type and effect calculus](docs/type-effects.md) | How a type system can summarize what a program reveals. |
 | 02 | [Symbolic disclosure](docs/symbolic.md) | Z3 checks authority and budgets over every legal input. |

@@ -11,12 +11,14 @@ export interface DocEntry {
 }
 
 export const DOCS: DocEntry[] = [
-  { slug: "alpha", file: "docs/alpha.md", title: "Developer alpha", group: "Guides",
+  { slug: "alpha", file: "docs/alpha.md", title: "Getting started", group: "Guides",
     summary: "Build the Rust compiler, compile a program and check what two apps learn across runs." },
   { slug: "use-cases", file: "docs/use-cases.md", title: "Use cases", group: "Guides",
     summary: "Run a calendar agent, a sensor alert and a wallet check. See what a second answer can reveal." },
   { slug: "reserve", file: "apps/reserve/README.md", title: "Reserve", group: "Guides",
     summary: "Let two shops quote prices and see which offers leave enough spending limits possible." },
+  { slug: "chain-targets", file: "docs/chain-targets.md", title: "Solana and EVM", group: "Guides",
+    summary: "Compile public checks directly to sBPF and EVM bytecode and run the paired benchmarks." },
   { slug: "solana", file: "examples/solana/README.md", title: "Solana wallet example", group: "Guides",
     summary: "Check two prices across an offline Solana top-up with a private reserve." },
   { slug: "zcash", file: "examples/zcash/README.md", title: "Zcash wallet example", group: "Guides",

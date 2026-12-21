@@ -1,0 +1,8 @@
+{
+  "pools": {
+    "sapling": { "valueZat": 60000001 },
+    "orchard": { "valueZat": 90000000 },
+    "transparent": { "valueZat": 75000000 }
+  },
+  "minimum_confirmations": 1
+}

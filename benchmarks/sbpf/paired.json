@@ -1,0 +1,442 @@
+{
+  "rootbit": "ec5fd4d5fce63b28d5b73841d6b2885266edd277",
+  "solders": "0.29.0",
+  "seed": 1701,
+  "results": [
+    {
+      "case": "tag",
+      "compiler": "raspel",
+      "bytes": 200,
+      "sha256": "bab54bc6eed0fd4dca8f027fa91dc36d7f758f5f12c49ddb241e5aa51501247b",
+      "cu": {
+        "accept": {
+          "count": 512,
+          "minimum": 8,
+          "median": 8.0,
+          "maximum": 8,
+          "total": 4096
+        },
+        "reject": {
+          "count": 512,
+          "minimum": 8,
+          "median": 8.0,
+          "maximum": 8,
+          "total": 4096
+        },
+        "malformed": {
+          "count": 5,
+          "minimum": 4,
+          "median": 6,
+          "maximum": 6,
+          "total": 28
+        }
+      }
+    },
+    {
+      "case": "tag",
+      "compiler": "rootbit-compact",
+      "bytes": 248,
+      "sha256": "34f28cd8c9ea5981bfec03132309eaca45d30a899def3fee543049b7a9bfdbfc",
+      "cu": {
+        "accept": {
+          "count": 512,
+          "minimum": 14,
+          "median": 14.0,
+          "maximum": 14,
+          "total": 7168
+        },
+        "reject": {
+          "count": 512,
+          "minimum": 14,
+          "median": 14.0,
+          "maximum": 14,
+          "total": 7168
+        },
+        "malformed": {
+          "count": 5,
+          "minimum": 4,
+          "median": 7,
+          "maximum": 7,
+          "total": 32
+        }
+      }
+    },
+    {
+      "case": "tag",
+      "compiler": "rootbit-fused",
+      "bytes": 248,
+      "sha256": "34f28cd8c9ea5981bfec03132309eaca45d30a899def3fee543049b7a9bfdbfc",
+      "cu": {
+        "accept": {
+          "count": 512,
+          "minimum": 14,
+          "median": 14.0,
+          "maximum": 14,
+          "total": 7168
+        },
+        "reject": {
+          "count": 512,
+          "minimum": 14,
+          "median": 14.0,
+          "maximum": 14,
+          "total": 7168
+        },
+        "malformed": {
+          "count": 5,
+          "minimum": 4,
+          "median": 7,
+          "maximum": 7,
+          "total": 32
+        }
+      }
+    },
+    {
+      "case": "match",
+      "compiler": "raspel",
+      "bytes": 208,
+      "sha256": "5a0926c629cfa1c08d9f4a8b2ae268fe63e0a990e952cb0d5aa53074b7ec4c43",
+      "cu": {
+        "accept": {
+          "count": 512,
+          "minimum": 9,
+          "median": 9.0,
+          "maximum": 9,
+          "total": 4608
+        },
+        "reject": {
+          "count": 512,
+          "minimum": 9,
+          "median": 9.0,
+          "maximum": 9,
+          "total": 4608
+        },
+        "malformed": {
+          "count": 5,
+          "minimum": 4,
+          "median": 6,
+          "maximum": 6,
+          "total": 28
+        }
+      }
+    },
+    {
+      "case": "match",
+      "compiler": "rootbit-compact",
+      "bytes": 256,
+      "sha256": "0893df930cef8b0cec3389fab949ef92cd30eac92aa0cdef21e7b96c850a503e",
+      "cu": {
+        "accept": {
+          "count": 512,
+          "minimum": 15,
+          "median": 15.0,
+          "maximum": 15,
+          "total": 7680
+        },
+        "reject": {
+          "count": 512,
+          "minimum": 15,
+          "median": 15.0,
+          "maximum": 15,
+          "total": 7680
+        },
+        "malformed": {
+          "count": 5,
+          "minimum": 4,
+          "median": 7,
+          "maximum": 7,
+          "total": 32
+        }
+      }
+    },
+    {
+      "case": "match",
+      "compiler": "rootbit-fused",
+      "bytes": 256,
+      "sha256": "0893df930cef8b0cec3389fab949ef92cd30eac92aa0cdef21e7b96c850a503e",
+      "cu": {
+        "accept": {
+          "count": 512,
+          "minimum": 15,
+          "median": 15.0,
+          "maximum": 15,
+          "total": 7680
+        },
+        "reject": {
+          "count": 512,
+          "minimum": 15,
+          "median": 15.0,
+          "maximum": 15,
+          "total": 7680
+        },
+        "malformed": {
+          "count": 5,
+          "minimum": 4,
+          "median": 7,
+          "maximum": 7,
+          "total": 32
+        }
+      }
+    },
+    {
+      "case": "different",
+      "compiler": "raspel",
+      "bytes": 208,
+      "sha256": "4516fe6c0fe3044bcb9effd32ed2737e13cc6529e6ff36a874aecf973bfc65b7",
+      "cu": {
+        "accept": {
+          "count": 512,
+          "minimum": 9,
+          "median": 9.0,
+          "maximum": 9,
+          "total": 4608
+        },
+        "reject": {
+          "count": 512,
+          "minimum": 9,
+          "median": 9.0,
+          "maximum": 9,
+          "total": 4608
+        },
+        "malformed": {
+          "count": 5,
+          "minimum": 4,
+          "median": 6,
+          "maximum": 6,
+          "total": 28
+        }
+      }
+    },
+    {
+      "case": "different",
+      "compiler": "rootbit-compact",
+      "bytes": 256,
+      "sha256": "a831262daf9ca6e64636116d67ad2f5d4e10c12c1d2517f4c31e1c557618e50b",
+      "cu": {
+        "accept": {
+          "count": 512,
+          "minimum": 15,
+          "median": 15.0,
+          "maximum": 15,
+          "total": 7680
+        },
+        "reject": {
+          "count": 512,
+          "minimum": 15,
+          "median": 15.0,
+          "maximum": 15,
+          "total": 7680
+        },
+        "malformed": {
+          "count": 5,
+          "minimum": 4,
+          "median": 7,
+          "maximum": 7,
+          "total": 32
+        }
+      }
+    },
+    {
+      "case": "different",
+      "compiler": "rootbit-fused",
+      "bytes": 256,
+      "sha256": "a831262daf9ca6e64636116d67ad2f5d4e10c12c1d2517f4c31e1c557618e50b",
+      "cu": {
+        "accept": {
+          "count": 512,
+          "minimum": 15,
+          "median": 15.0,
+          "maximum": 15,
+          "total": 7680
+        },
+        "reject": {
+          "count": 512,
+          "minimum": 15,
+          "median": 15.0,
+          "maximum": 15,
+          "total": 7680
+        },
+        "malformed": {
+          "count": 5,
+          "minimum": 4,
+          "median": 7,
+          "maximum": 7,
+          "total": 32
+        }
+      }
+    },
+    {
+      "case": "band",
+      "compiler": "raspel",
+      "bytes": 208,
+      "sha256": "0d39be99f678a8819c0ccabaadac50863dcf408c1147e17277892acf43a1b3db",
+      "cu": {
+        "accept": {
+          "count": 511,
+          "minimum": 9,
+          "median": 9,
+          "maximum": 9,
+          "total": 4599
+        },
+        "reject": {
+          "count": 513,
+          "minimum": 8,
+          "median": 9,
+          "maximum": 9,
+          "total": 4379
+        },
+        "malformed": {
+          "count": 5,
+          "minimum": 4,
+          "median": 6,
+          "maximum": 6,
+          "total": 28
+        }
+      }
+    },
+    {
+      "case": "band",
+      "compiler": "rootbit-compact",
+      "bytes": 256,
+      "sha256": "4a2c7ec32a56f8485a8b28ac2509d374297e8c0d8c3cf84563a820640f6eb0f3",
+      "cu": {
+        "accept": {
+          "count": 511,
+          "minimum": 15,
+          "median": 15,
+          "maximum": 15,
+          "total": 7665
+        },
+        "reject": {
+          "count": 513,
+          "minimum": 14,
+          "median": 15,
+          "maximum": 15,
+          "total": 7694
+        },
+        "malformed": {
+          "count": 5,
+          "minimum": 4,
+          "median": 7,
+          "maximum": 7,
+          "total": 32
+        }
+      }
+    },
+    {
+      "case": "band",
+      "compiler": "rootbit-fused",
+      "bytes": 256,
+      "sha256": "4a2c7ec32a56f8485a8b28ac2509d374297e8c0d8c3cf84563a820640f6eb0f3",
+      "cu": {
+        "accept": {
+          "count": 511,
+          "minimum": 15,
+          "median": 15,
+          "maximum": 15,
+          "total": 7665
+        },
+        "reject": {
+          "count": 513,
+          "minimum": 14,
+          "median": 15,
+          "maximum": 15,
+          "total": 7694
+        },
+        "malformed": {
+          "count": 5,
+          "minimum": 4,
+          "median": 7,
+          "maximum": 7,
+          "total": 32
+        }
+      }
+    },
+    {
+      "case": "batch",
+      "compiler": "raspel",
+      "bytes": 304,
+      "sha256": "93d64bc59bdead2a7fc50556b8ef38a738bcb4a0f363c4f7869294b509ffc5e3",
+      "cu": {
+        "accept": {
+          "count": 512,
+          "minimum": 21,
+          "median": 21.0,
+          "maximum": 21,
+          "total": 10752
+        },
+        "reject": {
+          "count": 512,
+          "minimum": 9,
+          "median": 15.0,
+          "maximum": 21,
+          "total": 7671
+        },
+        "malformed": {
+          "count": 5,
+          "minimum": 4,
+          "median": 6,
+          "maximum": 6,
+          "total": 28
+        }
+      }
+    },
+    {
+      "case": "batch",
+      "compiler": "rootbit-compact",
+      "bytes": 352,
+      "sha256": "3d47312b95d7da0b4097e7cc5f469d31d2f461091e8930f6f459b6e9163d4a90",
+      "cu": {
+        "accept": {
+          "count": 512,
+          "minimum": 27,
+          "median": 27.0,
+          "maximum": 27,
+          "total": 13824
+        },
+        "reject": {
+          "count": 512,
+          "minimum": 15,
+          "median": 21.0,
+          "maximum": 27,
+          "total": 10743
+        },
+        "malformed": {
+          "count": 5,
+          "minimum": 4,
+          "median": 7,
+          "maximum": 7,
+          "total": 32
+        }
+      }
+    },
+    {
+      "case": "batch",
+      "compiler": "rootbit-fused",
+      "bytes": 352,
+      "sha256": "3d47312b95d7da0b4097e7cc5f469d31d2f461091e8930f6f459b6e9163d4a90",
+      "cu": {
+        "accept": {
+          "count": 512,
+          "minimum": 27,
+          "median": 27.0,
+          "maximum": 27,
+          "total": 13824
+        },
+        "reject": {
+          "count": 512,
+          "minimum": 15,
+          "median": 21.0,
+          "maximum": 27,
+          "total": 10743
+        },
+        "malformed": {
+          "count": 5,
+          "minimum": 4,
+          "median": 7,
+          "maximum": 7,
+          "total": 32
+        }
+      }
+    }
+  ]
+}

@@ -4,6 +4,8 @@ A shop asks whether a wallet can cover 1 SOL. After a top-up, a partner asks abo
 
 The [offline adapter](demo.py) reads two synthetic [Solana getBalance responses](https://solana.com/developers/docs/rpc/http/getbalance). It starts a real Rust mailbox runtime and advances the same history between samples. No network, address, keys, wallet SDK or funds are needed.
 
+For direct public programs, see [compiling to sBPF and the EVM](../../docs/chain-targets.md). The wallet below keeps its policy and private input on the host.
+
 ## Run it
 
 From the repository root on macOS or Linux, use Rust 1.89+ and Python 3.9+. The bounded checker runs without Z3.

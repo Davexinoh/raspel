@@ -1,0 +1,2 @@
+input balance: Int;
+reveal balance >= 1000000000 to chain;

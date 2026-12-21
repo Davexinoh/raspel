@@ -1,0 +1,9 @@
+# Public offer amounts only. Keep private spending limits in the local runtime.
+input offer: Int;
+input floor: Int;
+input premium: Int;
+assume floor >= 0 && floor <= premium;
+observer chain budget 0;
+knows chain offer;
+knows chain floor;
+knows chain premium;

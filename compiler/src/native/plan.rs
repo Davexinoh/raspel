@@ -182,7 +182,12 @@ impl Plan {
         Ok(true)
     }
 
-    pub fn make(program: &mut Program, policy: &Policy, optimize: Optimization) -> Result<Self> {
+    pub fn make(
+        program: &mut Program,
+        policy: &Policy,
+        optimize: Optimization,
+        public_predicate: bool,
+    ) -> Result<Self> {
         let slots: Vec<_> = program
             .releases
             .iter()
@@ -302,9 +307,17 @@ impl Plan {
             let fallback = facts
                 .chain(earlier.iter().rev().copied())
                 .take(MAX_CANDIDATES);
-            let candidates = preferred
+            // For public guards, also try the immediate typed operands.
+            // For example, when low <= high the upper test subsumes
+            // the lower test. Keep the assumption in executable code.
+            // The same SMT equivalence and cost checks apply below.
+            let local = inst
+                .args
                 .iter()
-                .map(|&(_, id)| id)
+                .copied()
+                .filter(|&id| public_predicate && program.code[id].ty == inst.ty);
+            let candidates = local
+                .chain(preferred.iter().map(|&(_, id)| id))
                 .chain(fallback.filter(|&id| !preferred.iter().any(|&(_, p)| p == id)))
                 .take(MAX_CANDIDATES)
                 .chain(literals..literals + 2)

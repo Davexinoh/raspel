@@ -615,6 +615,8 @@ const USAGE: &str = "usage: raspelc prove [--math-int] POLICY.rpl PROGRAM.ras
        raspelc build [--no-rewrite] POLICY.rpl PROGRAM.ras -o OUTPUT
        raspelc object [--no-rewrite | --specialize-known] POLICY.rpl PROGRAM.ras -o OUTPUT.o
        raspelc llvm [--no-rewrite | --specialize-known] POLICY.rpl PROGRAM.ras -o OUTPUT.ll
+       raspelc sbpf [--no-rewrite] PUBLIC.rpl PREDICATE.ras -o OUTPUT.so
+       raspelc evm [--no-rewrite] PUBLIC.rpl PREDICATE.ras -o RUNTIME.bin
        raspelc preview POLICY.rpl PROGRAM.ras ...
        raspelc session init [--math-int] POLICY.rpl NEW_DIR
        raspelc session init --bounded --transition EDGE.rpt POLICY.rpl NEW_DIR
@@ -660,11 +662,16 @@ fn driver(args: &[String]) -> Result<bool> {
     let (policy, src, output, unbounded) = match args {
         [cmd, p, s] if cmd == "prove" => (p, s, None, false),
         [cmd, flag, p, s] if cmd == "prove" && flag == "--math-int" => (p, s, None, true),
-        [cmd, rest @ ..] if matches!(cmd.as_str(), "build" | "object" | "llvm") => {
+        [cmd, rest @ ..]
+            if matches!(cmd.as_str(), "build" | "object" | "llvm" | "sbpf" | "evm") =>
+        {
             use native::Optimization;
             let (optimize, files) = match rest {
                 [flag, files @ ..] if flag == "--no-rewrite" => (Optimization::Plain, files),
-                [flag, files @ ..] if flag == "--specialize-known" && cmd != "build" => {
+                [flag, files @ ..]
+                    if flag == "--specialize-known"
+                        && matches!(cmd.as_str(), "object" | "llvm") =>
+                {
                     (Optimization::SpecializeKnown, files)
                 }
                 _ => (Optimization::Rewrite, rest),
@@ -678,6 +685,8 @@ fn driver(args: &[String]) -> Result<bool> {
             let target = match cmd.as_str() {
                 "build" => native::Target::Executable,
                 "object" => native::Target::Object,
+                "sbpf" => native::Target::Sbpf,
+                "evm" => native::Target::Evm,
                 _ => native::Target::Llvm,
             };
             (p, s, Some((o, target, optimize)), false)
@@ -696,6 +705,9 @@ fn driver(args: &[String]) -> Result<bool> {
         .map_err(|e| format!("{src}:{e}"))?;
     if output.is_some() && contract.requires_grants() {
         return Err("capability policies require runtime execution, use prove for analysis".into());
+    }
+    if let Some((_, native::Target::Sbpf | native::Target::Evm, _)) = output {
+        native::check_public_predicate(&program, &contract)?;
     }
     let proof_start = std::time::Instant::now();
     if !symbolic::prove(&program, &contract, unbounded)? {

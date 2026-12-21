@@ -1,6 +1,8 @@
 //! Native lowering after symbolic checks. No host calls are available to the DSL.
+mod evm;
 mod llvm;
 mod plan;
+mod sbpf;
 use super::{policy::Policy, Inst, Program, Result, Ty};
 use plan::Plan;
 use std::{
@@ -82,6 +84,8 @@ pub enum Target {
     Executable,
     Object,
     Llvm,
+    Sbpf,
+    Evm,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,6 +93,35 @@ pub enum Optimization {
     Plain,
     Rewrite,
     SpecializeKnown,
+}
+
+// A transaction reveals the payload even if the program immediately fails.
+// Validate the original ABI before planning, including every dead input.
+// Allowing a predicate about x never makes x itself public.
+pub fn check_public_predicate(program: &Program, policy: &Policy) -> Result<()> {
+    let [scope] = policy.scopes.as_slice() else {
+        return Err("chain targets require a single public observer named chain".into());
+    };
+    if scope.name != "chain" || !scope.individual() || policy.requires_grants() {
+        return Err("chain targets require a single public observer named chain".into());
+    }
+    for &id in &policy.inputs {
+        if !scope.known.contains(&id) {
+            return Err(format!(
+                "public transaction would expose '{}', missing direct knows chain declaration",
+                program.code[id].op
+            ));
+        }
+        if program.code[id].ty == Ty::Text {
+            return Err("public transaction inputs must be Bool or Int".into());
+        }
+    }
+    if !matches!(program.releases.as_slice(), [r] if r.receiver=="chain" &&
+        r.enabled.is_none() && !r.emit && !r.request && r.via.is_none() && program.code[r.reg].ty==Ty::Bool)
+    {
+        return Err("chain targets require one unconditional Bool reveal to chain".into());
+    }
+    Ok(())
 }
 
 pub fn build(
@@ -103,19 +136,26 @@ pub fn build(
         return Err(format!("output already exists: {output}"));
     }
     let start = Instant::now();
-    let plan = Plan::make(program, policy, optimize)?;
+    let plan = Plan::make(
+        program,
+        policy,
+        optimize,
+        matches!(target, Target::Sbpf | Target::Evm),
+    )?;
     let planning = start.elapsed();
     let code = match target {
-        Target::Executable => generate(program, policy, &plan),
-        Target::Object | Target::Llvm => llvm::generate(program, policy, &plan)?,
+        Target::Executable => generate(program, policy, &plan).into_bytes(),
+        Target::Sbpf => sbpf::generate(program, policy, &plan, optimize == Optimization::Rewrite)?,
+        Target::Evm => evm::generate(program, policy, &plan)?,
+        Target::Object | Target::Llvm => llvm::generate(program, policy, &plan)?.into_bytes(),
     };
     let dir = path.with_file_name(format!(".raspel-build-{}", std::process::id()));
     fs::create_dir(&dir).map_err(|e| e.to_string())?;
     let temp = dir.join("program");
     let result = (|| -> Result<()> {
         let mut cmd = match target {
-            Target::Llvm => {
-                fs::write(&temp, code.as_bytes()).map_err(|e| e.to_string())?;
+            Target::Llvm | Target::Sbpf | Target::Evm => {
+                fs::write(&temp, &code).map_err(|e| e.to_string())?;
                 return fs::hard_link(&temp, path).map_err(|e| e.to_string());
             }
             Target::Executable => {
@@ -142,7 +182,7 @@ pub fn build(
             .stdin(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot start {:?}: {e}", cmd.get_program()))?;
-        let written = child.stdin.take().unwrap().write_all(code.as_bytes());
+        let written = child.stdin.take().unwrap().write_all(&code);
         let status = child.wait().map_err(|e| e.to_string())?;
         written.map_err(|e| e.to_string())?;
         if !status.success() {
@@ -153,6 +193,19 @@ pub fn build(
     let _ = fs::remove_file(&temp);
     let _ = fs::remove_dir(&dir);
     result?;
+    match target {
+        Target::Sbpf => println!(
+            "SBPF | v3 elf_bytes={} public_words={} accounts=0",
+            code.len(),
+            policy.inputs.len()
+        ),
+        Target::Evm => println!(
+            "EVM | runtime_bytes={} public_words={} selector=none",
+            code.len(),
+            policy.inputs.len()
+        ),
+        _ => {}
+    }
     println!("NATIVE | inputs={} slots={} live_before={} live_after={} queries={} rewrites={} plan_us={} codegen_us={}",
         policy.inputs.len(), plan.slots.len(), plan.before, plan.live_count(), plan.queries,
         plan.rewrites, planning.as_micros(), start.elapsed().saturating_sub(planning).as_micros());

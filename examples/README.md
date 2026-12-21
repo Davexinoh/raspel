@@ -1,11 +1,12 @@
 # Raspel examples
 
-Start with the [use-case guide](../docs/use-cases.md) for build commands, sample inputs and expected answers. The [developer alpha](../docs/alpha.md) covers installation. All examples use synthetic data.
+Start with the [use-case guide](../docs/use-cases.md) for build commands, sample inputs and expected answers. See [Getting started](../docs/alpha.md) for installation. All examples use synthetic data.
 
 | Try this | What to watch |
 | --- | --- |
 | [Calendar, sensor and wallet](use-cases) | Compile three small programs and change the sample input to flip each decision. |
 | [Reserve](../apps/reserve/README.md) | Ask two shops for prices in a local browser. Watch the range of possible limits change. |
+| [Public predicates](../docs/chain-targets.md) | Compile a price check to Solana sBPF and EVM bytecode. See why a private input fails admission. |
 | [Solana wallet](solana/README.md) | Read synthetic getBalance replies, keep a private reserve and check a follow-up price across a top-up. |
 | [Zcash wallet](zcash/README.md) | Run four off-chain requests against a synthetic allocation. No keys or network required. |
 | [Changing balances](../docs/bounded-memory.md) | Advance a [two-day wallet](transitions) and see a release blocked because of yesterday's answer. |

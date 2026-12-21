@@ -1,0 +1,4 @@
+# This authorizes a single bit. Publishing the underlying balance is forbidden.
+input balance: Int;
+observer chain budget 1;
+allow chain balance >= 1000000000;

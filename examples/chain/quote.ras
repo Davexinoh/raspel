@@ -1,0 +1,4 @@
+input offer: Int;
+input floor: Int;
+input premium: Int;
+reveal offer >= floor && offer >= premium to chain;

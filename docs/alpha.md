@@ -1,4 +1,4 @@
-# Raspel developer alpha
+# Getting started with Raspel
 
 Build the Rust compiler, compile a Raspel program and check what two apps can learn across separate executions. Use synthetic inputs on a trusted local machine.
 
@@ -16,7 +16,7 @@ cd raspel
 ./scripts/alpha.sh
 ```
 
-The first run downloads any missing crates pinned in [Cargo.lock](../compiler/Cargo.lock). The script prints the Rust and solver versions, builds `compiler/target/release/raspelc` and removes its temporary program and runtime directory on exit. A successful run ends with **Alpha smoke passed**. The denial just before that line is expected.
+The first run downloads any missing crates pinned in [Cargo.lock](../compiler/Cargo.lock). The script prints the Rust and solver versions, builds `compiler/target/release/raspelc` and removes its temporary program and runtime directory on exit. A successful run ends with **Raspel smoke check passed**. The denial just before that line is expected.
 
 If you already have a checkout, run just `./scripts/alpha.sh` from the repository root. To put the CLI in your Cargo bin directory, run `cargo install --locked --path compiler`. Check the installation with `raspelc --help`.
 
@@ -30,7 +30,7 @@ Next, [walk through a six-operation program](persistent-specialization.md). It c
 
 ## Scope and limits
 
-- The alpha targets macOS and Linux hosts with local file locking. Native executables use signed 64-bit integers and print all recipients’ outputs to one console. Persistent history belongs to the [local runtime](runtime.md).
+- The local runtime targets macOS and Linux hosts with local file locking. Native executables use signed 64-bit integers and print all recipients’ outputs to one console. Persistent history belongs to the [local runtime](runtime.md).
 - Persistent specialization is opt-in for the Rust runtime without external effects. The smoke check excludes [Wasm](wasm.md), the [macOS-only isolated worker](process-isolation.md) and [external delivery](effects.md).
 - The host can read plaintext inputs, programs and mailboxes. Recipient names select records. There is no recipient authentication, rollback protection or timing guarantee.
 
@@ -46,6 +46,6 @@ The macOS arm64 smoke check passed with Rust 1.89.0 and 1.97.1 using Z3 5.5.0. A
 
 ## Release checklist
 
-- [ ] Run the [alpha workflow](../.github/workflows/alpha.yml) on the candidate commit on both platforms. CI pins Rust 1.97.1 for consistent lint checks. Review formatting, Clippy, Rust tests and runtime integration tests, including platform skips.
+- [ ] Run the [compiler workflow](../.github/workflows/alpha.yml) on the candidate commit on both platforms. CI pins Rust 1.97.1 for consistent lint checks. Review formatting, Clippy, Rust tests and runtime integration tests, including platform skips.
 - [ ] Repeat the smoke check from a fresh checkout with the minimum Rust toolchain and confirm the expected denial.
 - [ ] Record tested versions and known failures with the candidate. Keep the [compiler examples](../compiler/README.md) and platform limits in sync.

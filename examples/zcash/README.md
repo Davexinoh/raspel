@@ -26,7 +26,7 @@ The second request is blocked **even if the allocation is 3.5 ZEC**. Raspel chec
 
 ## Inspect the policy
 
-The [wallet contract](wallet.rpl) uses the [ZEC base unit](https://docs.rs/zingolabs-zewif/latest/zingolabs_zewif/struct.Amount.html) of 100,000,000 zatoshis per ZEC. The domain has 500,000,001 possible values from 0 through 5 ZEC inclusive. The prices, domain and floor are illustrative choices.
+The [wallet contract](wallet.rpl) uses the [ZEC base unit](https://github.com/zcash/zcash/blob/master/src/amount.h) of 100,000,000 zatoshis per ZEC. The domain has 500,000,001 possible values from 0 through 5 ZEC inclusive. The prices, domain and floor are illustrative choices.
 
 ```raspel
 coalition apps shop booking budget 2;
@@ -58,6 +58,47 @@ Expect two allowed programs and one denial, with exit status 1. The denied progr
 Run `./examples/zcash/temporal.sh` from the repository root after building. This second demo checks the same policy with a [nondecreasing allocation](top-up.rpt). The [bounded checker](../../docs/bounded-memory.md) covers all 500,000,001 values in nine regions without Z3.
 
 The booking question about 1.2 ZEC passes alone. After the shop asks about 1 ZEC, a yes yesterday followed by a no today would put **both** allocations between 100,000,000 and 119,999,999 inclusive. Only 20 million values would remain for each day. The question is blocked. The 2 ZEC alternative leaves at least 100 million possible values for each day. With changes allowed, four answer pairs can occur and fit the two-bit budget. This model excludes withdrawals.
+
+## Read two offline Zcash fixtures
+
+The [Python adapter](shielded.py) takes two invented account snapshots and runs the Rust mailbox with `--bounded`, [the same policy](wallet.rpl) and [the top-up rule](top-up.rpt). It needs Python 3.9+ and the release build above. It uses only the standard library and sets the solver path to a missing file so an accidental Z3 dependency fails the demo.
+
+From the repository root, run
+
+```sh
+python3 examples/zcash/shielded.py
+python3 -B examples/zcash/test_shielded.py -v
+```
+
+The adapter reads [day one](before.json) and [day two](after.json) before starting a single temporary wallet. It passes only the sum of Sapling and Orchard funds to the runtime over standard input. Each question, read and update starts a fresh CLI process.
+
+| Synthetic fixture | Sapling | Orchard | Transparent, excluded | Allocation in zatoshis |
+| --- | ---: | ---: | ---: | ---: |
+| Day 1 | 60,000,001 | 49,999,999 | 75,000,000 | 110,000,000 |
+| Day 2 | 60,000,001 | 90,000,000 | 75,000,000 | 150,000,001 |
+
+```text
+Day 1   Shop      1.0 ZEC   true
+Day 2   Booking   1.2 ZEC   blocked
+Day 2   Booking   2.0 ZEC   false
+```
+
+The second allocation actually covers 1.2 ZEC. Answering would violate the policy on other legal histories, so the runtime refuses the question. The adapter verifies that the denial leaves the snapshot byte-for-byte unchanged and reads the day-one answer again after the follow-up. Counting the transparent pool would incorrectly flip the final answer.
+
+### Fixture format and trust
+
+Each fixture follows the **result object** in the [zcashd 6.12.2 `z_getbalanceforaccount` reference](https://zcash.github.io/rpc/z_getbalanceforaccount.html). The reference specifies integer units of zatoshis and omission of empty pools. This example narrows that format to `minimum_confirmations` equal to the integer 1. Each present pool must contain exactly one positive integer `valueZat`. Missing pools contribute zero. The adapter checks the combined total against [zcashd’s amount limit](https://github.com/zcash/zcash/blob/master/src/amount.h) and rejects shielded sums above the policy’s 5 ZEC ceiling. It rejects duplicate fields, unknown pools or fields, fractions, exponent notation, JSON-RPC envelopes and decreases in the shielded sum.
+
+To try another synthetic pair, pass exactly two UTF-8 JSON lines of at most 4,096 bytes each, including the newline. For example, these records model crossing both price thresholds.
+
+```sh
+python3 examples/zcash/shielded.py --stdin <<'EOF'
+{"minimum_confirmations":1,"pools":{"sapling":{"valueZat":99999999}}}
+{"minimum_confirmations":1,"pools":{"orchard":{"valueZat":200000000}}}
+EOF
+```
+
+Use invented data only. The adapter trusts the input order and assumes both records describe one account. These result objects carry no account identity, height or proof of freshness. The host sees the fixtures and stores the derived allocation and mail in temporary plaintext files. Each invocation starts a new history. There is no RPC connection, account access, fee calculation, signing or payment.
 
 ## Boundaries for a real wallet
 

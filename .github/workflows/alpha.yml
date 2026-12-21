@@ -1,4 +1,4 @@
-name: Developer alpha
+name: Raspel compiler
 
 "on":
   push:
@@ -33,7 +33,7 @@ jobs:
       - name: Install Z3 on macOS
         if: runner.os == 'macOS'
         run: command -v z3 || brew install z3
-      - name: Build and run the alpha smoke check
+      - name: Build and run the smoke check
         run: ./scripts/alpha.sh
       - name: Check formatting and lints
         run: |
@@ -49,6 +49,8 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_bounded.py' -v
           python3 -m unittest discover -s tests -p 'test_regions.py' -v
           RASPELC=compiler/target/release/raspelc python3 -m unittest discover -s tests -p 'test_solana.py' -v
+          RASPELC=compiler/target/release/raspelc python3 -m unittest discover -s tests -p 'test_chain.py' -v
+          python3 -B examples/zcash/test_shielded.py -v
       - name: Check bounded temporal disclosure without a solver
         run: |
           ./examples/transitions/demo.sh

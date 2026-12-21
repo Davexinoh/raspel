@@ -76,4 +76,4 @@ code=0
     'no committed records for this operation and recipient' "$work/read" \
     || fail "expected no mailbox for the denied operation"
 cmp -s "$work/before" "$state/state.rruntime" || fail "denial changed the persisted snapshot"
-printf 'Alpha smoke passed. Compiler at %s\n' "$cli"
+printf 'Raspel smoke check passed. Compiler at %s\n' "$cli"
