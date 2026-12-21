@@ -1,7 +1,8 @@
 //! Recognize a comparison selected by the order of its operands.
-//! This is a dependency proof only. Code generation independently checks
-//! any replacement against the original program.
-use super::{Program, Values};
+//! Dependency analysis uses the order identity directly. Native planning
+//! also asks the solver to check the proposed equality independently.
+use super::{term, Program, Rewrite, Ty, Values, REWRITE_OPTIONS};
+use std::fmt::Write;
 
 impl Values {
     // Normalize to a > b (strict) or a >= b (non-strict).
@@ -65,12 +66,121 @@ impl Values {
             None
         }
     }
+
+    // Abstract each distinct integer value to a fresh variable. Sharing is
+    // local to one proposal and includes both sides of its equality. A
+    // select, its Boolean arms and their comparisons need at most three
+    // levels. Never expand an arbitrary SSA graph into a tree.
+    fn abstract_term(
+        &self,
+        program: &Program,
+        id: usize,
+        vars: &mut Vec<usize>,
+        depth: u8,
+    ) -> Option<String> {
+        let inst = &program.code[id];
+        if inst.ty == Ty::Int {
+            let number = self.number(id);
+            let index = vars.iter().position(|&r| r == number).unwrap_or_else(|| {
+                vars.push(number);
+                vars.len() - 1
+            });
+            return Some(format!("k{index}"));
+        }
+        if depth == 0
+            || !matches!(
+                inst.op.as_str(),
+                "select" | "&&" | "||" | ">" | ">=" | "<" | "<="
+            )
+        {
+            return None;
+        }
+        let args = inst
+            .args
+            .iter()
+            .map(|&arg| self.abstract_term(program, arg, vars, depth - 1))
+            .collect::<Option<Vec<_>>>()?;
+        Some(term(inst, |n| args[n].clone()))
+    }
+
+    // A candidate suggested by ordered_choice still needs an independent
+    // solver proof. Ask for an arbitrary integer counterexample only when
+    // every pair has the identical formula up to renaming its operands.
+    // All other tuples retain the ordinary deployment-domain query.
+    pub(super) fn choice_query(&self, program: &Program, proposals: &[Rewrite]) -> Option<String> {
+        let formula = |p: &Rewrite| {
+            if p.when.is_some()
+                || self.ordered_choice(program, p.original)? != self.number(p.replacement)
+            {
+                return None;
+            }
+            let mut vars = Vec::new();
+            let original = self.abstract_term(program, p.original, &mut vars, 3)?;
+            let replacement = self.abstract_term(program, p.replacement, &mut vars, 3)?;
+            Some((vars.len(), original, replacement))
+        };
+        let (first, rest) = proposals.split_first()?;
+        let common = formula(first)?;
+        for p in rest {
+            if formula(p)? != common {
+                return None;
+            }
+        }
+        let (count, original, replacement) = common;
+        let mut query = REWRITE_OPTIONS.to_owned();
+        for i in 0..count {
+            writeln!(query, "(declare-const k{i} Int)").unwrap();
+        }
+        writeln!(
+            query,
+            "(assert (distinct {original} {replacement}))\n(check-sat)"
+        )
+        .unwrap();
+        Some(query)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::parser;
+
+    #[test]
+    fn abstract_choices_preserve_operand_sharing_and_candidate_identity() {
+        let program = parser(
+            "input x: Int; input y: Int; input z: Int;
+             reveal if x >= y { x >= 1 || y >= 1 } else { x >= 1 && y >= 1 } to r;
+             reveal x >= 1 to r;
+             reveal if y >= z { y >= x || z >= x } else { y >= x && z >= x } to r;
+             reveal y >= x to r;
+             reveal if x >= y { x >= x || y >= x } else { x >= x && y >= x } to r;
+             reveal x >= x to r;
+             reveal x >= 2 to r; reveal y >= 1 to r; reveal x > 1 to r;",
+        )
+        .unwrap()
+        .program()
+        .unwrap();
+        let values = Values::new(&program);
+        let id = |i: usize| program.releases[i].reg;
+        let pair = |a, b| Rewrite {
+            original: id(a),
+            replacement: id(b),
+            when: None,
+        };
+        let query = |tail| values.choice_query(&program, &[pair(0, 1), tail]);
+        let smt = query(pair(2, 3)).unwrap();
+        assert_eq!(smt.matches("(declare-const").count(), 3);
+        assert!(smt.contains("(distinct (ite (>= k0 k1) (or (>= k0 k2) (>= k1 k2))"));
+        // A valid instance whose bound is also its first operand has
+        // a different sharing pattern. Leave it on the ordinary path.
+        assert!(query(pair(4, 5)).is_none());
+        for replacement in 6..=8 {
+            assert!(query(pair(0, replacement)).is_none());
+        }
+        let mut guarded = pair(2, 3);
+        guarded.when = Some(id(1));
+        assert!(query(guarded).is_none());
+    }
 
     #[test]
     fn every_recognized_choice_agrees_on_every_weak_order() {

@@ -78,7 +78,7 @@ The compiler can write $v'$ directly because it already has the correct padding 
 
 ## 4. Search and cost
 
-The compiler considers up to 16 candidates per root from the recipient's allowed facts, known views and earlier computed roots, plus Boolean constants. It batches at most 64 typed equality queries with a 250 ms solver timeout per optional query. The budget constrains search, so some profitable rewrites can be missed. No assumptions or intermediate graph definitions are rewritten. Each candidate is checked against the original graph. The solver receives the same legal input domain plus the dependencies of every original value, replacement and presence guard in the batch. This includes candidates defined only in the policy. Unrelated expressions can be omitted because each assignment to the inputs uniquely determines their values.
+The compiler considers up to 16 candidates per root from the recipient's allowed facts, known views and earlier computed roots, plus Boolean constants. It batches at most 64 typed equality queries with a 250 ms solver timeout per optional query. The budget constrains search, so some profitable rewrites can be missed. No assumptions or intermediate graph definitions are rewritten. Each candidate is checked against the original graph. For ordinary equality checks the solver receives the same legal input domain plus the dependencies of every original value, replacement and presence guard in the batch. This includes candidates defined only in the policy. Unrelated expressions can be omitted because each assignment to the inputs uniquely determines their values.
 
 When a recipient has more than 16 permitted or known expressions, the planner indexes all of them by exact typed value number. It looks up matches among the first 32 distinct subexpressions visited from each root and gives those matches first choice of the 16 places, in policy order. A direct comparison at the end of a long policy can therefore replace a more expensive routing expression. The index is specific to that recipient and supplies no proof of equality.
 
@@ -91,6 +91,16 @@ D \land \bigvee_i (v_i \ne u_i)
 $$
 
 is satisfiable. An unsatisfiable answer proves every proposed equality at once. The joint proof can cover up to 256 distinct roots in one optional query. This bound limits the size of the disjunction separately from the limit of 64 solver queries. Beyond the first 64 candidate roots the tuple stops at the first non-conditional candidate. Every release still participates in the original policy check and in the final output. The sixteen-output bands program needs just one optional query to eliminate the pivot this way. A satisfiable or unknown answer authorizes none of the tuple. The planner then searches individually with at most 63 queries left. A failed speculation adds solver startup time and can leave a profitable candidate unchecked. Guarded releases keep their separate presence and masking obligations.
+
+**One proof for repeated comparisons.** For [ordered choices](symbolic.md) the planner can prove a stronger statement. Each proposed replacement must match the flag selected by the order rule. For each pair independently, the compiler replaces distinct integer expressions with fresh variables in first-use order. The original expression and candidate share the same variable mapping. Equal operands stay equal, including across the two sides. The compiler uses this path only if every resulting pair has exactly the same formula. A guarded candidate or a mismatch leaves the full tuple on the ordinary path.
+
+For example, all levels in the bands program instantiate the identity
+
+$$
+\operatorname{ite}(x \ge y,\; (y \ge k) \lor (x \ge k),\; (y \ge k) \land (x \ge k)) = (x \ge k).
+$$
+
+The solver looks for a counterexample over arbitrary mathematical integers, without domain assumptions. If there is none, substituting the actual operand values proves every matched equality on every legal input. The compiler still checks the original disclosure policy and emits the original input guards. The proof costs one query under the same timeout and fallback rules.
 
 Repeated uses of the same typed expression for the same recipient, role (presence or payload) and guard share one candidate search. The planner groups uses by exact value numbers for the expression and guard before applying the query limit. Each equality proof for the first occurrence applies to all group members. This includes expressions recomputed in separate registers. A comparison and its negation remain distinct.
 

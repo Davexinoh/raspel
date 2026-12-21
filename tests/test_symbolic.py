@@ -879,6 +879,9 @@ class Symbolic(unittest.TestCase):
         example = ROOT / "examples/native"
         rules = (example / "bands.rpl").read_text()
         src = (example / "bands.ras").read_text() + "let unused = pivot > 999;"
+        # Vary the order of the last disjunction to keep this exercise
+        # on the ordinary joint path, including its dependency slice.
+        src = src.replace("pivot >= 16 || reading >= 16", "reading >= 16 || pivot >= 16")
         _, summary = self.native_artifact(rules, src, "joint.ll", mode="llvm", env=env)
         self.assertIn("queries=1 rewrites=16", summary)
         script = capture.read_text()
@@ -1240,6 +1243,40 @@ class Symbolic(unittest.TestCase):
         self.assertIn("rewrites=0", log)
         for x in (31, 32):
             self.assertEqual(f([x, 0], 1), [1, x < 32])
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_joint_proof_generalizes_only_matching_unconditional_choices(self):
+        prefix = "input x: Int; input p: Int; "
+        policy = prefix + "observer r budget 7; " + "".join(
+            f"allow r x >= {k}; " for k in range(65))
+        choices = prefix + "".join(
+            f"reveal if x >= p {{ p >= {k} || x >= {k} }} "
+            f"else {{ p >= {k} && x >= {k} }} to r; " for k in range(65))
+        capture, env = self.capture_last_query()
+        _, log = self.native_artifact(policy, choices, "abstract.ll", mode="llvm", env=env)
+        self.assertIn("queries=1 rewrites=65", log)
+        query = capture.read_text()
+        self.assertEqual(query.count("(declare-const k"), 3)
+        self.assertEqual(query.count("(distinct "), 1)
+        # With x >= p assumed, only the first arm can be reached. Dropping
+        # this assumption would lose a valid joint rewrite beyond slot 63.
+        restricted = policy + " assume x >= p;"
+        routed = prefix + "".join(
+            f"reveal if x >= p {{ x >= {k} }} else {{ p >= {k} }} to r; " for k in range(65))
+        _, log = self.native_artifact(restricted, routed, "domain.ll", mode="llvm", env=env)
+        self.assertIn("queries=1 rewrites=65", log)
+        self.assertEqual(capture.read_text().count("(distinct "), 65)
+
+        # A structural match is insufficient when the independent query
+        # returns unknown. Only the individual fallback may rewrite slots.
+        wrapper = self.root / "unknown-template"
+        wrapper.write_text('#!/bin/sh\ncat > "$CAPTURE"\n'
+                           'if grep -q "(declare-const k0 Int)" "$CAPTURE"; then\n'
+                           '  echo unknown\nelse\n  exec "$SOLVER" "$@" < "$CAPTURE"\nfi\n')
+        wrapper.chmod(0o700)
+        env["RASPEL_Z3"] = str(wrapper)
+        _, log = self.native_artifact(policy, choices, "unknown-template.ll", mode="llvm", env=env)
+        self.assertIn("queries=64 rewrites=63", log)
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_joint_proof_can_exceed_the_individual_search_limit(self):

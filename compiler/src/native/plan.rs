@@ -243,7 +243,7 @@ impl Plan {
                     && policy.inputs.iter().all(|&id| !live[id] || plan.live[id])
                 {
                     plan.queries += 1;
-                    if symbolic::check_joint_rewrite(program, policy, &joint)? {
+                    if symbolic::check_joint_rewrite(program, policy, &values, &joint)? {
                         plan.live = live;
                         plan.slots = slots;
                         plan.rewrites = plan

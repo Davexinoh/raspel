@@ -37,8 +37,7 @@ fn sort(ty: Ty) -> &'static str {
 fn reg(w: usize, r: usize) -> String {
     format!("w{w}_r{r}")
 }
-fn term(i: &Inst, w: usize) -> String {
-    let a = |n: usize| reg(w, i.args[n]);
+fn term(i: &Inst, a: impl Fn(usize) -> String) -> String {
     if let Some(s) = i.op.strip_prefix("const ") {
         return s.to_owned(); // Only canonical numbers, booleans and unescaped ASCII strings.
     }
@@ -226,7 +225,7 @@ impl Problem<'_> {
                 let next = labels.len();
                 labels.entry(i.op.as_str()).or_insert(next).to_string()
             } else {
-                term(i, w)
+                term(i, |n| reg(w, i.args[n]))
             };
             if universal {
                 constraints.push(format!("(= {name} {rhs})"));
@@ -794,6 +793,8 @@ pub(crate) struct Rewrite {
     pub when: Option<usize>,
 }
 
+const REWRITE_OPTIONS: &str = "(set-option :timeout 250)\n";
+
 fn rewrite_domain(program: &Program, policy: &Policy, proposals: &[Rewrite]) -> String {
     let problem = Problem {
         program,
@@ -813,10 +814,7 @@ fn rewrite_domain(program: &Program, policy: &Policy, proposals: &[Rewrite]) -> 
     }
     problem.include_domain_and_dependencies(&mut live);
     let (defs, domain) = problem.world(0, false, &live);
-    format!(
-        "(set-option :timeout 250)\n{defs}(assert {})\n",
-        and(domain)
-    )
+    format!("{REWRITE_OPTIONS}{defs}(assert {})\n", and(domain))
 }
 
 fn difference(program: &Program, p: &Rewrite) -> Result<String> {
@@ -836,14 +834,20 @@ fn difference(program: &Program, p: &Rewrite) -> Result<String> {
 pub(crate) fn check_joint_rewrite(
     program: &Program,
     policy: &Policy,
+    values: &Values,
     proposals: &[Rewrite],
 ) -> Result<bool> {
-    let mut smt = rewrite_domain(program, policy, proposals);
-    smt.push_str("(assert (or");
-    for p in proposals {
-        write!(smt, " {}", difference(program, p)?).unwrap();
-    }
-    smt.push_str("))\n(check-sat)\n");
+    let smt = if let Some(query) = values.choice_query(program, proposals) {
+        query
+    } else {
+        let mut smt = rewrite_domain(program, policy, proposals);
+        smt.push_str("(assert (or");
+        for p in proposals {
+            write!(smt, " {}", difference(program, p)?).unwrap();
+        }
+        smt.push_str("))\n(check-sat)\n");
+        smt
+    };
     match solve(&smt)?.as_str() {
         "unsat" => Ok(true),
         "sat" | "unknown" => Ok(false),
