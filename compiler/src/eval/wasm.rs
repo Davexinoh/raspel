@@ -195,46 +195,50 @@ fn module<'a>(
     Ok(Plan { bytes, args, atoms })
 }
 
-// The ABI, locals and select arms are i64. Comparisons produce i32.
-// Extend a flag only at the boundary of a single-use Boolean subtree.
+// Boolean values are canonical 0 or 1 at either width. Locals, select
+// arms and the ABI use words. Comparisons and select guards use flags.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum StackResult {
+enum Width {
     Word,
-    Extend,
     Flag,
 }
 
 struct Emission {
-    results: Vec<StackResult>,
-    work: Vec<(usize, bool)>,
+    // For a Boolean join, casts required with i32 operands minus casts
+    // required with i64 operands. A fixed-width producer contributes
+    // -1 for a flag and +1 for a word.
+    delta: Vec<i8>,
+    work: Vec<(usize, bool, Width)>,
 }
 
 impl Emission {
     fn new(program: &Program, numbers: &[usize], uses: &[usize]) -> Self {
-        use StackResult::*;
-        let mut results = vec![Word; program.code.len()];
+        let mut delta = vec![1i8; program.code.len()];
         for (id, inst) in program.code.iter().enumerate() {
             if uses[id] == 0 {
                 continue;
             }
-            match inst.op.as_str() {
-                "!" | "==" | "!=" | "<" | "<=" | ">" | ">=" => results[id] = Extend,
+            delta[id] = match inst.op.as_str() {
+                "!" | "==" | "!=" | "<" | "<=" | ">" | ">=" => -1,
                 "&&" | "||" => {
-                    let a = numbers[inst.args[0]];
-                    let b = numbers[inst.args[1]];
-                    // Shared children are materialized as i64 locals.
-                    // Never change a value needed by another consumer.
-                    if [a, b].iter().all(|&r| uses[r] == 1 && results[r] == Extend) {
-                        results[a] = Flag;
-                        results[b] = Flag;
-                        results[id] = Extend;
-                    }
+                    // Each edge can convert the cheaper result for one
+                    // cast, so a child's contribution is in -1..=1.
+                    // A shared child is already stored as a word.
+                    let cost = |arg: usize| {
+                        let child = numbers[arg];
+                        if uses[child] == 1 {
+                            delta[child].signum()
+                        } else {
+                            1
+                        }
+                    };
+                    cost(inst.args[0]) + cost(inst.args[1])
                 }
-                _ => {}
-            }
+                _ => 1,
+            };
         }
         Self {
-            results,
+            delta,
             work: Vec::new(),
         }
     }
@@ -251,11 +255,20 @@ fn emit(
     stack: &mut Emission,
     root: usize,
 ) -> Result<()> {
-    let Emission { results, work } = stack;
-    work.push((root, false));
-    while let Some((id, ready)) = work.pop() {
+    use Width::{Flag, Word};
+    let Emission { delta, work } = stack;
+    work.push((root, false, Word));
+    while let Some((id, ready, wanted)) = work.pop() {
         let id = numbers[id];
         let inst = &program.code[id];
+        // A tie lets the consumer choose without paying an extra cast.
+        let width = if locals[id].is_some() || delta[id] > 0 {
+            Word
+        } else if delta[id] < 0 {
+            Flag
+        } else {
+            wanted
+        };
         if let Some(local) = locals[id] {
             body.instruction(&I::LocalGet(local));
         } else if let Some(raw) = inst.op.strip_prefix("const ") {
@@ -268,17 +281,22 @@ fn emit(
             };
             body.instruction(&I::I64Const(literal));
         } else if !ready {
-            work.push((id, true));
+            work.push((id, true, wanted));
             if inst.op == "select" {
                 // Wasm consumes the two alternatives followed by the guard.
-                work.push((inst.args[0], false));
-                work.push((inst.args[2], false));
-                work.push((inst.args[1], false));
+                work.push((inst.args[0], false, Flag));
+                work.push((inst.args[2], false, Word));
+                work.push((inst.args[1], false, Word));
             } else {
-                work.extend(inst.args.iter().rev().map(|&arg| (arg, false)));
+                let operand = match inst.op.as_str() {
+                    "&&" | "||" => width,
+                    _ => Word,
+                };
+                work.extend(inst.args.iter().rev().map(|&arg| (arg, false, operand)));
             }
+            continue;
         } else if inst.op == "select" {
-            body.instruction(&I::I32WrapI64).instruction(&I::Select);
+            body.instruction(&I::Select);
         } else {
             let op = match inst.op.as_str() {
                 "!" => I::I64Eqz,
@@ -288,17 +306,19 @@ fn emit(
                 "<=" => I::I64LeS,
                 ">" => I::I64GtS,
                 ">=" => I::I64GeS,
-                "&&" if results[id] != StackResult::Word => I::I32And,
-                "||" if results[id] != StackResult::Word => I::I32Or,
+                "&&" if width == Flag => I::I32And,
+                "||" if width == Flag => I::I32Or,
                 "&&" => I::I64And,
                 "||" => I::I64Or,
                 _ => return Err("unsupported Wasm instruction".into()),
             };
             body.instruction(&op);
-            if results[id] == StackResult::Extend {
-                body.instruction(&I::I64ExtendI32U);
-            }
         }
+        match (width, wanted) {
+            (Word, Flag) => body.instruction(&I::I32WrapI64),
+            (Flag, Word) => body.instruction(&I::I64ExtendI32U),
+            _ => continue,
+        };
     }
     Ok(())
 }
@@ -508,6 +528,47 @@ mod tests {
                     for (actual, bit) in results.iter().zip(expected) {
                         assert_eq!(actual.i64(), Some(i64::from(bit)));
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_flags_reach_select_without_a_word_round_trip() {
+        let src = "input x: Int; input y: Int; input b: Bool;
+                   let q = x < y;
+                   reveal q to r;
+                   reveal if (q && x != 1) || y == 0 { true } else { b } to r;
+                   reveal if (b || x <= 2) && y > 0 { x } else { y } to r;
+                   reveal if true && x >= 3 { false } else { q } to r;";
+        let program = parser(src).unwrap().program().unwrap();
+        let plan = lower(&program).unwrap();
+        // Only q needs to be extended, for its shared word local.
+        let mut extensions = 0;
+        for item in Parser::new(0).parse_all(&plan.bytes) {
+            if let Payload::CodeSectionEntry(body) = item.unwrap() {
+                for op in body.get_operators_reader().unwrap() {
+                    if matches!(op.unwrap(), Op::I64ExtendI32U) {
+                        extensions += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(extensions, 1);
+        for x in [i64::MIN, 1, 2, 3, i64::MAX] {
+            for y in [-1, 0, 2, i64::MAX] {
+                for b in [false, true] {
+                    let args = [Val::I64(x), Val::I64(y), Val::I64(i64::from(b))];
+                    let mut out = vec![Val::I64(0); 8];
+                    invoke(&plan.bytes, &args, &mut out, FUEL).unwrap();
+                    let values: Vec<_> = out.iter().map(|v| v.i64().unwrap()).collect();
+                    let q = x < y;
+                    let a = (q && x != 1) || y == 0 || b;
+                    let n = if (b || x <= 2) && y > 0 { x } else { y };
+                    assert_eq!(
+                        values,
+                        [1, q as i64, 1, a as i64, 1, n, 1, (q && x < 3) as i64]
+                    );
                 }
             }
         }

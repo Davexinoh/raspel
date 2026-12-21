@@ -353,6 +353,33 @@ class Runtime(unittest.TestCase):
             self.call("commit", "trees", env=self.offline)
             self.assertEqual(self.call("read", "trees", "r"), "false\ntrue\ntrue\ntrue\n" * 16)
 
+    def test_wasm_mixed_boolean_chains_fit_fuel_at_register_limit(self):
+        # 128 inputs + 64 * (31 comparisons + 31 joins) = 4,096 registers.
+        # A leading Boolean parameter used to force every join to use i64.
+        names = [f"x{i}" for i in range(127)]
+        prefix = "input flag: Bool; " + "".join(f"input {x}: Int; " for x in names)
+        rules = prefix + "observer r budget 64; allow r flag; " + "".join(
+            f"allow r {x}; " for x in names)
+        policy = self.source("mixed.rpl", rules)
+        rows = []
+        for i in range(64):
+            terms = ["flag"]
+            for j in range(31):
+                left = (2 * i + j % 2) % len(names)
+                terms.append(f"x{left} >= x{(left + j + 1) % len(names)}")
+            rows.append((" || " if i % 2 else " && ").join(terms))
+        program = self.source("mixed.ras", prefix + "".join(f"reveal {row} to r; " for row in rows))
+        # Odd rows start with true. On even rows, only the higher pair
+        # dominates all the inputs it is compared with.
+        data = "true\n" + "".join(f"{(i // 4) % 2}\n" for i in range(len(names)))
+        backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
+        for backend in backends:
+            self.d = self.root / backend
+            self.call("init", "--backend", backend, policy, self.d, data=data)
+            self.call("prepare", "mixed", program)
+            self.call("commit", "mixed", env=self.offline)
+            self.assertEqual(self.call("read", "mixed", "r"), "false\ntrue\ntrue\ntrue\n" * 16)
+
     def test_wasm_repeated_large_integer_tests_share_translation_work(self):
         # 3,777 live registers before sharing. Each row has its own answer,
         # but many of the individual comparisons occur in several rows.
