@@ -9,6 +9,9 @@ use crate::{
 use std::collections::HashMap;
 
 const MAX_QUERIES: usize = 64;
+// One disjunction can prove more roots than we can afford to check
+// individually. Keep its size bounded separately from solver calls.
+const MAX_JOINT_ROOTS: usize = 256;
 const MAX_CANDIDATES: usize = 16;
 
 #[derive(Clone, Copy)]
@@ -133,6 +136,7 @@ impl Plan {
             }
         }
         let mut fact_indexes = HashMap::new();
+        let mut joint_possible = plan.slots.iter().all(|s| s.tag.is_none());
         let mut searches = Vec::new();
         let mut needed = 0;
         for (key, members) in &groups {
@@ -181,9 +185,18 @@ impl Plan {
                 .collect::<Vec<_>>();
             earlier.push(original);
             if !candidates.is_empty() {
+                // Beyond the individual budget, extend only an existing
+                // tuple of unconditional selects. A later non-select must
+                // not prevent the earlier tuple from being checked.
+                if searches.len() >= MAX_QUERIES && inst.op != "select" {
+                    break;
+                }
+                joint_possible &= inst.op == "select";
                 needed += candidates.len() * if when.is_some() { 2 } else { 1 };
                 searches.push((original, is_tag, when, members, candidates));
-                if searches.len() == MAX_QUERIES {
+                if searches.len() == MAX_JOINT_ROOTS
+                    || (!joint_possible && searches.len() == MAX_QUERIES)
+                {
                     break;
                 }
             }
@@ -208,13 +221,7 @@ impl Plan {
         // tuples. A failed attempt consumes one query from the same cap.
         // Limit speculation to routing decisions. A negated predicate, for
         // example, often contains the best candidate with opposite polarity.
-        if oversubscribed
-            && plan.slots.iter().all(|s| s.tag.is_none())
-            && order
-                .iter()
-                .take_while(|item| item.0 == 0)
-                .all(|item| program.code[item.1].op == "select")
-        {
+        if oversubscribed && joint_possible {
             let mut slots = plan.slots.clone();
             let mut joint = Vec::new();
             for &(rank, original, is_tag, when, members, replacement) in &order {

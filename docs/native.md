@@ -90,7 +90,7 @@ $$
 D \land \bigvee_i (v_i \ne u_i)
 $$
 
-is satisfiable. An unsatisfiable answer proves every proposed equality at once. The sixteen-output bands program needs just one optional query to eliminate the pivot this way. A satisfiable or unknown answer authorizes none of the tuple. The planner then searches individually with at most 63 queries left. A failed speculation adds solver startup time and can leave a profitable candidate unchecked. Guarded releases keep their separate presence and masking obligations.
+is satisfiable. An unsatisfiable answer proves every proposed equality at once. The joint proof can cover up to 256 distinct roots in one optional query. This bound limits the size of the disjunction separately from the limit of 64 solver queries. Beyond the first 64 candidate roots the tuple stops at the first non-conditional candidate. Every release still participates in the original policy check and in the final output. The sixteen-output bands program needs just one optional query to eliminate the pivot this way. A satisfiable or unknown answer authorizes none of the tuple. The planner then searches individually with at most 63 queries left. A failed speculation adds solver startup time and can leave a profitable candidate unchecked. Guarded releases keep their separate presence and masking obligations.
 
 Repeated uses of the same typed expression for the same recipient, role (presence or payload) and guard share one candidate search. The planner groups uses by exact value numbers for the expression and guard before applying the query limit. Each equality proof for the first occurrence applies to all group members. This includes expressions recomputed in separate registers. A comparison and its negation remain distinct.
 
@@ -147,7 +147,7 @@ The [bands program](../examples/native/bands.ras) computes sixteen distinct thre
 
 By default the `fanout` workload repeats the clearance decision 128 times under the same policy. Each implementation writes 256 words (2 KiB) per call. The driver checks every presence and payload word before timing. Run `python3 benchmarks/native.py --kernel fanout` to isolate output throughput. The reported nanoseconds cover the entire 128-slot call.
 
-To vary the number of outputs, use `--slots` with a single kernel. The `bands` driver accepts 1 through 64 different thresholds. For $n$ thresholds its policy covers $n+1$ possible patterns. The `fanout` driver accepts 1 through 8,192 copies of the same answer. The driver checks every slot for all six implementations. The JSON records the slot count and the number of passes per sample.
+To vary the number of outputs, use `--slots` with a single kernel. The `bands` driver accepts 1 through 256 different thresholds. For $n$ thresholds its policy covers $n+1$ possible patterns. The `fanout` driver accepts 1 through 8,192 copies of the same answer. The driver checks every slot for all six implementations. The JSON records the slot count and the number of passes per sample.
 
 ```sh
 python3 benchmarks/native.py --kernel bands --slots 64 --json "$d/bands64.json"

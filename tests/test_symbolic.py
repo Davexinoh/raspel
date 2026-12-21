@@ -1108,6 +1108,33 @@ class Symbolic(unittest.TestCase):
             self.assertEqual(f([x, 0], 1), [1, x < 32])
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_joint_proof_can_exceed_the_individual_search_limit(self):
+        prefix = "input x: Int; input pivot: Int; "
+        policy = prefix + "observer r budget 7; " + "".join(
+            f"allow r x >= {i}; " for i in range(1, 66))
+        parts = [f"reveal if x >= pivot {{ pivot >= {i} || x >= {i} }} "
+                 f"else {{ pivot >= {i} && x >= {i} }} to r; " for i in range(1, 66)]
+        src = prefix + "".join(parts)
+        ir, log = self.native_artifact(policy, src, "joint65.ll", mode="llvm")
+        self.assertIn("queries=1 rewrites=65", log)
+        self.assertNotIn("%r1 = load", ir.read_text())
+        # An unrelated non-select after the tuple need not block the proof.
+        _, log = self.native_artifact(policy, src + "reveal !(x >= 65) to r;",
+                                      "joint66.ll", mode="llvm")
+        self.assertIn("queries=1 rewrites=65", log)
+
+        # A bad final equality invalidates the whole speculation. Only 63
+        # individual proofs remain, and the last result must retain polarity.
+        mixed = prefix + "".join(parts[:-1]) + (
+            "reveal if x >= pivot { !(x >= 65) } else { !(x >= 65) } to r;")
+        f, log = self.kernel(policy, mixed, "joint-fallback")
+        self.assertIn("queries=64 rewrites=63", log)
+        for x in range(67):
+            expected = [v for i in range(1, 65) for v in (1, x >= i)]
+            for pivot in (-1, 70):
+                self.assertEqual(f([x, pivot], 65), expected + [1, x < 65])
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_native_search_never_substitutes_an_opposite_predicate(self):
         # The only nearby permitted comparison has the opposite truth
         # value. Its presence is a search hint and cannot prove equality.
