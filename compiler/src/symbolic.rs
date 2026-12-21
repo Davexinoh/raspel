@@ -301,29 +301,49 @@ impl Problem<'_> {
         self.query(n, clauses, witness)
     }
 
-    // Search for the first impossible width. Never report an exact cardinality
-    // when the last query merely gives a lower bound.
-    fn width(&self, base: &[usize], trace: &[usize]) -> Result<String> {
-        if trace.is_empty() {
-            return Ok("1".into());
+    // Return min(actual width, MAX_COPIES). The caller supplies established
+    // lower and upper bounds on this capped value, never a policy allowance.
+    fn width(
+        &self,
+        base: &[usize],
+        trace: &[usize],
+        mut lo: usize,
+        upper: usize,
+        values: &Values,
+    ) -> Result<usize> {
+        if lo == upper || trace.is_empty() {
+            return Ok(lo);
         }
-        let (mut lo, mut hi) = (1, 2);
-        while self.distinct_traces(base, trace, hi, false)?.is_some() {
-            if hi == MAX_COPIES {
-                return Ok(format!("{MAX_COPIES}+"));
+        // Measurement precedes admission. Only the actual trace can supply
+        // this bound, with every tag included and no reliance on authority.
+        let bits = values.bits(self.program, base, trace, self.math_int);
+        let limit = if bits < u64::from(usize::BITS) {
+            upper.min(1usize << bits)
+        } else {
+            upper
+        };
+        if lo > limit {
+            return Err("inconsistent width bounds".into());
+        }
+        // Grow the feasible lower bound, then bisect below the first
+        // impossible size. Never submit a query beyond the proven cap.
+        while lo < limit {
+            let mut hi = (2 * lo).min(limit);
+            if self.distinct_traces(base, trace, hi, false)?.is_some() {
+                lo = hi;
+                continue;
             }
-            lo = hi;
-            hi = (2 * hi).min(MAX_COPIES);
-        }
-        while hi - lo > 1 {
-            let mid = lo + (hi - lo) / 2;
-            if self.distinct_traces(base, trace, mid, false)?.is_some() {
-                lo = mid;
-            } else {
-                hi = mid;
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if self.distinct_traces(base, trace, mid, false)?.is_some() {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
             }
+            break;
         }
-        Ok(lo.to_string())
+        Ok(lo)
     }
 
     fn report_refinement(
@@ -331,24 +351,36 @@ impl Problem<'_> {
         scope: &Scope,
         prior: usize,
         split: bool,
-        measure: bool,
+        measure: Option<&Values>,
     ) -> Result<()> {
         let (history, next) = scope.trace.split_at(prior);
         let kind = if split { "REFINES" } else { "UNCHANGED" };
-        if measure {
+        if let Some(values) = measure {
             let mut current = scope.known.clone();
             current.extend_from_slice(history);
-            let before = self.width(&scope.known, history)?;
+            let before = self.width(&scope.known, history, 1, MAX_COPIES, values)?;
             let step = if split {
-                self.width(&current, next)?
+                // The refinement witness already proves two distinct answers.
+                self.width(&current, next, 2, MAX_COPIES, values)?
             } else {
-                "1".into()
+                1
             };
-            let total = if split {
-                self.width(&scope.known, &scope.trace)?
-            } else {
-                before.clone()
-            };
+            // Every old class has at least one continuation and at most
+            // step of them. One class attains the maximum step width.
+            let total = self.width(
+                &scope.known,
+                &scope.trace,
+                before.max(step),
+                (before * step).min(MAX_COPIES),
+                values,
+            )?;
+            let [before, step, total] = [before, step, total].map(|width| {
+                if width == MAX_COPIES {
+                    format!("{width}+")
+                } else {
+                    width.to_string()
+                }
+            });
             report!(
                 self,
                 "{kind} {} | widths before={before} step={step} proposed={total}",
@@ -537,10 +569,11 @@ pub fn refines_history(
         let (history, next) = s.trace.split_at(len);
         (!next.is_empty()).then(|| ((s, len), separation(&s.known, history, next)))
     });
+    let values = (verbose && measure).then(|| Values::new(program));
     let mut changed = false;
     for ((scope, len), split) in problem.pairs(checks)? {
         if verbose {
-            problem.report_refinement(scope, len, split, measure)?;
+            problem.report_refinement(scope, len, split, values.as_ref())?;
         }
         changed |= split;
     }

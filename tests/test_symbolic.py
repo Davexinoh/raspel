@@ -276,6 +276,38 @@ class Symbolic(unittest.TestCase):
         self.assertIn("3 distinct transcripts", self.invoke(rules, src, 1))
         self.invoke(rules + ' assume t == "a" || t == "b";', src)
 
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_measure_reuses_split_witness_and_structural_limit(self):
+        self.new_session("input x: Bool; observer r budget 1; allow r x;")
+        counter = self.state.parent / "starts"
+        wrapper = self.state.parent / "count-z3"
+        wrapper.write_text('#!/bin/sh\necho start >> "$COUNTER"\nexec "$SOLVER" "$@"\n')
+        wrapper.chmod(0o700)
+        env = dict(os.environ, RASPEL_Z3=str(wrapper), COUNTER=str(counter),
+                   SOLVER=shutil.which(os.environ.get("RASPEL_Z3", "z3")))
+        result = self.propose("input x: Bool; reveal x to r;", measure=True, env=env)
+        self.assertIn("widths before=1 step=2 proposed=2", result)
+        # Exactly one refinement batch and one admission batch.
+        self.assertEqual(counter.read_text().splitlines(), ["start", "start"])
+
+    def test_measure_capped_product_and_unchanged_step(self):
+        self.new_session("input x: Int; input b: Bool; observer r budget 65; "
+                         "allow r x; allow r b;")
+        result = self.propose("input x: Int; reveal x to r;", measure=True)
+        self.assertIn("widths before=1 step=17+ proposed=17+", result)
+        result = self.propose("input b: Bool; reveal b to r;", measure=True)
+        self.assertIn("widths before=17+ step=2 proposed=17+", result)
+        result = self.propose("input b: Bool; reveal !b to r;", measure=True)
+        self.assertIn("widths before=17+ step=1 proposed=17+", result)
+
+    def test_pre_admission_measure_counts_unauthorized_presence(self):
+        self.new_session("input g: Bool; observer r budget 0;")
+        # Using the empty permission as an upper bound here would erase
+        # the difference between a zero payload and no message at all.
+        result = self.propose("input g: Bool; reveal 0 to r when g;", 1, measure=True)
+        self.assertIn("widths before=1 step=2 proposed=2", result)
+        self.assertIn("DENY r | authority", result)
+
     def test_session_repeat_and_lifetime_width(self):
         self.new_session((ROOT / "examples/symbolic/eligibility.rpl").read_text(), math=True)
         files = ROOT / "examples/session"
