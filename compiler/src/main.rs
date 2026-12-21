@@ -1,5 +1,9 @@
-//! Raspel's finite expression core. Emit typed, straight-line register code.
+//! Raspel's typed expression core, symbolic verifier and native compiler.
 //! Pure non-recursive functions are checked at definition and inlined at calls.
+mod native;
+mod policy;
+mod symbolic;
+
 use std::{collections::HashMap, env, fs, process::ExitCode};
 
 type Result<T> = std::result::Result<T, String>;
@@ -123,6 +127,35 @@ struct Function {
     param: Ty,
     code: Vec<Inst>,
     result: Reg,
+}
+
+#[derive(Debug)]
+struct Release {
+    line: usize,
+    reg: usize,
+    receiver: String,
+}
+
+struct Program {
+    code: Vec<Inst>,
+    releases: Vec<Release>,
+}
+
+impl Program {
+    fn ir(&self) -> String {
+        let mut records = vec![];
+        for i in &self.code {
+            let mut output = format!("{} {:?} {}", i.at, i.ty, i.op);
+            for a in &i.args {
+                output.push_str(&format!(" {a}"))
+            }
+            records.push(output);
+        }
+        for e in &self.releases {
+            records.push(format!("{} reveal {} {}", e.line, e.reg, e.receiver));
+        }
+        records.join("\n")
+    }
 }
 
 struct Parser {
@@ -281,7 +314,7 @@ impl Parser {
         Ok(left)
     }
 
-    fn compile(mut self) -> Result<String> {
+    fn program(mut self) -> Result<Program> {
         let mut main = Block::default();
         let mut releases = vec![];
         while self.peek() != "<end>" {
@@ -291,10 +324,11 @@ impl Parser {
                 self.expect("to")?;
                 let receiver = self.name()?;
                 self.expect(";")?;
-                releases.push(format!(
-                    "{} reveal {} {}",
-                    kind.line, value.id, receiver.text
-                ));
+                releases.push(Release {
+                    line: kind.line,
+                    reg: value.id,
+                    receiver: receiver.text,
+                });
                 continue;
             }
             let name = self.name()?;
@@ -344,42 +378,72 @@ impl Parser {
         if releases.is_empty() {
             return Err("1:1: program needs at least one reveal".into());
         }
-        let mut output = String::new();
-        for i in main.code {
-            output.push_str(&format!("{} {:?} {}", i.at, i.ty, i.op));
-            for a in i.args {
-                output.push_str(&format!(" {a}"))
-            }
-            output.push('\n');
-        }
-        Ok(output + &releases.join("\n"))
+        Ok(Program {
+            code: main.code,
+            releases,
+        })
     }
 }
 
-fn compile(source: &str) -> Result<String> {
-    Parser {
+fn parser(source: &str) -> Result<Parser> {
+    Ok(Parser {
         tokens: lex(source)?,
         pos: 0,
         funcs: HashMap::new(),
+    })
+}
+
+fn compile(source: &str) -> Result<String> {
+    Ok(parser(source)?.program()?.ir())
+}
+
+fn read(path: &str) -> Result<String> {
+    fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
+}
+
+const USAGE: &str = "usage: raspelc prove [--math-int] POLICY.rpl PROGRAM.ras
+       raspelc build POLICY.rpl PROGRAM.ras -o OUTPUT
+       raspelc PROGRAM.ras";
+
+fn driver(args: &[String]) -> Result<bool> {
+    if let [path] = args {
+        if matches!(path.as_str(), "--help" | "-h") {
+            println!("{USAGE}");
+            return Ok(true);
+        }
+        println!(
+            "{}",
+            compile(&read(path)?).map_err(|e| format!("{path}:{e}"))?
+        );
+        return Ok(true);
     }
-    .compile()
+    let (policy, src, output, unbounded) = match args {
+        [cmd, p, s] if cmd == "prove" => (p, s, None, false),
+        [cmd, flag, p, s] if cmd == "prove" && flag == "--math-int" => (p, s, None, true),
+        [cmd, p, s, flag, o] if cmd == "build" && flag == "-o" => (p, s, Some(o), false),
+        _ => return Err(USAGE.into()),
+    };
+    let mut program = parser(&read(src)?)
+        .and_then(Parser::program)
+        .map_err(|e| format!("{src}:{e}"))?;
+    let contract =
+        policy::parse(&read(policy)?, &mut program).map_err(|e| format!("{policy}:{e}"))?;
+    if !symbolic::prove(&program, &contract, unbounded)? {
+        return Ok(false);
+    }
+    if let Some(out) = output {
+        native::build(&program, &contract, out)?;
+        println!("BUILT {out}");
+    }
+    Ok(true)
 }
 
 fn main() -> ExitCode {
-    let Some(path) = env::args().nth(1) else {
-        eprintln!("usage: raspelc FILE.ras (emit typed IR only)");
-        return ExitCode::from(2);
-    };
-    match fs::read_to_string(&path)
-        .map_err(|e| e.to_string())
-        .and_then(|s| compile(&s))
-    {
-        Ok(code) => {
-            println!("{code}");
-            ExitCode::SUCCESS
-        }
+    match driver(&env::args().skip(1).collect::<Vec<_>>()) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
         Err(e) => {
-            eprintln!("{path}:{e}");
+            eprintln!("{e}");
             ExitCode::from(2)
         }
     }

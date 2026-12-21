@@ -1,0 +1,144 @@
+"""Differential oracle for the Rust-only compiler. No Python in its execution path."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+
+from raspel import Model
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = shutil.which("cargo") and shutil.which(os.environ.get("RASPEL_Z3", "z3"))
+
+
+@unittest.skipUnless(TOOLS, "requires Cargo and Z3 (PATH or RASPEL_Z3)")
+class Symbolic(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.root = Path(cls.tmp.name)
+        subprocess.run(["cargo", "build", "--offline", "--locked", "--quiet",
+                        "--target-dir", str(cls.root), "--manifest-path",
+                        str(ROOT / "compiler/Cargo.toml")], check=True)
+        cls.compiler = cls.root / "debug/raspelc"
+
+    def invoke(self, policy, source, status=0, output=None, math=False, env=None):
+        (self.root / "in.rpl").write_text(policy)
+        (self.root / "in.ras").write_text(source)
+        args = ["build" if output else "prove"]
+        if math:
+            args.append("--math-int")
+        args += ["in.rpl", "in.ras"]
+        if output:
+            args += ["-o", output]
+        r = subprocess.run([self.compiler, *args], cwd=self.root,
+                           capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(r.returncode, status, (policy, source, r.stdout, r.stderr))
+        return r.stdout + r.stderr
+
+    def test_boolean_truth_tables_against_finite_oracle(self):
+        # Every Boolean function of two inputs, under four distinct contracts.
+        prefix = "input x: Bool; input y: Bool; "
+        table = "worlds a b c d\nview x 0 0 1 1\nview y 0 1 0 1\n"
+        policies = [
+            ("observer r budget 1; allow r x;", "observer r budget 1\nallow x"),
+            ("observer r budget 0; knows r y; allow r x;",
+             "observer r budget 0\nknows y\nallow x"),
+            ("observer r budget 1; allow r x; allow r y; preserve r x;",
+             "observer r budget 1\nallow x y\npreserve x"),
+            ("observer r budget 0;", "observer r budget 0"),
+        ]
+        for bits in range(16):
+            vals = tuple(bool(bits & (1 << i)) for i in range(4))
+            a, b, c, d = [str(x).lower() for x in vals]
+            program = (prefix + f"reveal if x {{ if y {{ {d} }} else {{ {c} }} }} "
+                       f"else {{ if y {{ {b} }} else {{ {a} }} }} to r;")
+            for rules, finite in policies:
+                oracle = Model(table + finite)
+                _, ok, _ = oracle.observe(oracle.initial, vals, ["r"])
+                self.invoke(prefix + rules, program, status=0 if ok else 1)
+
+    def test_int_boundary_and_unbounded_mode(self):
+        p = "input x: Int; observer o budget 0;"
+        s = "input x: Int; reveal x > 9223372036854775807 to o;"
+        self.invoke(p, s)
+        self.assertIn("DENY o | authority", self.invoke(p, s, 1, math=True))
+
+    def test_preservation_must_be_rechecked_on_machine_domain(self):
+        # The large integer supplies the only matching world for x=true, y=false.
+        p = ("input x: Bool; input y: Bool; input n: Int;\n"
+             "assume !x || y || n > 9223372036854775807;\n"
+             "observer o budget 1; allow o x;\n"
+             "preserve o y;")
+        s = "input x: Bool; reveal x to o;"
+        self.invoke(p, s, math=True)
+        path = self.root / "blocked"
+        self.assertIn("policy line 4", self.invoke(p, s, 1, output=path))
+        self.assertFalse(path.exists())
+
+    def test_nontrivial_scale(self):
+        inputs = " ".join(f"input b{i}: Bool;" for i in range(256))
+        predicate = " && ".join(f"b{i}" for i in range(256))
+        p = inputs + f" observer o budget 1; allow o {predicate};"
+        # All 256 flags affect the answer. Prove equivalence via De Morgan.
+        negative = " || ".join(f"!b{i}" for i in range(256))
+        s = inputs + f" reveal !({negative}) to o;"
+        self.assertIn("256 inputs", self.invoke(p, s))
+
+    def test_same_case_must_satisfy_all_assumptions(self):
+        src = "input x: Int; reveal x to o;"
+        rules = "input x: Int; observer o budget 1; allow o x;"
+        self.assertIn("3-copy", self.invoke(rules + " assume x >= 1 && x <= 2;", src))
+        self.assertIn("distinct transcripts", self.invoke(rules + " assume x >= 1 && x <= 3;", src, 1))
+        self.assertIn("empty input domain", self.invoke(rules + " assume x > x;", src, 2))
+
+    def test_groups_combine_histories_and_baselines(self):
+        s = (ROOT / "examples/symbolic/team.ras").read_text()
+        p = (ROOT / "examples/symbolic/team.rpl").read_text()
+        self.assertIn("DENY shared | preserve", self.invoke(p, s, 1))
+        self.invoke(p.replace("preserve shared north == day;", "knows scheduler day; "
+                              "knows facilities north;").replace("shared facilities scheduler budget 2",
+                                                                  "shared facilities scheduler budget 0"), s)
+        self.assertIn("DENY public | budget", self.invoke(
+            (ROOT / "examples/symbolic/eligibility.rpl").read_text(),
+            (ROOT / "examples/programs/eligibility.ras").read_text(), 1))
+
+    def test_type_and_policy_fail_closed(self):
+        for policy, src in [
+            ("observer r budget 0;", "input x: Int; reveal x to r;"),
+            ("input x: Int; observer r budget 0;", "input x: Bool; reveal x to r;"),
+            ("observer r budget 0; allow r secret;", "let secret = true; reveal secret to r;"),
+            ("observer r budget 1; max_lift r x 2;", "reveal true to r;"),
+            ("observer r budget 0; assume 1;", "reveal true to r;"),
+            ("observer r budget 0;", "reveal true to other;"),
+            ("observer r budget 0; coalition g r r budget 0;", "reveal true to r;"),
+        ]:
+            self.invoke(policy, src, 2)
+        self.assertIn("INCONCLUSIVE", self.invoke(
+            "input x: Int; observer o budget 5; allow o x;", "input x: Int; reveal x to o;", 2))
+        self.assertIn("cannot start Z3", self.invoke(
+            "observer o budget 0;", "reveal true to o;", 2,
+            env=dict(os.environ, RASPEL_Z3=str(self.root / "missing"))))
+
+    def test_native_inputs_and_domain_guard(self):
+        path = self.root / "limit"
+        self.invoke((ROOT / "examples/symbolic/limit.rpl").read_text(),
+                    (ROOT / "examples/symbolic/limit.ras").read_text(), output=path)
+        for data, expected in [("100\n20\n", '"covered"'), ("19\n20\n", '"short"'),
+                               ("0\n0\n", '"covered"'), ("9223372036854775807\n1\n", '"covered"'),
+                               ("-1\n5\n", None), ("2\n", None), ("a\nb\n", None)]:
+            r = subprocess.run([path], input=data, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0 if expected else 2)
+            self.assertEqual(r.stdout, f"merchant\t{expected}\n" if expected else "")
+
+    def test_text_and_denied_build(self):
+        path = self.root / "text"
+        policy = 'input x: Text; observer r budget 1; allow r x == "north";'
+        self.invoke(policy, "input x: Text; reveal x to r;", 1, output=path)
+        self.assertFalse(path.exists())
+        self.invoke(policy, 'input x: Text; reveal x != "north" to r;', output=path)
+        for value in ("north", "a very long text", "", "界"):
+            r = subprocess.check_output([path], input=value+"\n", text=True)
+            self.assertEqual(r, "r\t"+str(value != "north").lower()+"\n")

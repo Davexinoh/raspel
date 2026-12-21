@@ -1,0 +1,5 @@
+input north: Bool;
+input east: Bool;
+observer courier budget 1;
+allow courier north;
+preserve courier east;

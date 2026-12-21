@@ -1,0 +1,4 @@
+input north: Bool;
+input day: Bool;
+reveal north to facilities;
+reveal day to scheduler;

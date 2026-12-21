@@ -1,0 +1,9 @@
+input age: Int;
+assume age >= 0;
+observer app_a budget 1;
+allow app_a age >= 18;
+observer app_b budget 1;
+allow app_b age >= 21;
+coalition public app_a app_b budget 1;
+allow public age >= 18;
+allow public age >= 21;

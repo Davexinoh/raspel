@@ -1,0 +1,133 @@
+# Raspel · Symbolic disclosure analysis
+
+**Design note 02** · [Compiler commands](../compiler/README.md) · [Typed core](type-effects.md) · [Executable examples](../examples/symbolic)
+
+The finite checker evaluates a table. The symbolic checker asks whether a counterexample exists. Both implement the same deterministic disclosure contract. The symbolic path reads a trusted `.rpl` policy and a typed `.ras` program. The policy supplies predicates on inputs in place of a `worlds` list.
+
+## 1. What is a possible world?
+
+Let $x$ be a tuple of typed inputs. A predicate $D(x)$ describes feasible inputs. Types determine the product domain, and each `assume` conjoins a constraint. For a balance and a spending limit, one possible contract is
+
+```text
+input balance: Int;
+input limit: Int;
+assume balance >= 0 && limit >= 0;
+observer merchant budget 1;
+allow merchant balance >= limit;
+```
+
+With nonnegative signed 64-bit inputs, this admits $2^{126}$ ordered pairs. In mathematical integer mode it admits infinitely many. The compiler rejects an inconsistent domain instead of certifying a program vacuously.
+
+For observer or group $Q$, define three tuples of expressions.
+
+| Symbol | Source | Meaning |
+| --- | --- | --- |
+| $B_Q(x)$ | `knows` | Baseline information at the beginning of this analysis |
+| $A_Q(x)$ | `allow` | Permitted distinctions, in addition to the baseline |
+| $T_Q(x)$ | `reveal` | Ordered trace visible to the recipient |
+
+Coalitions pool member baselines and observe the subsequence of all releases to their members. Their permissions and limits are declared independently. The histories from a previous invocation are not inferred. Encode known facts in the policy and include all releases charged to the same cumulative budget.
+
+## 2. Authority is a relation on two executions
+
+A single execution cannot say whether its result reveals more than a permitted view. Hold permitted information fixed and vary everything else. Violation means the following formula is satisfiable, suppressing the index Q.
+
+$$
+\exists x,y.\ D(x)\land D(y)\land B(x)=B(y)\land A(x)=A(y)\land T(x)\ne T(y).
+$$
+
+A satisfying assignment is a pair of inputs with equal permissions and different observations. Unsatisfiability means T factors through the pair (B,A). To construct that factor, choose a representative input for each feasible pair and return its trace. The absence of a violating pair makes the result independent of the representative.
+
+For example, `if !(balance < limit) { "covered" } else { "short" }` is a function of the allowed predicate. Revealing `balance` itself is not. Neither proof needs to enumerate account balances.
+
+The construction is an instance of [self-composition](https://www-sop.inria.fr/everest/Tamara.Rezk/publication/Barthe-DArgenio-Rezk.pdf), a standard way to express relational information flow through multiple executions of the same program.
+
+## 3. A k-bit budget is a cardinality assertion
+
+For every baseline value b, at most $2^k$ distinct traces may occur. Write $N=2^k+1$. Violation requires N feasible inputs with equal baselines and pairwise distinct outputs.
+
+$$
+\exists x_1,\ldots,x_N.\quad
+\bigwedge_i D(x_i)\ \land\
+\bigwedge_{i>1} B(x_i)=B(x_1)\ \land\
+\bigwedge_{i<j} T(x_i)\ne T(x_j).
+$$
+
+**Equivalence.** Each satisfying assignment supplies N distinct labels in one baseline cell. Conversely, if a cell is too wide, select one representative for each of any N distinct labels. This proof holds even on an infinite input domain. The witness size depends on the permitted *output* count.
+
+In the wallet example, `age >= 18` and `age >= 21` yield exactly three possible pairs at a fixed date. A one-bit cap therefore fails. One possible witness consists of the ages 0, 18 and 21. No actual wallet data enters the analysis.
+
+**Shortcut.** The product of the cardinalities of the trace components bounds its range. Once authority has been proved, the allowed tuple gives another bound within any fixed baseline cell. The checker uses the smaller bound. Constants cost zero in this estimate, a Bool costs one and a machine Int costs 64. An unknown or unbounded cardinality receives no finite shortcut. These are sufficient upper bounds, not measurements of actual leakage.
+
+**Limits.** The exact query contains $N(N-1)/2$ trace comparisons. This implementation limits that expansion to 17 copies, covering budgets up to four bits when the shortcut does not apply. Larger unresolved queries are inconclusive, never successful. This construction is related to [bounded quantitative information-flow problems](https://arxiv.org/abs/1112.4237).
+
+### How releases compose
+
+Let $W(T\mid B)$ be the supremum over feasible baselines $b$ of the number of possible traces $T$ in that cell. Use $+\infty$ for unbounded width. Define the worst-case disclosure cost as $L(T\mid B)=\log_2 W(T\mid B)$. This is a range bound. It gives no likelihood to a trace. The source language currently accepts integer caps on this real-valued quantity.
+
+For two successive observations $T,U$, count the leaves of the observation tree at a fixed baseline. Each first answer $t$ branches into the set of second answers still possible after seeing $t$.
+
+$$
+|\{(T(x),U(x)): D(x), B(x)=b\}| =
+\sum_{t \text{ feasible at } b}
+|\{U(x): D(x), B(x)=b,T(x)=t\}|.
+$$
+
+Taking the largest branch width as an upper bound on each summand and then taking logarithms gives
+
+$$
+L((T,U)\mid B) \le L(T\mid B) + L(U\mid B,T).
+$$
+
+A repeated deterministic answer costs zero conditional bits. Two age thresholds give an example of strict inequality. Below age 18 only one second answer is possible. At age 18 or higher both second answers remain possible. The joint cost is $\log_2(1+2)\approx1.585$ bits, while the sum of the two worst-case bounds is two bits. Counting full traces recovers that difference.
+
+For persistent use, the prior trace $H$ becomes part of the next baseline when calculating *additional* distinctions. A lifetime cap still applies to $(H,T)$ relative to the original baseline. Resetting that cap after every call would let a sequence of yes/no questions disclose an entire value. A persistent symbolic implementation would need to link the inputs shared across calls and retain constraints describing each history. The current symbolic compiler checks one program at a time.
+
+## 4. Preservation needs a matching execution
+
+A protected expression S must keep every initially feasible value possible after any observed trace. Let x specify the observed record and y a world with the same background and a candidate protected value. Preservation asks for a third world z that realizes both.
+
+$$
+\forall x,y\in D.\quad B(x)=B(y)\Rightarrow
+\exists z\in D.\quad B(z)=B(x)\land T(z)=T(x)\land S(z)=S(y).
+$$
+
+The compiler asks Z3 for the negation. A violation gives x and y for which no z exists. The third execution is universally quantified in that query, including its register equations under the domain guard. This alternation is more difficult for the solver than the two-execution authority check. A timeout or unknown answer is inconclusive.
+
+**Example.** Let the team predicate be `north == day`. Seeing only the building still permits either team by varying the shift. Seeing only the shift has the symmetric property. Pooling the two fixes the predicate. The coalition can pass the authority and numeric budget tests while failing preservation.
+
+## 5. Why one final trace suffices
+
+Earlier traces are projections of the final trace in this fragment. If the final trace is a function of permitted data, every prefix is too. Projection can only merge output classes, so no prefix has larger width. Any z matching a final trace also matches each prefix. Thus final acceptance implies acceptance at every prefix, provided permissions, worlds, baselines and recipient identities are fixed.
+
+This equivalence need not survive an observable change of policy, dynamic recipients or externally visible denials. The finite checker reports the first failing prefix. The symbolic checker reports a failing scope and obligation on the whole trace.
+
+## 6. From registers to solver obligations
+
+The Rust front end expands pure calls into a typed immutable register graph. For each symbolic execution it creates fresh input variables and adds one defining equation for every computed register. Equality, comparisons, Boolean connectives and conditionals lower directly to solver operations. In particular, the result of `if g { a } else { b }` becomes `ite(g,a,b)`. A condition with identical branches leaks nothing through that result.
+
+**Adequacy argument.** Fix a feasible input. The input registers are determined. If every earlier register agrees with concrete evaluation, the next constraint determines the same value by the corresponding total operation. Induct over the acyclic graph. The trace extracted from release registers agrees with the source trace. Together with the reductions above, unsatisfiability of the violation formulas suffices for the modeled contract. The argument assumes the translation, solver and backend are correct. It is not a mechanized compiler proof.
+
+The compiler uses the [SMT-LIB interface to Z3](https://microsoft.github.io/z3guide/docs/logic/basiccommands/). Each query has a five-second solver timeout. Model printing repeats a satisfiable query to extract witnesses. Failure to obtain a conclusive solver result prevents binary generation. `VERIFIED` is a solver verdict under the model, not a portable proof certificate.
+
+## 7. Mathematical integers and real execution
+
+Default proofs and builds restrict Int inputs to the signed 64-bit range. `prove --math-int` removes these input bounds. Literals still use the source language's range. The native backend always repeats its own machine-domain analysis. For example, `x > 9223372036854775807` is constant for machine integers and informative over mathematical integers.
+
+Restricting a domain cannot create a new violating authority pair or a new budget witness. Preservation is subtler. Restriction may remove the third world needed to preserve a fact. Rechecking the actual deployment domain is consequently essential.
+
+For example, take two Booleans x and y and an integer n. Assume `!x || y || n > 9223372036854775807`. Release x and require that y keep both possible values. With mathematical integers, the combination x=true and y=false is feasible by choosing n large enough. On a signed 64-bit machine that combination disappears. Observing x=true then forces y=true. The [build regression test](../tests/test_symbolic.py) exercises this distinction.
+
+Text is an equality-only sort. The solver uses strings. Native inputs are UTF-8 lines and text literals are printable ASCII without escapes. Equality patterns on finitely many values and literals can be represented in either domain by assigning distinct fresh strings to the other classes. This argument would require revision for length, indexing or ordering operations.
+
+The generated executable validates input count, types and assumptions before printing any release. It emits all recipients' records to one developer console, with quoted Text values. Only run it as a demonstration with synthetic data. Separate delivery, input-error observability, timing, side channels and rollback-resistant history are outside this claim.
+
+## 8. A predicate is not a probability measure
+
+A domain predicate determines feasibility. It does not determine relative frequency. Even a countably infinite collection of integers has no uniform distribution giving equal mass to every member. A valid posterior calculation needs a measure and a model of correlations.
+
+The symbolic parser rejects `weights` and `max_lift`. Use the [weighted finite checker](checker.md#weighted-observations) for those contracts. A future symbolic probability backend must integrate or bound the mass of each observation class. It cannot safely replace a probability bound with satisfiability alone.
+
+## 9. Differential validation
+
+[The integration tests](../tests/test_symbolic.py) compare all sixteen two-input Boolean functions under four policy families to the independent finite checker, including baseline-relative and support constraints. Other tests exercise quantified group checks, native input guards, inconsistent assumptions, exact integer boundaries, unsupported policies and missing solver behavior. A 256-input test compares a conjunction with its De Morgan dual. It has $2^{256}$ possible assignments, but the authority obligation requires only two symbolic executions. This test illustrates the representation advantage on a structured formula. It gives no general polynomial-time guarantee.

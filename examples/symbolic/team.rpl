@@ -1,0 +1,12 @@
+input north: Bool;
+input day: Bool;
+observer facilities budget 1;
+allow facilities north;
+preserve facilities north == day;
+observer scheduler budget 1;
+allow scheduler day;
+preserve scheduler north == day;
+coalition shared facilities scheduler budget 2;
+allow shared north;
+allow shared day;
+preserve shared north == day;

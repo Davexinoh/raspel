@@ -1,12 +1,88 @@
-# Raspel compiler · Finite core
+# Raspel compiler
 
-[Type and effect calculus](../docs/type-effects.md) · [Programs](../examples/programs) · [Reference model](../docs/checker.md)
+[Symbolic disclosure](../docs/symbolic.md) · [Type and effect calculus](../docs/type-effects.md) · [Source grammar](#grammar) · [Examples](../examples/symbolic)
 
-The first compiler turns a typed `.ras` program and a trusted `.rsp` model into a **native simulator for the declared finite worlds**. It infers output tables from expressions. A programmer no longer has to hand-author a table for every proposed release.
+The Rust compiler checks what each recipient can learn from a program's outputs. A separate policy defines the inputs, legal values, recipients, permitted facts and budgets. The same `.ras` source can also run against the finite reference model.
+
+| Goal | Entry point | Input model | Requirements |
+| --- | --- | --- | --- |
+| Prove a deterministic policy | `raspelc prove` | `.rpl` predicates | Rust toolchain and Z3 |
+| Build a native executable for new inputs | `raspelc build` | `.rpl` predicates, signed 64-bit integers | Rust toolchain, native linker and Z3 |
+| Inspect typed registers | `raspelc PROGRAM.ras` | Source only | Rust toolchain |
+| Simulate cases or check posterior lift | `python3 raspelc.py` | `.rsp` finite model | Python 3.9+ and Rust toolchain |
+
+## Prove and run a program
+
+From the repository root on macOS or Linux, use stable Rust with Cargo and the [Z3 command-line solver](https://github.com/Z3Prover/z3/releases). Put `z3` on your PATH or set `RASPEL_Z3` to its absolute executable path. The Rust compiler has no external crate dependencies. The generated executable runs without Python or Z3.
+
+```sh
+cargo build --offline --locked --manifest-path compiler/Cargo.toml
+c=compiler/target/debug/raspelc
+"$c" prove --math-int examples/symbolic/limit.rpl examples/symbolic/limit.ras
+out=$(mktemp -d)
+"$c" build examples/symbolic/limit.rpl examples/symbolic/limit.ras -o "$out/limit"
+printf '100\n20\n' | "$out/limit"
+printf '19\n20\n' | "$out/limit"
+```
+
+The [merchant policy](../examples/symbolic/limit.rpl) permits the merchant to learn whether a balance covers a limit. Both inputs must be nonnegative.
+
+```text
+input balance: Int;
+input limit: Int;
+assume balance >= 0 && limit >= 0;
+observer merchant budget 1;
+allow merchant balance >= limit;
+```
+
+The [program](../examples/symbolic/limit.ras) uses a different expression for the same decision.
+
+```text
+input balance: Int;
+input limit: Int;
+let covered = !(balance < limit);
+reveal if covered { "covered" } else { "short" } to merchant;
+```
+
+The first proof covers every pair of nonnegative mathematical integers. The build repeats verification on the signed 64-bit domain. The two runs print `merchant` followed by a tab and `"covered"` or `"short"`. Try replacing the last line with `reveal balance to merchant;` to see two inputs with identical permission and different observations.
+
+**Runtime boundary.** Supply one UTF-8 line per policy input, in declaration order, then EOF. Accepted values are `true` or `false`, signed decimal integers and raw text. Invalid inputs fail before any releases. The local executable prints every recipient's records to one console. Use synthetic inputs. This version has no isolated delivery, cross-run history or timing protection.
+
+## Writing a symbolic policy
+
+Each declaration ends with a semicolon. Define names before use. Policy expressions can reference declared inputs only. The program must match their types and may use a subset of them. Keep this policy under independent review because changing a permission changes the property being proved.
+
+| Declaration | Meaning |
+| --- | --- |
+| `input x: Int;` | Declare an input to the model. |
+| `assume x >= 0;` | Restrict legal inputs. The compiler rejects an empty domain. |
+| `observer a budget 1;` | Permit at most two distinct output histories for a fixed baseline. |
+| `knows a x >= 18;` | Treat this fact as already known. |
+| `allow a x >= 21;` | Allow distinctions determined by this fact and other permissions. Without permissions, the trace must be determined by the baseline alone. |
+| `preserve a x >= 65;` | Keep every previously possible value of this expression possible after any trace. |
+| `coalition joint a b budget 1;` | Pool two declared observers' baselines and traces. Give the group its own `allow` and `preserve` rules. |
+
+The declarations in the table illustrate syntax independently. These three complete examples each fail for a different reason. Run them separately.
+
+```sh
+"$c" prove examples/symbolic/dispatch.rpl examples/programs/implicit.ras
+"$c" prove examples/symbolic/eligibility.rpl examples/programs/eligibility.ras
+"$c" prove examples/symbolic/team.rpl examples/symbolic/team.ras
+```
+
+1. A branch exposes an unauthorized east/west distinction.
+2. Two age tests yield three joint outcomes. The group budget allows two.
+3. Building and shift together determine a protected fact, even though each recipient alone can still imagine both values.
+
+Exit status 0 indicates success, 1 a policy counterexample and 2 an error or inconclusive result. Only a successful build installs a new executable. Existing output paths are never overwritten. A solver timeout, unsupported probability rule or unresolved budget above the [17-copy expansion limit](../docs/symbolic.md#3-a-k-bit-budget-is-a-cardinality-assertion) blocks the build.
+
+## Finite reference compiler
+
+The [finite driver](../raspelc.py) turns a typed `.ras` program and a trusted `.rsp` model into a **native simulator for the declared finite worlds**. It infers output tables from expressions. A programmer no longer has to hand-author a table for every proposed release.
 
 The compiler checks one execution starting from the model's declared baseline. There is no network I/O in the source language. The simulator prints the complete trace, including all recipients, to the developer's terminal. Use synthetic inputs. The executable embeds model data and is unsuitable for distribution to observers.
 
-## First build
+### First finite build
 
 Requirements are Python 3.9+, a current stable Rust toolchain with Cargo, and a native linker. No third-party libraries are needed. Run from the repository root on macOS or Linux.
 
@@ -26,7 +102,7 @@ courier	ready
 
 Use `--all` on the generated executable to simulate all cases in model order. The driver already checks those native traces against its inferred values before installing the file. `build` refuses to overwrite an existing path.
 
-## An actual program
+### Dispatch example
 
 ```text
 input north: Bool;
@@ -44,7 +120,7 @@ reveal if east { "ready" } else { "ready" } to courier;
 
 In [the model](../examples/programs/dispatch.rsp), the courier may learn north versus south. The depot label costs one bit. Revealing `north` then costs zero. Both branches of the last expression give the same string, so that release also costs zero. Change the last expression to `if east { "van" } else { "bike" }` and the program fails because NW and NE can now be distinguished.
 
-## Three expected denials
+### Three expected finite denials
 
 Run separately. Each command exits with status 1.
 
@@ -79,12 +155,12 @@ operator   ::= "||" | "&&" | "==" | "!=" | "<" | ">" | "<=" | ">="
 
 Operators above are grouped from low to high precedence as disjunction, conjunction, equality, ordering, then unary negation. Binary operators associate left. Source literals are `true`, `false`, nonnegative decimal integers within signed 64-bit range and double-quoted printable ASCII text without escapes. Use `#` for a line comment. Identifiers use ASCII letters, digits and underscores, starting with a letter or underscore.
 
-An input name must match a view in the model. A Bool input uses `true` or `false`. Int accepts signed 64-bit decimal values with an optional leading minus. Text retains each model token verbatim. Functions are pure, single-argument, non-recursive and may call earlier functions. They do not capture top-level values. A program has at least one release. Its order and recipients are fixed. Conditional release, loops, external calls and persistent runtime sessions are outside this fragment.
+In finite mode an input name must match a view in the model. A Bool input uses `true` or `false`. Int accepts signed 64-bit decimal values with an optional leading minus. Text retains each model token verbatim. Functions are pure, single-argument, non-recursive and may call earlier functions. They do not capture top-level values. A program has at least one release. Its order and recipients are fixed. Conditional release, loops, external calls and persistent runtime sessions are outside this fragment.
 
-## Implementation
+## Finite implementation
 
 1. [Rust front end](src/main.rs) lexes, resolves names, checks types and lowers to immutable registers. Function bodies are type-checked even when unused. Calls inline their register graphs using a fresh argument mapping.
-2. [Driver](../raspelc.py) evaluates each register over feasible rows and produces one column per release. The raw Cargo executable emits intermediate code only. Use the Python driver for policy checking.
+2. [Driver](../raspelc.py) evaluates each register over feasible rows and produces one column per release. The finite driver calls the Rust executable in register-output mode.
 3. [Policy engine](../raspel.py) checks each prefix for individuals and declared groups. [Weighted analysis](../risk.py) uses exact fractions for lift limits.
 4. The driver lowers the same registers to Rust expressions and uses `rustc` to produce the host executable. Every finite output is compared before installation. No executable is generated on policy denial.
 
@@ -97,4 +173,4 @@ cargo test --offline --locked --manifest-path compiler/Cargo.toml
 python3 -m unittest discover -s tests -v
 ```
 
-The integration tests require Cargo and rustc. Without them, Python reports the compiler tests as skipped. The suite compiles all 16 Boolean functions on the dispatch model's two inputs and compares each inferred result and verdict with the defining truth table.
+The symbolic integration suite requires Z3 and compares 64 verdicts against the finite checker. It skips when Cargo or Z3 is unavailable. The finite integration tests require Cargo and rustc. Without them, Python reports the compiler tests as skipped. The suite compiles all 16 Boolean functions on the dispatch model's two inputs and compares each inferred result and verdict with the defining truth table.

@@ -1,0 +1,285 @@
+//! Translate violations of disclosure contracts into satisfiability queries.
+//! Registers describe one execution. Only symbolic input values vary per copy.
+use super::{
+    policy::{Policy, Scope},
+    Inst, Program, Result, Ty,
+};
+use std::{
+    env,
+    fmt::Write as _,
+    io::Write,
+    process::{Command, Stdio},
+};
+
+const MAX_COPIES: usize = 17;
+
+fn sort(ty: Ty) -> &'static str {
+    match ty {
+        Ty::Bool => "Bool",
+        Ty::Int => "Int",
+        Ty::Text => "String",
+    }
+}
+fn reg(w: usize, r: usize) -> String {
+    format!("w{w}_r{r}")
+}
+fn term(i: &Inst, w: usize) -> String {
+    let a = |n: usize| reg(w, i.args[n]);
+    if let Some(s) = i.op.strip_prefix("const ") {
+        return s.to_owned(); // Only canonical numbers, booleans and unescaped ASCII strings.
+    }
+    match i.op.as_str() {
+        "select" => format!("(ite {} {} {})", a(0), a(1), a(2)),
+        "!" => format!("(not {})", a(0)),
+        op => {
+            let op = match op {
+                "==" => "=",
+                "!=" => "distinct",
+                "&&" => "and",
+                "||" => "or",
+                other => other,
+            };
+            format!("({op} {} {})", a(0), a(1))
+        }
+    }
+}
+
+fn and(xs: Vec<String>) -> String {
+    match xs.len() {
+        0 => "true".into(),
+        1 => xs.into_iter().next().unwrap(),
+        _ => format!("(and {})", xs.join(" ")),
+    }
+}
+fn equal(xs: &[usize], a: usize, b: usize) -> String {
+    and(xs
+        .iter()
+        .map(|&x| format!("(= {} {})", reg(a, x), reg(b, x)))
+        .collect())
+}
+
+// With no persisted child, a failed or inconclusive solver can never approve a build.
+fn solve(script: &str) -> Result<String> {
+    let exe = env::var_os("RASPEL_Z3").unwrap_or_else(|| "z3".into());
+    let mut child = Command::new(exe)
+        .args(["-in", "-smt2"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start Z3 ({e}). Install z3 or set RASPEL_Z3"))?;
+    let mut stdin = child.stdin.take().unwrap();
+    // Drain solver output concurrently even if a malformed query produces many errors.
+    let input = script.as_bytes().to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    writer
+        .join()
+        .map_err(|_| "solver input thread failed")?
+        .map_err(|e| e.to_string())?;
+    let answer = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() || !output.stderr.is_empty() || answer.contains("(error ") {
+        return Err(format!(
+            "solver failure: {} {}",
+            answer.trim(),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(answer.trim().to_string())
+}
+
+struct Problem<'a> {
+    program: &'a Program,
+    policy: &'a Policy,
+    math_int: bool,
+}
+
+impl Problem<'_> {
+    // Exists a legal execution by default. In the support query, a third
+    // execution is universally bound, including its SSA definitions.
+    fn world(&self, w: usize, universal: bool) -> (String, Vec<String>) {
+        let mut pre = String::new();
+        let mut constraints = vec![];
+        for (r, i) in self.program.code.iter().enumerate() {
+            let name = reg(w, r);
+            let ty = sort(i.ty);
+            if universal {
+                write!(pre, "({name} {ty}) ").unwrap()
+            } else {
+                writeln!(pre, "(declare-const {name} {ty})").unwrap()
+            }
+            if i.op.starts_with("input ") {
+                if !self.math_int && i.ty == Ty::Int {
+                    constraints.push(format!(
+                        "(<= (- 9223372036854775808) {name} 9223372036854775807)"
+                    ));
+                }
+            } else {
+                constraints.push(format!("(= {name} {})", term(i, w)));
+            }
+        }
+        constraints.extend(self.policy.assumptions.iter().map(|&idx| reg(w, idx)));
+        (pre, constraints)
+    }
+
+    fn query(
+        &self,
+        copies: usize,
+        conditions: Vec<String>,
+        witness: bool,
+    ) -> Result<Option<String>> {
+        let mut smt = String::from("(set-option :timeout 5000)\n");
+        let mut names = vec![];
+        for w in 0..copies {
+            let (defs, domain) = self.world(w, false);
+            smt.push_str(&defs);
+            writeln!(smt, "(assert {})", and(domain)).unwrap();
+            for &r in &self.policy.inputs {
+                let var = self.program.code[r].op.strip_prefix("input ").unwrap();
+                let key = format!("case{w}_{var}");
+                writeln!(
+                    smt,
+                    "(define-fun {key} () {} {})",
+                    sort(self.program.code[r].ty),
+                    reg(w, r)
+                )
+                .unwrap();
+                names.push(key);
+            }
+        }
+        writeln!(smt, "(assert {})\n(check-sat)", and(conditions)).unwrap();
+        match solve(&smt)?.as_str() {
+            "unsat" => Ok(None),
+            "sat" if !witness || names.is_empty() => Ok(Some(String::new())),
+            "sat" => {
+                writeln!(smt, "(get-value ({}))", names.join(" ")).unwrap();
+                let response = solve(&smt)?;
+                let values = response
+                    .strip_prefix("sat\n")
+                    .ok_or("could not extract a witness")?;
+                Ok(Some(values.to_owned()))
+            }
+            "unknown" => Err("INCONCLUSIVE: solver returned unknown or timed out".into()),
+            other => Err(format!("unexpected solver response: {other}")),
+        }
+    }
+
+    fn verify(&self, s: &Scope) -> Result<bool> {
+        if s.trace.is_empty() {
+            return Ok(true);
+        }
+        let baseline = equal(&s.known, 0, 1);
+        let same_trace = equal(&s.trace, 0, 1);
+        let bad = vec![
+            baseline.clone(),
+            equal(&s.allowed, 0, 1),
+            format!("(not {same_trace})"),
+        ];
+        if let Some(w) = self.query(2, bad, true)? {
+            println!(
+                "DENY {} | authority: same baseline and permission, different outputs\n{w}",
+                s.name
+            );
+            return Ok(false);
+        }
+        // Once authority holds, either the permission or the transcript
+        // can give a sufficient upper bound on the number of outcomes.
+        let width = |cols: &[usize]| -> u64 {
+            cols.iter()
+                .map(|&r| {
+                    let i = &self.program.code[r];
+                    if i.op.starts_with("const ") {
+                        return 0;
+                    }
+                    match i.ty {
+                        Ty::Bool => 1,
+                        Ty::Int if !self.math_int => 64,
+                        _ => u64::MAX,
+                    }
+                })
+                .fold(0, u64::saturating_add)
+        };
+        let bound = width(&s.trace).min(width(&s.allowed));
+        let method = if bound <= s.budget.into() {
+            format!("static bound <= {bound} bits")
+        } else {
+            let Some(copies) = 1usize
+                .checked_shl(s.budget)
+                .and_then(|n| n.checked_add(1))
+                .filter(|&n| n <= MAX_COPIES)
+            else {
+                return Err(format!(
+                    "INCONCLUSIVE: {} needs more than {MAX_COPIES} symbolic copies for an exact budget check",
+                    s.name
+                ));
+            };
+            let mut clauses = vec![];
+            for w in 1..copies {
+                clauses.push(equal(&s.known, 0, w));
+                for v in 0..w {
+                    clauses.push(format!("(not {})", equal(&s.trace, v, w)))
+                }
+            }
+            if let Some(values) = self.query(copies, clauses, true)? {
+                println!(
+                    "DENY {} | budget {} bits: {copies} distinct transcripts in one baseline cell\n{values}",
+                    s.name, s.budget
+                );
+                return Ok(false);
+            }
+            format!("{copies}-copy budget proof")
+        };
+        for &(target, policy_line) in &s.protected {
+            // x and y agree at baseline, but no z with x's transcript
+            // in that cell can realize y's target value.
+            let (vars, mut constraints) = self.world(2, true);
+            constraints.extend([
+                equal(&s.known, 0, 2),
+                equal(&s.trace, 0, 2),
+                equal(&[target], 1, 2),
+            ]);
+            let missing = format!("(forall ({vars}) (not {}))", and(constraints));
+            if let Some(w) = self.query(2, vec![baseline.clone(), missing], true)? {
+                println!(
+                    "DENY {} | preserve: case0's transcript excludes case1's target (policy line {policy_line})\n{w}",
+                    s.name
+                );
+                return Ok(false);
+            }
+        }
+        println!(
+            "PASS {} | {} releases | {} | {} protected",
+            s.name,
+            s.trace.len(),
+            method,
+            s.protected.len()
+        );
+        Ok(true)
+    }
+}
+
+pub fn prove(program: &Program, policy: &Policy, math_int: bool) -> Result<bool> {
+    let problem = Problem {
+        program,
+        policy,
+        math_int,
+    };
+    if problem.query(1, vec![], false)?.is_none() {
+        return Err("empty input domain: inconsistent assumptions".into());
+    }
+    for scope in &policy.scopes {
+        if !problem.verify(scope)? {
+            return Ok(false);
+        }
+    }
+    println!(
+        "VERIFIED | {} inputs | {} | all declared scopes",
+        policy.inputs.len(),
+        if math_int {
+            "mathematical integers"
+        } else {
+            "signed 64-bit integers"
+        }
+    );
+    Ok(true)
+}

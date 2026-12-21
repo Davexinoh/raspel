@@ -1,0 +1,5 @@
+input balance: Int;
+input limit: Int;
+assume balance >= 0 && limit >= 0;
+observer merchant budget 1;
+allow merchant balance >= limit;
