@@ -81,6 +81,32 @@ class BandInputs(unittest.TestCase):
                 self.assertEqual(re.findall(r"reading >= (\d+) to panel when active;", source),
                                  [str(k) for k in range(n, 0, -1)])
 
+    def test_routed_and_direct_sources_share_the_known_guard_policy(self):
+        prepare = runpy.run_path(str(SCRIPT))["prepare"]
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for n, budget in ((16, 5), (63, 6), (64, 7), (1023, 10)):
+                prepare(root, "bands", n, descending=True, stride=5, period=3,
+                        guarded=True, guarded_routed=True)
+                policy = (root / "bands.rpl").read_text()
+                self.assertIn(f"budget {budget};", policy)
+                self.assertIn("knows panel reading >= pivot; allow panel reading;", policy)
+                self.assertNotIn("allow panel pivot;", policy)
+                direct = (root / "direct.ras").read_text()
+                routed = (root / "bands.ras").read_text()
+                cuts = [str(5 * (i + 1) + i % 3) for i in reversed(range(n))]
+                self.assertEqual(re.findall(r"reading >= (\d+) to panel when active;", direct), cuts)
+                self.assertEqual(routed.count("to panel when upper;"), n)
+                self.assertEqual(re.findall(r"pivot >= (\d+)", routed),
+                                 [k for k in cuts for _ in range(2)])
+
+    def test_guard_policies_are_mutually_exclusive(self):
+        result = subprocess.run([sys.executable, str(SCRIPT), "--kernel", "bands",
+                                 "--guarded", "--guarded-routed"],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not allowed with argument", result.stderr)
+
     def test_translation_width_repeats_offsets_without_overrunning_slots(self):
         width = runpy.run_path(str(SCRIPT))["block_width"]
         for n in (1, 7, 16, 31, 32, 65, 129, 1024):
@@ -99,19 +125,23 @@ class BandInputs(unittest.TestCase):
         # Leave a scalar tail and put the largest threshold near INT64_MAX.
         n = 129
         for guarded, descending in ((True, True), (False, False)):
-            args = SimpleNamespace(guarded=guarded, descending=descending, tables=True,
-                                   passes=1, samples=1, builds=1, period=17,
+            args = SimpleNamespace(guarded=guarded, guarded_routed=guarded, descending=descending,
+                                   tables=True, passes=1, samples=1, builds=1, period=17,
                                    stride=((1 << 63) - 1 - 16) // n)
             names = [f"{lang}/{mode}" for lang in ("rust", "c")
                      for mode in ("translated", "table-direct")]
+            names.append("c/hinted")
+            if guarded:
+                names.extend(["rust/routed", "c/routed", "rust/table-routed", "c/table-routed"])
             with redirect_stdout(None):
                 result = bench["measure"](args, names, "bands", n)
+            self.assertEqual(result["c/hinted"]["compile"][0]["block_width"], 17)
             for lang in ("rust", "c"):
                 self.assertEqual(result[f"{lang}/translated"]["compile"][0]["block_width"], 17)
                 self.assertEqual(result[f"{lang}/table-direct"]["compile"][0]["table_bits"], 64)
 
     def test_band_options_are_specific_to_bands(self):
-        for option in ("--tables", "--guarded", "--translated"):
+        for option in ("--tables", "--guarded", "--guarded-routed", "--translated"):
             for args in ([], ["--kernel", "fanout"]):
                 result = subprocess.run([sys.executable, str(SCRIPT), option, *args],
                                         capture_output=True, text=True, timeout=10)

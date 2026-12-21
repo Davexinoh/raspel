@@ -31,8 +31,14 @@ int32_t raspel_eval(const int64_t *in, uint64_t n, int64_t *out, uint64_t words)
 #ifdef BLOCK
     // BLOCK is a multiple of PERIOD whenever there is a second
     // block. Shift the first block by base * STRIDE in either direction.
+#ifdef LOOP_HINTS
+#pragma clang loop unroll(disable) vectorize(disable) interleave(disable)
+#endif
     for (; base + BLOCK <= SLOTS; base += BLOCK) {
         const int64_t shift = base * STRIDE;
+#ifdef LOOP_HINTS
+#pragma clang loop unroll(full)
+#endif
         for (int k = 0; k < BLOCK; ++k) {
 #ifdef DESCENDING
             const int j = SLOTS - 1 - k;
