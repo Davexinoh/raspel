@@ -391,6 +391,33 @@ class Symbolic(unittest.TestCase):
             self.assertIn("case4_" + name, denial)
         self.assertNotIn(" 999)", capture.read_text())
 
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_exact_queries_project_complete_tuples_in_dependency_order(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Int; input spare: Int; input g: Bool; "
+        rules = prefix + ("assume x >= 0 && x < 16; observer r budget 4; "
+                          "knows r g; knows r !g; allow r x;")
+        # The last answer and the baseline determine all earlier slots.
+        src = prefix + ("reveal x >= 999 to r; reveal g to r; " * 64) + "reveal x to r;"
+        proof = self.invoke(rules, src, env=env)
+        self.assertIn("releases=129 | 17-copy budget proof", proof)
+        self.assertNotIn(" 999)", capture.read_text())
+        self.assertIn("case16_spare", capture.read_text())
+        denial = self.invoke(rules + " preserve r x >= 1;", src, 1, env=env)
+        self.assertIn("DENY r | preserve", denial)
+        self.assertNotIn(" 999)", capture.read_text())
+        self.new_session(rules)
+        self.assertIn("widths before=1 step=16 proposed=16", self.propose(src, measure=True))
+
+    def test_projection_keeps_silence_and_does_not_invert_a_comparison(self):
+        prefix = "input x: Int; input g: Bool; "
+        rules = prefix + ("assume x >= 0 && x < 2; observer r budget 1; "
+                          "knows r x >= 0; allow r x; allow r g;")
+        # The guarded zero has the same payload on both paths, but its
+        # presence varies independently of x. The comparison fixes no x.
+        src = prefix + "reveal 0 to r when g; reveal x to r; reveal x to r;"
+        self.assertIn("3 distinct transcripts", self.invoke(rules, src, 1))
+
     def test_ordered_exact_width_at_copy_limit(self):
         prefix = "input x: Int; "
         rules = prefix + "observer r budget 4; allow r x;"

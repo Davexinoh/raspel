@@ -158,6 +158,55 @@ impl Values {
         }
     }
 
+    // A subset with exactly the same equality relation, conditional on
+    // the baseline. This uses exact typed values, never cardinality bounds.
+    fn basis(&self, program: &Program, baseline: &[usize], columns: &[usize]) -> Vec<usize> {
+        if columns.len() <= 1 {
+            return columns.to_vec();
+        }
+        let mut known = vec![false; program.code.len()];
+        let mut keep = vec![false; program.code.len()];
+        for &r in baseline {
+            known[self.number(r)] = true;
+        }
+        for &r in columns {
+            keep[self.number(r)] = true;
+        }
+        // Decide in dependency order. A requested operand may appear
+        // later in the trace. Never infer an operand from its result.
+        for (r, inst) in program.code.iter().enumerate() {
+            if self.number(r) != r {
+                continue;
+            }
+            if known[r]
+                || inst.op.starts_with("const ")
+                || (!inst.args.is_empty() && inst.args.iter().all(|&a| known[self.number(a)]))
+            {
+                known[r] = true;
+                keep[r] = false;
+            } else if keep[r] {
+                known[r] = true;
+            }
+        }
+        // Retain first occurrences in their original relative order.
+        columns
+            .iter()
+            .copied()
+            .filter(|&r| std::mem::take(&mut keep[self.number(r)]))
+            .collect()
+    }
+
+    pub(super) fn projection(
+        &self,
+        program: &Program,
+        base: &[usize],
+        trace: &[usize],
+    ) -> (Vec<usize>, Vec<usize>) {
+        let baseline = self.basis(program, &[], base);
+        let observed = self.basis(program, &baseline, trace);
+        (baseline, observed)
+    }
+
     pub(super) fn bits(
         &self,
         program: &Program,
@@ -468,6 +517,23 @@ mod tests {
             .collect();
         for b in 0..64 {
             for t in 0..64 {
+                // Compare both equivalence relations on all 64 pairs
+                // of concrete worlds, including traces that reveal their
+                // own operands and baselines containing compound facts.
+                let (base, trace) = values.projection(&graph, &ids(b), &ids(t));
+                let mask = |columns: &[usize]| {
+                    graph.releases.iter().enumerate().fold(0, |m, (i, r)| {
+                        m | (usize::from(columns.contains(&r.reg)) << i)
+                    })
+                };
+                let (mb, mt) = (mask(&base), mask(&trace));
+                for x in &rows {
+                    for y in &rows {
+                        let diff = x ^ y;
+                        assert_eq!(diff & b == 0, diff & mb == 0);
+                        assert_eq!(diff & (b | t) == 0, diff & (mb | mt) == 0);
+                    }
+                }
                 let bits = values.bits(&graph, &ids(b), &ids(t), false);
                 let mut groups = [0u64; 64];
                 for row in &rows {

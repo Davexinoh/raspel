@@ -445,17 +445,21 @@ impl Problem<'_> {
         if lo > limit {
             return Err("inconsistent width bounds".into());
         }
+        if lo == limit {
+            return Ok(lo);
+        }
+        let (base, trace) = values.projection(self.program, base, trace);
         // Grow the feasible lower bound, then bisect below the first
         // impossible size. Never submit a query beyond the proven cap.
         while lo < limit {
             let mut hi = (2 * lo).min(limit);
-            if self.distinct_traces(base, trace, hi, false)?.is_some() {
+            if self.distinct_traces(&base, &trace, hi, false)?.is_some() {
                 lo = hi;
                 continue;
             }
             while hi - lo > 1 {
                 let mid = lo + (hi - lo) / 2;
-                if self.distinct_traces(base, trace, mid, false)?.is_some() {
+                if self.distinct_traces(&base, &trace, mid, false)?.is_some() {
                     lo = mid;
                 } else {
                     hi = mid;
@@ -642,6 +646,11 @@ impl Problem<'_> {
         }
         charged.extend_from_slice(&s.trace[start..]);
         let bound = width(&charged).min(width(&s.allowed));
+        // Only whole-tuple equalities can share this projection. Authority
+        // and adaptive prefix checks above still see every original slot.
+        let projected = std::cell::OnceCell::new();
+        let projection =
+            || projected.get_or_init(|| values.projection(self.program, &s.known, &s.trace));
         let method = if bound <= s.budget.into() {
             format!("static bound <= {bound} bits")
         } else {
@@ -655,7 +664,8 @@ impl Problem<'_> {
                     s.name
                 ));
             };
-            if let Some(values) = self.distinct_traces(&s.known, &s.trace, copies, true)? {
+            let (base, trace) = projection();
+            if let Some(values) = self.distinct_traces(base, trace, copies, true)? {
                 report!(self,
                     "DENY {} | budget {} bits: {copies} distinct transcripts in one baseline cell\n{values}",
                     s.name, s.budget
@@ -677,15 +687,16 @@ impl Problem<'_> {
             // in that cell can realize y's target value.
             // Use the same roots in all three worlds. In particular, the
             // quantified copy must agree on the encoding of Text labels.
-            let live = self.dependencies(s.known.iter().chain(&s.trace).chain([&target]));
+            let (base, trace) = projection();
+            let live = self.dependencies(base.iter().chain(trace).chain([&target]));
             let (vars, mut constraints) = self.world(2, true, &live);
             constraints.extend([
-                equal(&s.known, 0, 2),
-                equal(&s.trace, 0, 2),
+                equal(base, 0, 2),
+                equal(trace, 0, 2),
                 equal(&[target], 1, 2),
             ]);
             let missing = format!("(forall ({vars}) (not {}))", and(constraints));
-            if let Some(w) = self.query(2, vec![equal(&s.known, 0, 1), missing], true, &live)? {
+            if let Some(w) = self.query(2, vec![equal(base, 0, 1), missing], true, &live)? {
                 report!(self,
                     "DENY {} | preserve: case0's transcript excludes case1's target (policy line {policy_line})\n{w}",
                     s.name
