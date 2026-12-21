@@ -65,7 +65,7 @@ In the wallet example, `age >= 18` and `age >= 21` yield exactly three possible 
 
 **Shortcut.** The checker computes two upper bounds inside each baseline cell. The first bounds the observed tuple. The second bounds the allowed facts, which determine the trace once authority has been proved. It uses the smaller result.
 
-The [structural width pass](../compiler/src/symbolic/width.rs) gives each exact typed expression one value number. Its key includes the operation, type and ordered operand numbers. Inputs include their names and constants include their literal values. Sharing a number guarantees equal values. Equal partitions alone would be insufficient.
+The [structural width pass](../compiler/src/symbolic/width.rs) gives each exact typed expression one value number. Its key includes the operation, type and ordered operand numbers. For order tests, `a < b` uses the key of `b > a`, and `a <= b` uses the key of `b >= a`. Strictness stays fixed and neither operand changes value. Inputs include their names and constants include their literal values. Sharing a number guarantees equal values. Equal partitions alone would be insufficient.
 
 For each scope and tuple, mark its baseline values known, then walk the expression graph in dependency order. Constants and deterministic operations on already known operands become known for free. For a requested value that remains unknown, normally charge one bit for a Boolean or 64 bits for a machine integer and mark its value known. A remaining unbounded value gives no finite shortcut. Learning the result of a comparison never makes either operand known.
 

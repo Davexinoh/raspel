@@ -92,7 +92,7 @@ $$
 
 is satisfiable. An unsatisfiable answer proves every proposed equality at once. The concrete joint proof can cover up to 256 distinct roots in one optional query. This bound limits the size of the disjunction separately from the limit of 64 solver queries. Beyond the first 64 candidate roots the tuple stops at the first non-conditional candidate. Every release still participates in the original policy check and in the final output. The sixteen-output bands program needs just one optional query to eliminate the pivot this way. A satisfiable or unknown answer authorizes none of the tuple. The planner then searches individually with at most 63 queries left. A failed speculation adds solver startup time and can leave a profitable candidate unchecked. Guarded releases keep their separate presence and masking obligations.
 
-**One proof for repeated comparisons.** For [ordered choices](symbolic.md) the planner can prove a stronger statement. Each proposed replacement must match the flag selected by the order rule. For each pair independently, the compiler replaces distinct integer expressions with fresh variables in first-use order. The original expression and candidate share the same variable mapping. Equal operands stay equal, including across the two sides. The compiler uses this path only if every resulting pair has exactly the same formula. A guarded candidate or a mismatch leaves the full tuple on the ordinary path.
+**One proof for repeated comparisons.** For [ordered choices](symbolic.md) the planner can prove a stronger statement. Each proposed replacement must match the flag selected by the order rule. For each pair independently, the compiler replaces distinct integer expressions with fresh variables in first-use order. The compiler orients order tests as `>` or `>=` before assigning variables. The original expression and candidate share the same variable mapping. Equal operands stay equal, including across the two sides. The compiler uses this path only if every resulting pair has exactly the same formula. A guarded candidate or a mismatch leaves the full tuple on the ordinary path.
 
 For example, all levels in the bands program instantiate the identity
 
@@ -114,7 +114,7 @@ The compiler reports `verify_us` for original admission, `plan_us` for slicing a
 
 ### Scheduling by first use
 
-After planning, the LLVM emitter assigns a common value number to identical typed expressions within the live graph. This also applies with `--no-rewrite`. It preserves operand order and uses no facts about the input domain to merge values. The reported live register counts describe the plan before this step. Sharing the computation leaves every output slot and its masking obligation intact.
+After planning, the LLVM emitter assigns a common value number to identical typed expressions within the live graph. This also applies with `--no-rewrite`. It recognizes a comparison written in either direction, such as `x >= k` and `k <= x`. All other operations keep their operand order. Value sharing uses no facts about the input domain. The reported live register counts describe the plan before this step. Sharing the computation leaves every output slot and its masking obligation intact.
 
 The LLVM emitter assigns domain checks to stage zero and each output slot to its own later stage. A reverse pass over the register graph assigns each dependency the earliest stage of any consumer. Within a stage the original register order puts operands before users. Shared expressions are computed once. Independent results can be computed immediately before their stores, reducing the number of values that must remain live at once.
 
@@ -124,7 +124,7 @@ At 512 identical slots or more, the emitter uses a counted loop for the complete
 
 ### Consecutive thresholds
 
-A run of 64 or more unconditional comparisons can use a separate loop. Each comparison must use the same typed value on the left, the same signed ordering operator and a literal on the right. The literals must increase by exactly one at every step. The scan stops at the largest signed integer, so a wrap cannot extend a run. A different guard, source, operator or step ends the run.
+A run of 64 or more unconditional comparisons can use a separate loop. After orienting the literal to the right, each comparison must use the same typed value and signed ordering operator. For instance, `x > 3`, `4 < x` and `x > 5` can belong to the same run. The literals must increase by exactly one at every step. The scan stops at the largest signed integer, so a wrap cannot extend a run. A different guard, source, operator or step ends the run.
 
 Let $s$ be the first slot and $a$ its literal. For each complete block of 32, iteration $i$ and position $0 \le j < 32$ write the presence word 1 and the result of comparing the source with $a+32i+j$ at slot $s+32i+j$. These are precisely the original literals and positions. The loop count depends only on the program. The ordinary emitter handles any remaining slots. Other consumers of a comparison, such as a later guard, still receive its original value.
 

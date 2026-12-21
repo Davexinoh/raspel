@@ -109,6 +109,23 @@ struct Inst {
     args: Vec<usize>,
 }
 
+impl Inst {
+    // Orient order tests consistently without negating them or shifting
+    // a boundary. These identities hold at ties and both integer limits.
+    fn ordered_operands(&self) -> Option<(&'static str, [usize; 2])> {
+        let [a, b] = *self.args.as_slice() else {
+            return None;
+        };
+        match self.op.as_str() {
+            ">" => Some((">", [a, b])),
+            "<" => Some((">", [b, a])),
+            ">=" => Some((">=", [a, b])),
+            "<=" => Some((">=", [b, a])),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Block {
     vars: HashMap<String, Reg>,
@@ -169,10 +186,15 @@ impl Program {
                 representative.push(id);
                 continue;
             }
-            let args: Vec<usize> = inst.args.iter().map(|&a| representative[a]).collect();
+            let order = inst.ordered_operands();
+            let (op, operands) = match &order {
+                Some((op, args)) => (*op, args.as_slice()),
+                None => (inst.op.as_str(), inst.args.as_slice()),
+            };
+            let args: Vec<usize> = operands.iter().map(|&a| representative[a]).collect();
             // The op includes the input name or actual literal. Equal
             // partitions alone are not enough to substitute one value.
-            let key = (inst.ty, inst.op.as_str(), args);
+            let key = (inst.ty, op, args);
             representative.push(*classes.entry(key).or_insert(id));
         }
         representative
@@ -610,6 +632,30 @@ mod tests {
             ir,
             "2 Int input n\n1 Int const 18\n1 Bool >= 0 1\n3 reveal 2 o"
         );
+    }
+
+    #[test]
+    fn order_numbers_identify_only_equal_comparisons_inside_the_slice() {
+        let graph = parser(
+            "input x: Int; input y: Int;
+            reveal x > y to r; reveal y < x to r;
+            reveal x >= y to r; reveal y <= x to r;
+            reveal x < y to r; reveal y > x to r;
+            reveal x <= y to r; reveal y >= x to r;
+            reveal !(x > y) to r; reveal !(y < x) to r;",
+        )
+        .unwrap()
+        .program()
+        .unwrap();
+        let ids: Vec<_> = graph.releases.iter().map(|r| r.reg).collect();
+        let numbers = graph.value_numbers(|_| true);
+        for (i, &x) in ids.iter().enumerate() {
+            for (j, &y) in ids.iter().enumerate() {
+                assert_eq!(numbers[x] == numbers[y], i / 2 == j / 2);
+            }
+        }
+        let live = graph.value_numbers(|id| id != ids[0]);
+        assert_eq!(live[ids[1]], ids[1]);
     }
 
     #[test]

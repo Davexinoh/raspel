@@ -483,6 +483,29 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_order_tests_share_code_without_losing_ties_or_presence() {
+        let source = "input x: Int; input y: Int;
+            reveal x >= y to r; reveal y <= x to r;
+            reveal y < x to r when x >= y; reveal x > y to r when y <= x;";
+        let program = parser(source).unwrap().program().unwrap();
+        let plan = lower(&program).unwrap();
+        // Keep the first live spelling for each comparison. Only the
+        // later, equivalent uses should disappear from the code.
+        let direct = source.replace("y <= x", "x >= y").replace("x > y", "y < x");
+        let reference = parser(&direct).unwrap().program().unwrap();
+        assert_eq!(plan.bytes, lower(&reference).unwrap().bytes);
+        for x in [i64::MIN, 0, i64::MAX] {
+            for y in [i64::MIN, 0, i64::MAX] {
+                let mut results = vec![Val::I64(0); 8];
+                invoke(&plan.bytes, &[Val::I64(x), Val::I64(y)], &mut results, FUEL).unwrap();
+                let words: Vec<_> = results.iter().map(|v| v.i64().unwrap()).collect();
+                let (a, b) = (i64::from(x >= y), i64::from(x > y));
+                assert_eq!(words, [1, a, 1, a, a, b, a, b]);
+            }
+        }
+    }
+
+    #[test]
     fn ordered_integer_payloads_require_exact_codes_even_when_absent() {
         let mut source = String::from("input t: Int; let a0 = true;");
         for n in 1..=800 {

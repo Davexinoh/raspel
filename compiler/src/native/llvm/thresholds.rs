@@ -22,10 +22,13 @@ fn threshold(
         return None;
     }
     let inst = &program.code[slot.value];
-    let [source, literal] = *inst.args.as_slice() else {
-        return None;
+    let (op, [a, b]) = inst.ordered_operands()?;
+    let (source, literal, pred) = if program.code[b].op.starts_with("const ") {
+        (a, b, signed_predicate(op)?)
+    } else {
+        // k > x is x < k. Preserve strictness without changing k.
+        (b, a, signed_predicate(if op == ">" { "<" } else { "<=" })?)
     };
-    let pred = signed_predicate(&inst.op)?;
     let constant = &program.code[literal];
     if constant.ty != Ty::Int {
         return None;

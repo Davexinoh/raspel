@@ -7,16 +7,8 @@ use std::fmt::Write;
 impl Values {
     // Normalize to a > b (strict) or a >= b (non-strict).
     fn comparison(&self, program: &Program, id: usize) -> Option<(usize, usize, bool)> {
-        let inst = &program.code[id];
-        let [x, y] = *inst.args.as_slice() else {
-            return None;
-        };
-        let (x, y) = (self.number(x), self.number(y));
-        match inst.op.as_str() {
-            ">" | ">=" => Some((x, y, inst.op == ">")),
-            "<" | "<=" => Some((y, x, inst.op == "<")),
-            _ => None,
-        }
+        let (op, [x, y]) = program.code[id].ordered_operands()?;
+        Some((self.number(x), self.number(y), op == ">"))
     }
 
     // If g implies p >= q in Boolean order and !g implies p <= q,
@@ -87,20 +79,24 @@ impl Values {
             });
             return Some(format!("k{index}"));
         }
-        if depth == 0
-            || !matches!(
-                inst.op.as_str(),
-                "select" | "&&" | "||" | ">" | ">=" | "<" | "<="
-            )
-        {
+        if depth == 0 {
             return None;
         }
-        let args = inst
-            .args
+        // Assign variables in normalized order, including when the two
+        // sides of the rewrite spell a comparison in opposite directions.
+        let order = inst.ordered_operands();
+        let (op, operands) = match &order {
+            Some((op, args)) => (*op, args.as_slice()),
+            None if matches!(inst.op.as_str(), "select" | "&&" | "||") => {
+                (inst.op.as_str(), inst.args.as_slice())
+            }
+            _ => return None,
+        };
+        let args = operands
             .iter()
             .map(|&arg| self.abstract_term(program, arg, vars, depth - 1))
             .collect::<Option<Vec<_>>>()?;
-        Some(term(inst, |n| args[n].clone()))
+        Some(term(op, |n| args[n].clone()))
     }
 
     // A candidate suggested by ordered_choice still needs an independent

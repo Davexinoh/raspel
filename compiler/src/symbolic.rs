@@ -6,7 +6,7 @@ mod tuple;
 mod width;
 use super::{
     policy::{Policy, Scope},
-    Inst, Program, Result, Ty,
+    Program, Result, Ty,
 };
 use std::{
     collections::HashSet,
@@ -37,11 +37,11 @@ fn sort(ty: Ty) -> &'static str {
 fn reg(w: usize, r: usize) -> String {
     format!("w{w}_r{r}")
 }
-fn term(i: &Inst, a: impl Fn(usize) -> String) -> String {
-    if let Some(s) = i.op.strip_prefix("const ") {
+fn term(op: &str, a: impl Fn(usize) -> String) -> String {
+    if let Some(s) = op.strip_prefix("const ") {
         return s.to_owned(); // Only canonical numbers, booleans and unescaped ASCII strings.
     }
-    match i.op.as_str() {
+    match op {
         "select" => format!("(ite {} {} {})", a(0), a(1), a(2)),
         "!" => format!("(not {})", a(0)),
         op => {
@@ -225,7 +225,7 @@ impl Problem<'_> {
                 let next = labels.len();
                 labels.entry(i.op.as_str()).or_insert(next).to_string()
             } else {
-                term(i, |n| reg(w, i.args[n]))
+                term(&i.op, |n| reg(w, i.args[n]))
             };
             if universal {
                 constraints.push(format!("(= {name} {rhs})"));

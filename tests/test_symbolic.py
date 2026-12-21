@@ -1176,6 +1176,49 @@ class Symbolic(unittest.TestCase):
             expected += [v for i in range(1, 97) for v in (1, x <= i)]
             self.assertEqual(f([x], 208, alias=True), expected)
 
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_mirrored_thresholds_preserve_strictness_ties_and_limits(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 64; allow r x;"
+        top = (1 << 63) - 1
+        cuts = range(top - 64, top + 1)
+        pairs = [(">", "<"), (">=", "<="), ("<", ">"), ("<=", ">=")]
+        parts = []
+        for op, reverse in pairs:
+            for k in cuts:
+                test = f"x {op} {k}" if k % 2 else f"{k} {reverse} x"
+                parts.append(f"reveal {test} to r; ")
+        src = prefix + "".join(parts)
+        ir, _ = self.native_artifact(rules, src, "mirrors.ll", mode="llvm", rewrite=False)
+        self.assertEqual(ir.read_text().count("!llvm.loop !"), 4)
+        f, _ = self.kernel(rules, src, "mirrors", rewrite=False)
+        for x in (-(1 << 63), 0, top - 65, top - 64, top - 32, top - 1, top):
+            answers = [v for op in (int.__gt__, int.__ge__, int.__lt__, int.__le__)
+                       for k in cuts for v in (1, op(x, k))]
+            self.assertEqual(f([x], 260, alias=True), answers)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_mirrored_permissions_and_choices_share_one_proof_across_search_limit(self):
+        prefix = "input x: Int; input p: Int; "
+        rules = prefix + "observer r budget 9; "
+        src = prefix
+        for k in range(1, 258):
+            fact = f"x >= {k}" if k % 2 else f"{k} <= x"
+            a = f"{k} <= x" if k % 2 else f"x >= {k}"
+            rules += f"allow r {fact}; "
+            src += f"reveal if x >= p {{ p >= {k} || {a} }} else {{ x >= {k} && {k} <= p }} to r; "
+        f, log = self.kernel(rules, src, "mirrored-permissions")
+        self.assertIn("queries=1 rewrites=257", log)
+        for x in (-1, 0, 1, 63, 64, 255, 256, 257, 1 << 62):
+            for pivot in (0, x, 300):
+                expected = [w for k in range(1, 258) for w in (1, x >= k)]
+                self.assertEqual(f([x, pivot], 257, alias=True), expected)
+        # The last permission can distinguish x=256 from x=257. Earlier
+        # permissions already contain the cut at 256, so moving the last
+        # cut down one must invalidate authority.
+        changed = rules.replace("allow r x >= 257;", "allow r 256 <= x;")
+        self.assertIn("DENY r | authority", self.invoke(changed, src, 1))
+
     def test_native_threshold_loops_stop_at_changes_in_semantics(self):
         prefix = "input x: Int; input y: Int; input b: Bool; "
         rules = prefix + "observer r budget 129; allow r x; allow r y; allow r b;"
