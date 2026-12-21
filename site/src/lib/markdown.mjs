@@ -15,6 +15,8 @@ export const SITE_PAGES = {
   "docs/changing-data.md": "/docs/changing-data/",
   "apps/reserve/README.md": "/docs/reserve/",
   "apps/reserve": "/docs/reserve/",
+  "examples/solana/README.md": "/docs/solana/",
+  "examples/solana": "/docs/solana/",
   "examples/zcash/README.md": "/docs/zcash/",
   "examples/zcash": "/docs/zcash/",
   "docs/alpha.md": "/docs/alpha/",

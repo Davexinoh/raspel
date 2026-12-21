@@ -1,0 +1,4 @@
+input available: Int;
+input hold: Bool;
+let threshold = if hold { 1050000000 } else { 1000000000 };
+reveal available >= threshold to shop via checkout;

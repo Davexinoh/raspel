@@ -55,7 +55,9 @@ Expect two allowed programs and one denial, with exit status 1. The denied progr
 
 ## What if the allocation changes?
 
-The [top-up example](../../docs/changing-data.md) models six possible balances over time. It shows how a question today can expose yesterday’s balance. This ZEC demo keeps its allocation fixed. Its 50-million-value floor exceeds the general solver limit for coupled balances.
+Run `./examples/zcash/temporal.sh` from the repository root after building. This second demo checks the same policy with a [nondecreasing allocation](top-up.rpt). The [bounded checker](../../docs/bounded-memory.md) covers all 500,000,001 values in nine regions without Z3.
+
+The booking question about 1.2 ZEC passes alone. After the shop asks about 1 ZEC, a yes yesterday followed by a no today would put **both** allocations between 100,000,000 and 119,999,999 inclusive. Only 20 million values would remain for each day. The question is blocked. The 2 ZEC alternative leaves at least 100 million possible values for each day. With changes allowed, four answer pairs can occur and fit the two-bit budget. This model excludes withdrawals.
 
 ## Boundaries for a real wallet
 

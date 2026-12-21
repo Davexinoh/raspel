@@ -4,7 +4,7 @@ A shop asks whether a wallet covers 2 units. Tomorrow, after a possible top-up, 
 
 The Rust runtime can check that inference before it sends the second answer. It binds each message to the state that produced it. An update changes the inputs while every recipient keeps the same history and budget.
 
-For a small finite domain, [bounded-memory checking](bounded-memory.md) runs the same wallet example without a solver. Use `./examples/transitions/demo.sh` after building the compiler. The following walkthrough uses the default symbolic backend.
+[Bounded-memory checking](bounded-memory.md) runs this wallet and supported wide-integer examples without a solver. Use `./examples/transitions/demo.sh` after building the compiler. The following walkthrough uses the default symbolic backend.
 
 ## Try the two-day wallet
 
@@ -194,7 +194,7 @@ Run `python3 benchmarks/temporal.py --epochs 16 --samples 3` from the repository
 
 ## Limits of the prototype
 
-Use the Rust mailbox backend. Wasm, datagrams and `--specialize-known` remain available for fixed inputs. The [synthetic Zcash example](../examples/zcash/README.md) is a separate fixed-allocation demo. Its 50-million-value floor exceeds the general quantified limit of 64 for coupled balances. Larger unsupported proofs and solver timeouts fail closed.
+Use the Rust mailbox backend. Wasm, datagrams and `--specialize-known` remain available for fixed inputs. The general quantified solver has a limit of 64 for coupled balance floors. The [bounded backend](bounded-memory.md) separately handles the 50-million-value floor in the [Zcash top-up](../examples/zcash/README.md) and [Solana](../examples/solana/README.md) examples using weighted integer regions. Larger unsupported proofs and solver timeouts fail closed.
 
 Only the trusted runtime reuses previously admitted proofs. It still builds a finite symbolic path for releases and unresolved updates. Time and storage can grow with epochs, retained programs and mailbox size. The snapshot contains the current tuple, policy, relation, epochs, operation sources, revocations and mail in plaintext. It keeps no separate log of past input tuples. Old mail can still contain sensitive data. The host must protect the directory against reads, rollback and forks.
 

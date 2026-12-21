@@ -131,10 +131,94 @@ class Bounded(unittest.TestCase):
         self.step(READ)
         self.call("advance", code=1)
 
+    def test_legacy_snapshot_keeps_mask_order_until_next_transformation(self):
+        # Produced by e3b4871 after revealing x >= 3 and advancing. Merging
+        # repeated masks before checking canonical order flips these cells.
+        self.init("input x: Int; assume x >= 0 && x <= 5; observer a budget 1; "
+                  "allow a x >= 3; retain a 2 values of x;\n",
+                  "assume next_x == if prev_x < 2 || prev_x == 3 { 0 } else { 1 };\n")
+        path = self.d / "history.rsession"
+        header = path.read_bytes().split(b"\n", 5)[:5]
+        path.write_bytes(b"\n".join(header) + b"\n64\n" + b'6\n3\n3\n0\n0\n0\n0\n2\n1\n3\n2\n2\n3\n1\n1\n2\n2\n2\n1\n2\n1\n3\n2\n2\n2\n1\n2\n2\n3\n1\n2\n2\n')
+        self.assertIn("representatives=2 max_transcripts=2", self.call("status"))
+        self.call("advance", code=1)
+        self.step("input x: Int; reveal true to a;")
+        self.call("advance", code=1)
+
+    def test_more_than_one_word_of_symbolic_regions(self):
+        cuts = "".join(f"allow a x >= {i * 1000};" for i in range(35))
+        status = self.init("input x: Int; observer a budget 1; retain a 1000 values of x;" + cuts,
+                           "assume next_x == prev_x;")
+        self.assertIn(f"states={1<<64} regions=71", status)
+        self.step("input x: Int; reveal x >= 34000 to a;")
+        self.call("advance")
+        self.step("input x: Int; reveal x >= 34000 to a;")
+        self.step("input x: Int; reveal x >= 33000 to a;", code=1)
+
+    def test_multiword_masks_and_high_bit_authority(self):
+        self.init("input x: Int; assume x >= 0 && x <= 64; observer a budget 1;"
+                  "allow a x == 64;", "assume next_x == prev_x;")
+        self.assertIn("states=65 regions=65", self.call("status"))
+        self.step("input x: Int; reveal x == 64 to a;")
+        self.call("advance")
+        self.step("input x: Int; reveal x == 63 to a;", code=1)
+        self.step("input x: Int; reveal x == 64 to a;")
+        self.d = self.root / "bool"
+        seven = "".join(f"input b{i}: Bool;" for i in range(7))
+        self.assertIn("states=128", self.init(seven + "observer a budget 1; allow a b0;"))
+        self.step("input b0: Bool; reveal b0 to a;")
+        self.call("advance")
+        self.step("input b0: Bool; reveal b0 to a;", code=1)
+
+    def test_symbolic_full_signed_domain_and_guest_cuts(self):
+        status = self.init("input x: Int; observer a budget 1; allow a x < 0;"
+                           "retain a 1000000000 values of x;", "assume next_x >= prev_x;")
+        self.assertIn(f"states={1<<64} regions=3", status)
+        self.step("input x: Int; reveal x == 34219 to a;", code=1)
+        self.step("input x: Int; reveal x == 9223372036854775807 to a;", code=1)
+        self.step("input x: Int; reveal true to a when x == 33;", code=1)
+        self.step("input x: Int; reveal x to a;", code=1)
+        self.step("input x: Int; reveal x < 0 to a;")
+        self.call("advance")
+        self.step("input x: Int; reveal x < 0 to a;", code=1)
+        self.d = self.root / "raw"
+        self.init("input x: Int; observer a budget 1; allow a x < 0; preserve a x;")
+        self.step("input x: Int; reveal x < 0 to a;", code=1)
+        self.assertIn(str(1<<64), (self.d / "history.rsession").read_text())
+
+    def test_unreachable_region_and_malformed_weight(self):
+        self.init("input x: Int; observer a budget 0; preserve a x;", "assume next_x == 0;")
+        self.step("input x: Int; reveal x == 50 to a;", code=1)
+        self.call("advance")
+        self.step("input x: Int; reveal x == 50 to a;")
+        self.d = self.root / "corrupt"
+        self.init("input x: Int; assume x >= 0 && x <= 999; observer a budget 1; preserve a x;")
+        path = self.d / "history.rsession"
+        before = path.read_bytes()
+        self.assertIn(b"*998", before)
+        for bad in (b"*999", b"*000", b"*997"):
+            path.write_bytes(before.replace(b"*998", bad))
+            self.call("advance", code=2)
+
+    def test_zcash_top_up_uses_the_same_proof_in_the_mailbox(self):
+        p = ROOT / "examples/zcash"
+        self.mode = "runtime"
+        self.call("init", "--bounded", "--transition", p/"top-up.rpt", p/"wallet.rpl",
+                  data="110000000\n")
+        self.call("run", "first", p/"order.ras", "--grant", "checkout")
+        self.call("advance", "0", data="1000000\n", code=2)
+        self.call("advance", "0", data="160000000\n")
+        self.call("run", "bad", p/"upgrade.ras", "--grant", "quote", code=1)
+        self.call("run", "safe", p/"deposit.ras", "--grant", "quote")
+        self.assertEqual(self.call("read", "first", "shop"), "true\n")
+        self.assertEqual(self.call("read", "safe", "booking"), "false\n")
+
     def test_fail_closed_domain_validation(self):
-        for fields in ["input x: Text;", "input x: Int;",
-                       "input x: Int; assume x >= 0 && x <= 64;",
-                       "input x: Int; assume x == 1 || x == 2;",
+        self.init("input x: Int; observer a budget 1;", "assume next_x != prev_x;", code=2)
+        self.init("input x: Int; observer a budget 1; knows a x;", code=2)
+        self.init("input x: Int; observer a budget 1; allow a x;", code=2)
+        for fields in ["input x: Text;", "input x: Int; input y: Int;",
+                       "".join(f"input b{i}: Bool;" for i in range(10)),
                        "input x: Int; assume x > 0 && x < 1;"]:
             self.init(fields + "observer a budget 1;", code=2)
         self.init(edge="assume prev_x;", code=2)

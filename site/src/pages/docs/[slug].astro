@@ -4,6 +4,7 @@ import { DOCS } from "../../lib/docs";
 
 const modules = {
   ...import.meta.glob("../../../../apps/reserve/README.md", { eager: true }),
+  ...import.meta.glob("../../../../examples/solana/README.md", { eager: true }),
   ...import.meta.glob("../../../../examples/zcash/README.md", { eager: true }),
   ...import.meta.glob("../../../../docs/*.md", { eager: true }),
   ...import.meta.glob("../../../../compiler/README.md", { eager: true }),

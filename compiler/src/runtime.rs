@@ -443,12 +443,18 @@ fn submit(
         // Bounded admission is local and runs under the publication lock.
         // Recompute a prepared change at commit after validating its epoch,
         // generation and grants. No draft summary is visible before commit.
-        if let Some(saved) = state.timeline.as_ref().and_then(|t| t.summary.as_ref()) {
+        if let Some((saved, edge)) = state
+            .timeline
+            .as_ref()
+            .and_then(|t| t.summary.as_ref().map(|s| (s, &t.edge)))
+        {
             if prepare && prior.is_some() {
                 eprintln!("ALREADY PREPARED {id}");
                 return Ok(true);
             }
-            let Some(next) = bounded::release(saved, bound.graph(), bound.policy())? else {
+            let Some(next) =
+                bounded::release(saved, bound.graph(), bound.policy(), &state.rules, edge)?
+            else {
                 eprintln!("DENIED | no release committed");
                 return Ok(false);
             };

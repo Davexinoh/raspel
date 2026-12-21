@@ -1,0 +1,4 @@
+input available: Int;
+input hold: Bool;
+let threshold = if hold { 1060000000 } else { 1010000000 };
+reveal available >= threshold to partner via quote;

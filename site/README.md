@@ -32,7 +32,7 @@ A build also runs only when the push touched `site/`, `docs/`, `examples/` or `c
 
 The site renders the repository; it does not copy it.
 
-- Docs are read from `docs/*.md`, `compiler/README.md`, `apps/reserve/README.md` and `examples/zcash/README.md` at build time. Add a page by listing it in `src/lib/docs.ts` and `src/lib/markdown.mjs`.
+- Docs are read from `docs/*.md`, `compiler/README.md`, `apps/reserve/README.md` `examples/zcash/README.md` and `examples/solana/README.md` at build time. Register a new page in `src/lib/docs.ts` and `src/lib/markdown.mjs`. Include any new Markdown source outside the existing globs in `src/pages/docs/[slug].astro`.
 - The homepage examples are read from `examples/capabilities/`.
 - The recorded run on the homepage (`src/lib/recorded.ts`) is output from `raspelc` on that example with synthetic inputs. Re-record it if the compiler's output changes. The commands are in the quickstart on the homepage.
 - The whitepaper is copied from `paper/whitepaper/raspel.pdf` by `node site/scripts/sync-paper.mjs`, which also renders the cover and records pages, size and SHA-256 in `src/data/paper.json`.

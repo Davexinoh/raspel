@@ -47,10 +47,14 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_retain.py' -v
           python3 -m unittest discover -s tests -p 'test_transitions.py' -v
           python3 -m unittest discover -s tests -p 'test_bounded.py' -v
+          python3 -m unittest discover -s tests -p 'test_regions.py' -v
+          RASPELC=compiler/target/release/raspelc python3 -m unittest discover -s tests -p 'test_solana.py' -v
       - name: Check bounded temporal disclosure without a solver
         run: |
           ./examples/transitions/demo.sh
           python3 benchmarks/bounded.py --bits 8
+          ./examples/zcash/temporal.sh
+          python3 benchmarks/regions.py --epochs 8
       - name: Check synthetic wallet disclosure
         run: ./examples/zcash/demo.sh
       - name: Exercise Reserve with the release compiler

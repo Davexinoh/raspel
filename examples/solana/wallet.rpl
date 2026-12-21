@@ -1,0 +1,25 @@
+# Lamports after the host's base reserve. A private hold sets aside 0.05 SOL more.
+input available: Int;
+input hold: Bool;
+assume available >= 0 && available <= 9223372036854775807;
+
+let covers_order = available >= (if hold { 1050000000 } else { 1000000000 });
+let covers_extra = available >= (if hold { 1060000000 } else { 1010000000 });
+
+observer shop budget 1;
+allow shop covers_order;
+observer partner budget 1;
+allow partner covers_order;
+allow partner covers_extra;
+
+coalition apps shop partner budget 2;
+allow apps covers_order;
+allow apps covers_extra;
+preserve apps hold;
+retain apps 50000000 values of available;
+
+capability checkout to shop budget 1;
+allow checkout covers_order;
+capability quote to partner budget 1;
+allow quote covers_order;
+allow quote covers_extra;

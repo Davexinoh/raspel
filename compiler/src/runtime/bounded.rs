@@ -1,6 +1,7 @@
 //! Finite-state sufficient statistic for deterministic releases and a
 //! time-homogeneous, total, possibly nondeterministic transition relation.
 mod domain;
+mod mask;
 mod snapshot;
 use super::transition;
 use crate::{
@@ -8,17 +9,15 @@ use crate::{
     Program, Result,
 };
 use domain::Domain;
+use mask::Mask;
 use std::collections::BTreeSet;
 
-type Mask = u64;
-
-// One mask per *distinct value* of a historical target. Masks may coincide
-// after paths merge. Preserve multiplicity inside a requirement, but share
-// identical requirements across times, targets and policy lines.
+// A weighted mask represents distinct historical values with identical
+// sets of possible endpoint regions. Share equal requirements across time.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Need {
-    minimum: usize,
-    images: Vec<Mask>,
+    minimum: u128,
+    images: Vec<(Mask, u128)>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -38,49 +37,61 @@ struct Group {
 
 struct Summary(Vec<Vec<Group>>);
 
-fn split(set: Mask, classes: &[Mask]) -> impl Iterator<Item = Mask> + '_ {
+fn split<'a>(set: &'a Mask, classes: &'a [Mask]) -> impl Iterator<Item = Mask> + 'a {
     classes
         .iter()
-        .map(move |part| part & set)
-        .filter(|&m| m != 0)
+        .map(move |part| part.intersect(set))
+        .filter(|m| !m.empty())
 }
 
-fn post(mut set: Mask, edges: &[Mask]) -> Mask {
-    let mut image = 0;
-    while set != 0 {
-        image |= edges[set.trailing_zeros() as usize];
-        set &= set - 1;
+fn post(set: &Mask, edges: &[Mask]) -> Mask {
+    let mut image = Mask::default();
+    for i in set.members() {
+        image.union(&edges[i]);
     }
     image
 }
 
 impl Cell {
-    fn require(&mut self, minimum: usize, mut images: Vec<Mask>) -> bool {
-        if images.len() < minimum {
+    // Each label contributes once, even if present in many regions.
+    // Labels with equal images survive exactly the same future filters.
+    fn require(&mut self, minimum: u128, mut images: Vec<(Mask, u128)>) -> bool {
+        if images.iter().map(|(_, n)| n).sum::<u128>() < minimum {
             return false;
         }
-        // These values are possible at every endpoint in this cell.
-        // Any future continuation from one endpoint preserves all of them.
-        if minimum <= 1 || images.iter().filter(|&&m| m == self.states).count() >= minimum {
+        if minimum <= 1 {
             return true;
         }
         images.sort_unstable();
-        self.needs.insert(Need { minimum, images });
+        images.dedup_by(|later, earlier| {
+            if later.0 != earlier.0 {
+                return false;
+            }
+            earlier.1 += later.1;
+            true
+        });
+        if !images
+            .iter()
+            .any(|(m, n)| *m == self.states && *n >= minimum)
+        {
+            self.needs.insert(Need { minimum, images });
+        }
         true
     }
 
-    fn map(&self, f: impl Fn(Mask) -> Mask) -> Option<Self> {
+    fn map(&self, f: impl Fn(&Mask) -> Mask) -> Option<Self> {
         let mut next = Self {
-            states: f(self.states),
+            states: f(&self.states),
             needs: BTreeSet::new(),
         };
         for need in &self.needs {
             let images = need
                 .images
                 .iter()
-                .copied()
-                .map(&f)
-                .filter(|&m| m != 0)
+                .filter_map(|(m, n)| {
+                    let image = f(m);
+                    (!image.empty()).then_some((image, *n))
+                })
                 .collect();
             if !next.require(need.minimum, images) {
                 return None;
@@ -90,16 +101,14 @@ impl Cell {
     }
 }
 
-fn rows(all: Mask, classes: &[Mask]) -> Vec<Mask> {
-    (0..all.count_ones())
-        .map(|i| {
-            classes
-                .iter()
-                .copied()
-                .find(|m| m & (1u64 << i) != 0)
-                .unwrap_or(0)
-        })
-        .collect()
+fn rows(size: usize, classes: &[Mask]) -> Vec<Mask> {
+    let mut result = vec![Mask::default(); size];
+    for class in classes {
+        for i in class.members() {
+            result[i] = class.clone();
+        }
+    }
+    result
 }
 
 impl Group {
@@ -119,18 +128,30 @@ impl Group {
     // Create the new epoch's support requirements. For preservation the
     // reference is the whole baseline, including all other transcripts.
     fn targets(&mut self, domain: &Domain, scope: &Scope) -> bool {
-        let base = self.cells.iter().fold(0, |set, (c, _)| set | c.states);
+        let mut base = Mask::default();
+        for (cell, _) in &self.cells {
+            base.union(&cell.states);
+        }
         let rules = scope.protected.iter().map(|&(r, _)| (r, None)).chain(
             scope
                 .minimums
                 .iter()
-                .map(|m| (m.target, Some(m.count as usize))),
+                .map(|m| (m.target, Some(u128::from(m.count)))),
         );
         for (target, floor) in rules {
-            let labels = domain.partition(&[target]);
-            let k = floor.unwrap_or_else(|| split(base, &labels).count());
+            let labels = domain.labels(target);
+            let project = |set: &Mask| {
+                labels
+                    .iter()
+                    .filter_map(|(m, n)| {
+                        let image = m.intersect(set);
+                        (!image.empty()).then_some((image, *n))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let k = floor.unwrap_or_else(|| project(&base).iter().map(|(_, n)| n).sum());
             for (cell, _) in &mut self.cells {
-                if !cell.require(k, split(cell.states, &labels).collect()) {
+                if !cell.require(k, project(&cell.states)) {
                     return false;
                 }
             }
@@ -141,17 +162,15 @@ impl Group {
     fn advance(&mut self, edges: &[Mask], allowed: &[Mask]) {
         // R^T A R over the Boolean semiring, then require equal
         // permissions on the new row. At most n^2 bits per group.
-        let mut next = vec![0; edges.len()];
-        for (&a, &neighbors) in edges.iter().zip(&self.permissions) {
+        let mut next = vec![Mask::default(); edges.len()];
+        for (a, neighbors) in edges.iter().zip(&self.permissions) {
             let possible = post(neighbors, edges);
-            for (j, row) in next.iter_mut().enumerate() {
-                if a & (1u64 << j) != 0 {
-                    *row |= possible;
-                }
+            for j in a.members() {
+                next[j].union(&possible);
             }
         }
-        for (row, &permitted) in next.iter_mut().zip(allowed) {
-            *row &= permitted;
+        for (row, permitted) in next.iter_mut().zip(allowed) {
+            *row = row.intersect(permitted);
         }
         self.permissions = next;
         for (cell, _) in &mut self.cells {
@@ -171,7 +190,7 @@ impl Group {
         if self
             .permissions
             .iter()
-            .any(|&p| split(p, answers).nth(1).is_some())
+            .any(|p| split(p, answers).nth(1).is_some())
         {
             return Ok(false);
         }
@@ -179,12 +198,12 @@ impl Group {
         let mut width = 0u128;
         for (cell, count) in &self.cells {
             for (prefix, tag) in requests {
-                if split(cell.states, prefix).any(|part| split(part, tag).nth(1).is_some()) {
+                if split(&cell.states, prefix).any(|part| split(&part, tag).nth(1).is_some()) {
                     return Ok(false);
                 }
             }
-            for part in split(cell.states, answers) {
-                let Some(child) = cell.map(|m| m & part) else {
+            for part in split(&cell.states, answers) {
+                let Some(child) = cell.map(|m| m.intersect(&part)) else {
                     return Ok(false);
                 };
                 width = width
@@ -204,8 +223,8 @@ impl Group {
 
 pub(super) fn init(rules: &str, edge: &str) -> Result<Option<String>> {
     let (graph, policy) = policy::parse(rules)?;
-    let domain = Domain::new(&graph, &policy)?;
     let (pair, contract) = transition::pair(rules, edge)?;
+    let domain = Domain::new(&graph, &policy, &pair)?;
     domain.successors(&pair, &contract)?;
     let mut summary = Summary(vec![]);
     for scope in &policy.scopes {
@@ -213,7 +232,7 @@ pub(super) fn init(rules: &str, edge: &str) -> Result<Option<String>> {
         let allowed = domain.partition(&scope.allowed);
         for states in domain.partition(&scope.known) {
             let mut group = Group {
-                permissions: rows(domain.all(), &split(states, &allowed).collect::<Vec<_>>()),
+                permissions: rows(domain.len(), &split(&states, &allowed).collect::<Vec<_>>()),
                 cells: vec![(
                     Cell {
                         states,
@@ -239,11 +258,11 @@ pub(super) fn advance(
     contract: &Policy,
 ) -> Result<Option<String>> {
     let (graph, policy) = policy::parse(rules)?;
-    let domain = Domain::new(&graph, &policy)?;
+    let domain = Domain::new(&graph, &policy, pair)?;
     let edges = domain.successors(pair, contract)?;
     let mut summary = Summary::decode(saved, &domain, &policy)?;
     for (groups, scope) in summary.0.iter_mut().zip(&policy.scopes) {
-        let allowed = rows(domain.all(), &domain.partition(&scope.allowed));
+        let allowed = rows(domain.len(), &domain.partition(&scope.allowed));
         for group in groups {
             group.advance(&edges, &allowed);
             if !group.targets(&domain, scope) {
@@ -255,9 +274,23 @@ pub(super) fn advance(
     summary.encode().map(Some)
 }
 
-pub(super) fn release(saved: &str, graph: &Program, policy: &Policy) -> Result<Option<String>> {
-    let domain = Domain::new(graph, policy)?;
+pub(super) fn release(
+    saved: &str,
+    graph: &Program,
+    policy: &Policy,
+    rules: &str,
+    edge: &str,
+) -> Result<Option<String>> {
+    let (pair, _) = transition::pair(rules, edge)?;
+    let domain = Domain::new(graph, policy, &pair)?;
     let mut summary = Summary::decode(saved, &domain, policy)?;
+    let mut reachable = Mask::default();
+    for (cell, _) in summary.0.iter().flatten().flat_map(|g| &g.cells) {
+        reachable.union(&cell.states);
+    }
+    if !domain.uniform_traces(graph, policy, &reachable)? {
+        return Ok(None);
+    }
     for (groups, scope) in summary.0.iter_mut().zip(&policy.scopes) {
         if scope.trace.is_empty() {
             continue;
@@ -333,7 +366,8 @@ impl Session {
 
     pub(crate) fn report(&self) -> Result<()> {
         let (graph, policy) = policy::parse(&self.rules)?;
-        let domain = Domain::new(&graph, &policy)?;
+        let (pair, _) = transition::pair(&self.rules, &self.edge)?;
+        let domain = Domain::new(&graph, &policy, &pair)?;
         let summary = Summary::decode(&self.summary, &domain, &policy)?;
         let groups = summary.0.iter().flatten();
         let cells: usize = groups.clone().map(|g| g.cells.len()).sum();
@@ -347,8 +381,8 @@ impl Session {
             .map(|(c, _)| c.needs.len())
             .sum();
         println!(
-            "BOUNDED | states={} representatives={cells} max_transcripts={width} obligations={obligations} proof_bytes={}",
-            domain.all().count_ones(),
+            "BOUNDED | states={} regions={} representatives={cells} max_transcripts={width} obligations={obligations} proof_bytes={}",
+            domain.cardinality(),domain.len(),
             self.summary.len()
         );
         Ok(())
@@ -358,7 +392,7 @@ impl Session {
         let proposal = if let Some(source) = program {
             let (mut graph, mut policy) = policy::parse(&self.rules)?;
             policy.link(&mut graph, crate::parser(source)?.program()?)?;
-            release(&self.summary, &graph, &policy)?
+            release(&self.summary, &graph, &policy, &self.rules, &self.edge)?
         } else {
             let (pair, contract) = transition::pair(&self.rules, &self.edge)?;
             advance(&self.summary, &self.rules, &pair, &contract)?
@@ -401,7 +435,7 @@ mod tests {
             assert!(session.step(None)?);
         }
         let (graph, policy) = policy::parse(&session.rules)?;
-        let domain = Domain::new(&graph, &policy)?;
+        let domain = Domain::new(&graph, &policy, &graph)?;
         let summary = Summary::decode(&session.summary, &domain, &policy)?;
         let cells = &summary.0[0][0].cells;
         assert_eq!(cells.len(), 1);
@@ -416,7 +450,7 @@ mod tests {
     fn decoding_rejects_truncation_and_trailing_data() -> Result<()> {
         let saved = init(RULES, "assume true;")?.unwrap();
         let (graph, policy) = policy::parse(RULES)?;
-        let domain = Domain::new(&graph, &policy)?;
+        let domain = Domain::new(&graph, &policy, &graph)?;
         for n in 0..saved.len() {
             assert!(Summary::decode(&saved[..n], &domain, &policy).is_err());
         }
@@ -427,14 +461,23 @@ mod tests {
 
     #[test]
     fn equal_images_still_count_as_distinct_labels() {
+        let mask = |bits: u64| {
+            let mut m = Mask::default();
+            for i in 0..64 {
+                if bits & (1 << i) != 0 {
+                    m.insert(i);
+                }
+            }
+            m
+        };
         let mut cell = Cell {
-            states: 0b11,
+            states: mask(3),
             needs: BTreeSet::new(),
         };
-        assert!(cell.require(2, vec![1, 1, 2, 2]));
-        let left = cell.map(|m| m & 1).unwrap();
+        assert!(cell.require(2, vec![(mask(1), 2), (mask(2), 2)]));
+        let left = cell.map(|m| m.intersect(&mask(1))).unwrap();
         assert!(left.needs.is_empty());
-        assert!(cell.require(3, vec![1, 1, 2, 2]));
-        assert!(cell.map(|m| m & 1).is_none());
+        assert!(cell.require(3, vec![(mask(1), 2), (mask(2), 2)]));
+        assert!(cell.map(|m| m.intersect(&mask(1))).is_none());
     }
 }

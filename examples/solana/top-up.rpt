@@ -1,0 +1,2 @@
+assume next_available >= prev_available;
+assume next_hold == prev_hold;
