@@ -75,7 +75,15 @@ For example, returning one of three labels such as `"low"`, `"mid"` and `"high"`
 
 **Literal comparisons.** Group paid tests of the same value number against fixed literals. For integers, normalize $x<k$ and $x\ge k$ to the cut at $k$. The predicates $x>k$ and $x\le k$ split at $k+1$. Reversing the operands reverses the comparison. Compute the boundary in a wider integer type so even the successor of the largest machine integer has a representation. Equality and inequality against a given literal both isolate the same point. These identities apply to counting only. Each result keeps its own truth value.
 
-For a single source, $m$ distinct ordered cuts create at most $m+1$ patterns. Adding a test for a single point can split at most one existing pattern, the one containing that point. With $p$ distinct points, the count is at most $m+p+1$. Use this count as a single factor for the whole group. The proof also covers text equality with $m=0$. For example, testing a string against 31 labels and their complements gives 62 answers but at most 32 patterns, including the case of no match. Comparisons between variable values do not qualify.
+For an integer source, the cuts partition its domain into intervals $I$. Let $P$ be the set of distinct integers singled out by equality or inequality. Each member of $P$ has its own pattern. All other integers in an interval share a pattern, and a cut separates any two different intervals. The resulting factor is
+
+$$
+|P| + \sum_I \mathbf{1}\{ |I| > |I \cap P| \}.
+$$
+
+For example, cuts at 0 and 2 put 0 and 1 in the same interval. Testing both points distinguishes them but adds only one new pattern. There is no third integer left in that interval. The compiler counts the points in each half-open interval with a sorted sweep. It clips intervals to the signed domain in machine mode. Since every literal fits in a signed word, one extra representative beyond each machine endpoint covers the infinite tails in mathematical mode. The count is exact for an unrestricted source. Assumptions or a restricted source expression can make it an upper bound.
+
+Boolean tests have at most two patterns. Testing a string against 31 labels and their complements gives 62 answers but at most 32 patterns, including the case of no match. Comparisons between variable values do not qualify.
 
 The [level indicator](../examples/native/bands.ras) emits sixteen flags. The [policy](../examples/native/bands.rpl) allows sixteen ordered thresholds. Only seventeen bands are possible, so the allowed tuple fits in five bits. The authority proof connects this bound to the routed program. An exact budget query alone would need 33 executions, beyond the solver copy limit.
 

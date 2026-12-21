@@ -1139,6 +1139,35 @@ class Symbolic(unittest.TestCase):
         self.invoke(rules, limit)
         self.assertIn("DENY r | budget", self.invoke(rules, limit, 1, math=True))
 
+    def test_integer_points_do_not_split_exhausted_intervals(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 5; allow r x;"
+        cuts = "".join(f"reveal x >= {i} to r; " for i in range(31))
+        points = "".join(f"reveal {i} != x to r; " for i in range(30))
+        source = prefix + cuts + points
+        for math in (False, True):
+            self.assertIn("releases=61 | static bound <= 5 bits",
+                          self.invoke(rules, source, math=math))
+            self.assertIn("17 distinct transcripts", self.invoke(
+                rules.replace("budget 5", "budget 4"), source, 1, math=math))
+            # The last band still has room for a new pattern.
+            self.assertIn("INCONCLUSIVE", self.invoke(
+                rules, source + "reveal x == 30 to r;", 2, math=math))
+
+        # In signed mode the final band at MAX contains a single integer.
+        limit = 2 ** 63 - 1
+        source = prefix + f"reveal x >= {limit} to r; reveal x == {limit} to r;"
+        rules = rules.replace("budget 5", "budget 1")
+        self.assertIn("static bound <= 1 bits", self.invoke(rules, source))
+        self.assertIn("3 distinct transcripts", self.invoke(rules, source, 1, math=True))
+
+    def test_boolean_literal_tests_share_two_patterns(self):
+        prefix = "input x: Bool; "
+        rules = prefix + "observer r budget 1; allow r x;"
+        source = prefix + "reveal x == true to r; reveal x == false to r;"
+        self.assertIn("static bound <= 1 bits", self.invoke(rules, source))
+        self.assertIn("DENY r | budget", self.invoke(rules.replace("budget 1", "budget 0"), source, 1))
+
     def test_threshold_width_respects_sources_and_literal_cut_points(self):
         example = ROOT / "examples/native"
         policy = (example / "bands.rpl").read_text()

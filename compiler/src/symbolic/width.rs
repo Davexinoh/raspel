@@ -5,8 +5,53 @@ use std::collections::{BTreeMap, HashSet};
 
 #[derive(PartialEq, Eq, Hash)]
 enum LiteralTest {
-    Point(usize), // Value number of an exact typed literal.
+    Label(usize), // Value number of a Bool or Text literal.
+    Point(i128),  // Equality with a single integer.
     Cut(i128),    // Boundary between integers below this value and the rest.
+}
+
+// Each tested point has its own pattern. All other integers in a cut
+// interval share one pattern, but the interval can be entirely points.
+// The input is deduplicated, so a linear sweep after sorting suffices.
+fn patterns(group: &HashSet<LiteralTest>, ty: Ty, math_int: bool) -> u64 {
+    let loose = group.len() as u64 + 1;
+    match ty {
+        Ty::Bool => return loose.min(2),
+        Ty::Text => return loose,
+        Ty::Int => {}
+    }
+    let mut cuts = Vec::new();
+    let mut points = Vec::new();
+    for test in group {
+        match *test {
+            LiteralTest::Cut(k) => cuts.push(k),
+            LiteralTest::Point(k) => points.push(k),
+            LiteralTest::Label(_) => return loose,
+        }
+    }
+    if cuts.is_empty() {
+        return loose;
+    }
+    cuts.sort_unstable();
+    points.sort_unstable();
+    // All literal values fit i64. One extra integer on each side
+    // represents the corresponding infinite tail in mathematical mode.
+    let mut left = i128::from(i64::MIN) - i128::from(math_int);
+    let end = i128::from(i64::MAX) + 1 + i128::from(math_int);
+    let mut count = points.len() as u64;
+    let mut first = 0;
+    for right in cuts.into_iter().chain([end]) {
+        let mut next = first;
+        while next < points.len() && points[next] < right {
+            next += 1;
+        }
+        if right - left > (next - first) as i128 {
+            count += 1;
+        }
+        first = next;
+        left = right;
+    }
+    count
 }
 
 // Upper bound on the number of tuples, represented as factor * 2^scale.
@@ -83,12 +128,15 @@ impl Values {
         };
         let raw = program.code[literal].op.strip_prefix("const ")?;
         let test = match inst.op.as_str() {
-            "==" | "!=" => LiteralTest::Point(self.number(literal)),
+            "==" | "!=" if program.code[literal].ty == Ty::Int => {
+                LiteralTest::Point(i128::from(raw.parse::<i64>().ok()?))
+            }
+            "==" | "!=" => LiteralTest::Label(self.number(literal)),
             op @ ("<" | "<=" | ">" | ">=") => {
                 // x > k and x <= k split at k+1. Reversing the operands
                 // interchanges the two cases. Widen before adding one.
                 let successor = matches!(op, ">" | "<=") ^ reversed;
-                LiteralTest::Cut(raw.parse::<i128>().ok()? + i128::from(successor))
+                LiteralTest::Cut(i128::from(raw.parse::<i64>().ok()?) + i128::from(successor))
             }
             _ => return None,
         };
@@ -176,10 +224,8 @@ impl Values {
                 sizes[id] = Some(1);
             }
         }
-        // Each cut or isolated point adds at most one pattern to its
-        // source group. Count that whole tuple once, before converting to bits.
-        for group in tests.values() {
-            bound.multiply(group.len() as u64 + 1);
+        for (&source, group) in &tests {
+            bound.multiply(patterns(group, program.code[source].ty, math_int));
         }
         bound
     }
@@ -302,6 +348,45 @@ mod tests {
             None
         );
         assert_eq!(values.choices(&[0, 1, 2], &[None, None, Some(1)]), None);
+    }
+
+    #[test]
+    fn integer_patterns_match_all_subsets_at_both_machine_edges() {
+        // Six adjacent points, seven cuts including the two outside edges.
+        // The representatives include both infinite tails in math mode.
+        for start in [i128::from(i64::MIN), i128::from(i64::MAX) - 5] {
+            for mask in 0u16..1 << 13 {
+                let mut group = HashSet::new();
+                for i in 0..7 {
+                    if mask & (1 << i) != 0 {
+                        group.insert(LiteralTest::Cut(start + i));
+                    }
+                    if i < 6 && mask & (1 << (7 + i)) != 0 {
+                        group.insert(LiteralTest::Point(start + i));
+                    }
+                }
+                for math in [false, true] {
+                    let answers: HashSet<_> = (start - 1..=start + 6)
+                        .filter(|&x| math || i64::try_from(x).is_ok())
+                        .map(|x| {
+                            let mut row = 0u16;
+                            for i in 0..7 {
+                                row |= u16::from(x >= start + i) << i;
+                                if i < 6 {
+                                    row |= u16::from(x == start + i) << (7 + i);
+                                }
+                            }
+                            row & mask
+                        })
+                        .collect();
+                    assert_eq!(
+                        patterns(&group, Ty::Int, math),
+                        answers.len() as u64,
+                        "start={start} mask={mask} math={math}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
