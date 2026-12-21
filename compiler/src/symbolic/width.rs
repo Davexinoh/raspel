@@ -143,6 +143,13 @@ impl Values {
         Some((self.number(source), test))
     }
 
+    pub(super) fn cut(&self, program: &Program, id: usize) -> Option<(usize, i128)> {
+        match self.literal_test(program, id)? {
+            (source, LiteralTest::Cut(k)) => Some((source, k)),
+            _ => None,
+        }
+    }
+
     // Number of possible labels for a select after fixing the baseline
     // and earlier charged answers. None means no finite shortcut.
     fn choices(&self, args: &[usize], sizes: &[Option<u64>]) -> Option<u64> {

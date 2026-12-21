@@ -1,6 +1,7 @@
 //! Translate violations of disclosure contracts into satisfiability queries.
 //! Registers describe one execution. Only symbolic input values vary per copy.
 mod support;
+mod tuple;
 mod width;
 use super::{
     policy::{Policy, Scope},
@@ -13,6 +14,7 @@ use std::{
     io::Write,
     process::{Command, Stdio},
 };
+use tuple::Tuple;
 pub(crate) use width::Values;
 
 const MAX_COPIES: usize = 17;
@@ -375,31 +377,11 @@ impl Problem<'_> {
         }
     }
 
-    // Strict lexicographic order for scalar tuples with a solver order.
-    // On equality defer to the remaining suffix. An empty suffix never
-    // compares strictly. Build the nested expression in linear time.
-    fn ordered(&self, trace: &[usize], a: usize, b: usize) -> String {
-        let mut expr = String::new();
-        for &r in trace {
-            write!(expr, "(ite (= {} {}) ", reg(a, r), reg(b, r)).unwrap();
-        }
-        expr.push_str("false");
-        for &r in trace.iter().rev() {
-            let (left, right) = (reg(a, r), reg(b, r));
-            match self.program.code[r].ty {
-                Ty::Bool => write!(expr, " (and (not {left}) {right}))"),
-                Ty::Int | Ty::Text => write!(expr, " (< {left} {right}))"),
-            }
-            .unwrap();
-        }
-        expr
-    }
-
     // At least n distinct traces within a single cell of the given baseline.
     fn distinct_traces(
         &self,
-        base: &[usize],
-        trace: &[usize],
+        base: &Tuple,
+        trace: &Tuple,
         n: usize,
         witness: bool,
     ) -> Result<Option<String>> {
@@ -407,20 +389,20 @@ impl Problem<'_> {
         // All copies share the same domain and agree on the baseline. Any
         // witness can be permuted into strict order without losing a slot.
         let ordered = n > 2
-            && (self.closed_text() || trace.iter().all(|&r| self.program.code[r].ty != Ty::Text));
+            && (self.closed_text() || trace.roots().all(|&r| self.program.code[r].ty != Ty::Text));
         for w in 1..n {
-            clauses.push(equal(base, 0, w));
+            clauses.push(base.equal(0, w));
             if ordered {
-                clauses.push(self.ordered(trace, w - 1, w));
+                clauses.push(trace.ordered(self.program, w - 1, w));
             } else {
                 for v in 0..w {
-                    clauses.push(format!("(not {})", equal(trace, v, w)));
+                    clauses.push(format!("(not {})", trace.equal(v, w)));
                 }
             }
         }
         // All witness copies need the same literal numbering and input
         // names. The only additional roots are the two compared tuples.
-        let live = self.dependencies(base.iter().chain(trace));
+        let live = self.dependencies(base.roots().chain(trace.roots()));
         self.query(n, clauses, witness, &live)
     }
 
@@ -448,7 +430,7 @@ impl Problem<'_> {
         if lo == limit {
             return Ok(lo);
         }
-        let (base, trace) = values.projection(self.program, base, trace);
+        let (base, trace) = values.tuples(self.program, base, trace);
         // Grow the feasible lower bound, then bisect below the first
         // impossible size. Never submit a query beyond the proven cap.
         while lo < limit {
@@ -548,7 +530,7 @@ impl Problem<'_> {
                     prior.extend_from_slice(&s.trace[..gate.prefix]);
                     let decision = &s.trace[gate.prefix..=gate.prefix];
                     let w = self
-                        .distinct_traces(&prior, decision, 2, true)?
+                        .distinct_traces(&Tuple::raw(&prior), &Tuple::raw(decision), 2, true)?
                         .ok_or("inconsistent request strategy witness")?;
                     report!(self,
                         "DENY {} | strategy at line {}: identical prior knowledge, different request decisions\n{w}",
@@ -650,7 +632,7 @@ impl Problem<'_> {
         // and adaptive prefix checks above still see every original slot.
         let projected = std::cell::OnceCell::new();
         let projection =
-            || projected.get_or_init(|| values.projection(self.program, &s.known, &s.trace));
+            || projected.get_or_init(|| values.tuples(self.program, &s.known, &s.trace));
         let method = if bound <= s.budget.into() {
             format!("static bound <= {bound} bits")
         } else {
@@ -688,15 +670,11 @@ impl Problem<'_> {
             // Use the same roots in all three worlds. In particular, the
             // quantified copy must agree on the encoding of Text labels.
             let (base, trace) = projection();
-            let live = self.dependencies(base.iter().chain(trace).chain([&target]));
+            let live = self.dependencies(base.roots().chain(trace.roots()).chain([&target]));
             let (vars, mut constraints) = self.world(2, true, &live);
-            constraints.extend([
-                equal(base, 0, 2),
-                equal(trace, 0, 2),
-                equal(&[target], 1, 2),
-            ]);
+            constraints.extend([base.equal(0, 2), trace.equal(0, 2), equal(&[target], 1, 2)]);
             let missing = format!("(forall ({vars}) (not {}))", and(constraints));
-            if let Some(w) = self.query(2, vec![equal(base, 0, 1), missing], true, &live)? {
+            if let Some(w) = self.query(2, vec![base.equal(0, 1), missing], true, &live)? {
                 report!(self,
                     "DENY {} | preserve: case0's transcript excludes case1's target (policy line {policy_line})\n{w}",
                     s.name

@@ -426,6 +426,37 @@ class Symbolic(unittest.TestCase):
         self.new_session(rules)
         self.assertIn("widths before=1 step=16 proposed=16", self.propose(src, measure=True))
 
+    def test_preservation_of_large_threshold_trace_depends_on_first_band(self):
+        prefix = "input x: Int; input secret: Bool; "
+        rules = prefix + "observer r budget 11; allow r x; preserve r secret;"
+        src = prefix + "".join(f"reveal x >= {k} to r; " for k in range(1, 1025))
+        # x=0 allows either value of secret in the bottom band. Moving
+        # the assumption by one rules out secret=false throughout it.
+        for math in (False, True):
+            self.invoke(rules + " assume x >= 0 || secret;", src, math=math)
+            denied = self.invoke(rules + " assume x >= 1 || secret;", src, 1, math=math)
+            self.assertIn("DENY r | preserve", denied)
+            self.assertIn("case1_secret", denied)
+
+    def test_exact_bands_keep_gaps_separate_sources_and_baselines(self):
+        prefix = "input x: Int; input y: Int; "
+        rules = prefix + ("assume x >= 0 && x <= 6 && y >= 0 && y <= 2; "
+                          "observer r budget 4; allow r x; allow r y;")
+        # Cuts 1, 2, 5 and 6 leave 2..4 indistinguishable. Two cuts
+        # on y yield three independent classes, for 5 * 3 = 15.
+        src = prefix + ("reveal x < 5 to r; reveal 1 <= x to r; reveal y < 1 to r; "
+                        "reveal x > 1 to r; reveal 5 < x to r; reveal y >= 2 to r;")
+        self.new_session(rules)
+        self.assertIn("step=15 proposed=15", self.propose(src, measure=True))
+        # Presence splits one class within the gap for each y. When y's
+        # band is already known there are six answers per baseline cell.
+        more = src + " reveal false to r when x == 3;"
+        self.assertIn("17 distinct transcripts", self.invoke(rules, more, 1))
+        known = rules.replace("budget 4", "budget 3") + " knows r y >= 1; knows r 1 < y;"
+        self.assertIn("9-copy budget proof", self.invoke(known, more))
+        self.assertIn("5 distinct transcripts", self.invoke(
+            known.replace("budget 3", "budget 2"), more, 1))
+
     def test_projection_keeps_silence_and_does_not_invert_a_comparison(self):
         prefix = "input x: Int; input g: Bool; "
         rules = prefix + ("assume x >= 0 && x < 2; observer r budget 1; "
