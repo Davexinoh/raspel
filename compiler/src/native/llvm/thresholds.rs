@@ -80,6 +80,38 @@ fn table_bits(cuts: &[i64]) -> usize {
     }
 }
 
+// Split only where the store emitter can pack an entire repeated
+// value. Short ties are ordinary table entries, including at a block
+// boundary. Round each independent span down to complete blocks.
+fn tables(cuts: &[i64], base: usize, source: usize, predicate: &'static str, runs: &mut Vec<Run>) {
+    let mut emit = |start: usize, end: usize| {
+        let len = (end - start) / BLOCK * BLOCK;
+        if len >= 4 * BLOCK {
+            let values = &cuts[start..start + len];
+            runs.push(Run {
+                start: base + start,
+                end: base + start + len,
+                source,
+                predicate,
+                cuts: values.to_vec(),
+                pattern: Pattern::Table {
+                    bits: table_bits(values),
+                },
+            });
+        }
+    };
+    let mut start = 0;
+    let mut pos = 0;
+    for group in cuts.chunk_by(|a, b| a == b) {
+        if group.len() >= super::PACK_AT {
+            emit(start, pos);
+            start = pos + group.len();
+        }
+        pos += group.len();
+    }
+    emit(start, pos);
+}
+
 pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<Run> {
     let mut runs = Vec::new();
     let mut base = 0;
@@ -98,26 +130,19 @@ pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<
                 _ => break,
             }
         }
-        // Prefer translated blocks. Fill long gaps with a literal
-        // table, leaving repeats to the identical-store optimization.
-        let table = |a: usize, b: usize| {
-            let end = a + (b - a) / BLOCK * BLOCK;
-            (end - a >= 4 * BLOCK && cuts[a..end].windows(2).all(|w| w[0] != w[1])).then(|| Run {
-                start: base + a,
-                end: base + end,
-                source,
-                predicate,
-                cuts: cuts[a..end].to_vec(),
-                pattern: Pattern::Table {
-                    bits: table_bits(&cuts[a..end]),
-                },
-            })
-        };
+        // Prefer translated blocks. Consider literal tables for the
+        // unclaimed spans before, between and after them.
         let mut pending = 0;
         let mut i = 0;
         while cuts.len() - i >= 2 * BLOCK {
             if let Some((len, delta)) = translated(&cuts[i..]) {
-                runs.extend(table(pending, i));
+                tables(
+                    &cuts[pending..i],
+                    base + pending,
+                    source,
+                    predicate,
+                    &mut runs,
+                );
                 runs.push(Run {
                     start: base + i,
                     end: base + i + len,
@@ -132,7 +157,13 @@ pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<
                 i += 1;
             }
         }
-        runs.extend(table(pending, cuts.len()));
+        tables(
+            &cuts[pending..],
+            base + pending,
+            source,
+            predicate,
+            &mut runs,
+        );
         base += cuts.len();
     }
     runs

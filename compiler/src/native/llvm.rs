@@ -169,10 +169,12 @@ tail{start}:"
     tail
 }
 
+// Both the store emitter and the threshold scanner use this cutoff.
+const PACK_AT: usize = 48;
+
 // Packing pays off for long runs on the measured ARM64 host. Keep the
 // scalar ABI, exact output length and conservative alignment in both paths.
 fn store_run(ir: &mut String, start: usize, end: usize, presence: &str, payload: &str) {
-    const PACK_AT: usize = 48;
     if end - start >= PACK_AT {
         writeln!(
             ir,

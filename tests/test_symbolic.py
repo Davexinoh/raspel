@@ -1404,6 +1404,41 @@ class Symbolic(unittest.TestCase):
                     words.extend((x >= cuts[-1], x if x >= cuts[-1] else 0))
                 self.assertEqual(f([x, 1], n, alias=True), words)
 
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_tables_preserve_short_ties_and_skip_packed_stores(self):
+        prefix = "input x: Int; "
+        policy = prefix + "observer r budget 64; allow r x;"
+        left = [i * 20 + i % 17 for i in range(131)]
+        right = [5000 + i * 20 + i % 17 for i in range(129)]
+        # A pair across a block boundary and 47 equal entries within
+        # the same table. Only the following 48 copies merit packing.
+        left[32] = left[31]
+        left[52:99] = [left[52]] * 47
+        right[127] = right[126]
+        cuts = left + [4000] * 48 + right
+        src = prefix + "".join(f"reveal x >= {k} to r; " for k in cuts)
+        ir, _ = self.native_artifact(policy, src, "ties.ll", mode="llvm", rewrite=False)
+        text = ir.read_text()
+        self.assertIn("@cuts0 = private unnamed_addr constant [128 x i16]", text)
+        self.assertIn("%slot131 = insertelement", text)
+        self.assertIn("@cuts179 = private unnamed_addr constant [128 x i16]", text)
+        for rewrite in (False, True):
+            f, _ = self.kernel(policy, src, f"ties{rewrite}", rewrite=rewrite)
+            for x in {k + d for k in cuts for d in (-1, 0)}:
+                expected = [word for k in cuts for word in (1, x >= k)]
+                self.assertEqual(f([x], len(cuts), alias=True), expected)
+
+    def test_native_repeated_cuts_do_not_consume_following_tables(self):
+        prefix = "input x: Int; "
+        policy = prefix + "observer r budget 64; allow r x;"
+        # A counted store loop precedes a table whose last two cuts tie.
+        cuts = [1] * 512 + [5*i + i % 3 for i in range(127)]
+        cuts.append(cuts[-1])
+        src = prefix + "".join(f"reveal x < {k} to r; " for k in cuts)
+        ir, _ = self.native_artifact(policy, src, "long-tie.ll", mode="llvm", rewrite=False)
+        self.assertIn("fill0:", ir.read_text())
+        self.assertIn("@cuts512 = private unnamed_addr constant [128 x i16]", ir.read_text())
+
     def test_native_irregular_tables_share_a_source_with_translated_blocks(self):
         prefix = "input x: Int; "
         policy = prefix + "observer r budget 10; allow r x;"
