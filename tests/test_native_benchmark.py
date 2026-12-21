@@ -14,6 +14,20 @@ import unittest
 SCRIPT = Path(__file__).resolve().parents[1] / "benchmarks/native.py"
 
 
+class ChoiceInputs(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("rustc") and shutil.which("clang"), "requires rustc and clang")
+    def test_direct_and_selector_controls_pass_the_same_choice_oracle(self):
+        bench = runpy.run_path(str(SCRIPT))
+        names = [f"{lang}/{mode}" for lang in ("rust", "c") for mode in ("direct", "selector")]
+        args = SimpleNamespace(guarded=False, guarded_routed=False, descending=False,
+                               tables=False, passes=1, samples=1, builds=1, period=1, stride=1)
+        with redirect_stdout(None):
+            result = bench["measure"](args, names, "choices", 64)
+        self.assertEqual(set(result), set(names))
+        for name in names:
+            self.assertEqual(len(result[name]["ns_per_call"]), 1)
+
+
 class BandInputs(unittest.TestCase):
     def test_repeating_offsets_reverse_the_whole_sequence(self):
         prepare = runpy.run_path(str(SCRIPT))["prepare"]

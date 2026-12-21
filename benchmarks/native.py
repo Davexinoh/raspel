@@ -1,4 +1,4 @@
-"""Four CPU kernels with a shared checked C driver and optional table and block baselines. No LTO."""
+"""CPU kernels with a shared checked C driver and optional table and block baselines. No LTO."""
 from argparse import ArgumentParser
 import json
 from math import ceil
@@ -19,6 +19,67 @@ EXAMPLE = ROOT / "examples/native"
 INCLUDES = ROOT / "compiler/include"
 COMPILER = ROOT / "compiler/target/release/raspelc"
 KERNELS = ("clearance", "temperature", "bands", "fanout")
+CHOICE_NAMES = ("raspel/optimized", "raspel/plain", "raspel/selector",
+                "rust/direct", "rust/selector", "c/direct", "c/selector")
+
+
+def write_choices(root):
+    """Build the same unrolled 64 decisions in all three languages."""
+    inputs = ["a", "b"] + [f"x{i}" for i in range(126)]
+    prefix = "".join(f"input {x}: {'Bool' if i < 2 else 'Int'};\n" for i, x in enumerate(inputs))
+    (root / "choices.rpl").write_text(prefix + "observer r budget 64;\n"
+                                      + "".join(f"allow r {x};\n" for x in inputs))
+    for selector in (False, True):
+        mode = "selector" if selector else "direct"
+        ras = [prefix]
+        c = ['#include "raspel.h"',
+             'int32_t raspel_eval(const int64_t *p, uint64_t n, int64_t *out, uint64_t words) {',
+             'if (!p || !out || n != 128 || words != 128) return 2;',
+             'if ((uint64_t)p[0] > 1 || (uint64_t)p[1] > 1) return 2;']
+        rs = ['#![no_std]', '#[no_mangle]',
+              'pub unsafe extern "C" fn raspel_eval(p: *const i64, n: u64, out: *mut i64, words: u64) -> i32 {',
+              'if p.is_null() || out.is_null() || n != 128 || words != 128 { return 2; }',
+              'if (*p as u64) > 1 || (*p.add(1) as u64) > 1 { return 2; }']
+        # The ABI permits overlapping buffers. Capture every input first.
+        for j, x in enumerate(inputs):
+            c.append(f"const int64_t {x} = p[{j}];")
+            rs.append(f"let {x} = *p.add({j});")
+        for i in range(64):
+            # Coprime stride for distinct windows. Each comparison has
+            # a fresh right operand, so any level can be the first miss.
+            start = 5 * i
+            value = "a"
+            for j in reversed(range(30)):
+                left = (start + j % 2) % 126
+                right = (start + 2 + j) % 126
+                guard = f"x{left} >= x{right}"
+                name = f"v{i}_{j}"
+                if selector:
+                    # Compute whether a wins. Failing an even comparison
+                    # chooses a immediately, failing an odd one chooses b.
+                    if j == 29:
+                        expr = guard
+                    elif j % 2:
+                        expr = f"({guard}) & {value}"
+                    else:
+                        expr = f"(x{left} < x{right}) | {value}"
+                    ras.append(f"let {name} = {expr.replace('&', '&&').replace('|', '||')};")
+                    c.append(f"const int {name} = {expr};")
+                    rs.append(f"let {name} = {expr};")
+                else:
+                    leaf = "b" if j % 2 else "a"
+                    expr = f"if {guard} {{ {value} }} else {{ {leaf} }}"
+                    ras.append(f"let {name} = {expr};")
+                    c.append(f"const int64_t {name} = {guard} ? {value} : {leaf};")
+                    rs.append(f"let {name} = {expr};")
+                value = name
+            result = f"if {value} {{ a }} else {{ b }}" if selector else value
+            c_result = f"{value} ? a : b" if selector else value
+            ras.append(f"reveal {result} to r;")
+            c.append(f"out[{2*i}] = 1; out[{2*i+1}] = {c_result};")
+            rs.append(f"*out.add({2*i}) = 1; *out.add({2*i+1}) = {result};")
+        for ext, lines in (("ras", ras), ("c", c + ["return 0; }"]), ("rs", rs + ["0 }"])):
+            (root / f"choices_{mode}.{ext}").write_text("\n".join(lines) + "\n")
 
 
 def call(*args):
@@ -53,6 +114,8 @@ def prepare(root, kernel, slots, descending=False, stride=1, period=1, tables=Fa
             guarded_routed=False):
     """Generate matching inputs before the compiler timers start."""
     guarded = guarded or guarded_routed
+    if kernel == "choices":
+        return write_choices(root)
     if kernel not in ("bands", "fanout"):
         return
     source = "clearance" if kernel == "fanout" else kernel
@@ -107,12 +170,15 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
         width = table_block_width(slots) if table else block_width(slots, period)
     source = "clearance" if kernel == "fanout" else kernel
     if lang == "raspel":
-        flags = ["--no-rewrite"] if mode == "plain" else []
+        flags = ["--no-rewrite"] if mode in ("plain", "selector") else []
         custom = kernel == "bands" and (guarded or slots != 16 or descending or stride != 1)
         rules = obj.parent if custom else EXAMPLE
         program = (obj.parent if kernel == "fanout" else rules) / f"{kernel}.ras"
         if mode == "direct":
             program = obj.parent / "direct.ras"
+        if kernel == "choices":
+            rules = obj.parent
+            program = rules / ("choices_selector.ras" if mode == "selector" else "choices_direct.ras")
         cmd = [COMPILER, "object", *flags, rules / f"{source}.rpl", program]
     elif lang == "c":
         flags = ["-DROUTED"] if mode == "routed" else []
@@ -130,7 +196,8 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
             flags.extend(["-DTABLE", "-I", obj.parent])
         elif descending:
             flags.append("-DDESCENDING")
-        cmd = ["clang", "-std=c11", "-O3", *flags, "-I", INCLUDES, "-c", SOURCES / f"{source}.c"]
+        path = obj.parent / f"choices_{mode}.c" if kernel == "choices" else SOURCES / f"{source}.c"
+        cmd = ["clang", "-std=c11", "-O3", *flags, "-I", INCLUDES, "-c", path]
     else:
         flags = ["--cfg", "routed"] if mode == "routed" else []
         if guarded:
@@ -147,8 +214,9 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
         if kernel in ("bands", "fanout"):
             flags.extend(["--cfg", "custom_slots"])
             rust = obj.parent
+        path = obj.parent / f"choices_{mode}.rs" if kernel == "choices" else rust / f"{source}.rs"
         cmd = ["rustc", "--edition=2021", "--crate-type=lib", "-C", "opt-level=3",
-               "-C", "panic=abort", *flags, "--emit=obj", rust / f"{source}.rs"]
+               "-C", "panic=abort", *flags, "--emit=obj", path]
     start = perf_counter_ns()
     log = call(*cmd, "-o", obj)
     elapsed = (perf_counter_ns() - start) / 1_000_000
@@ -160,7 +228,7 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
         # Direct guarded tests require no substitutions. Masked choices
         # become eligible for the shared proof at 64 slots.
         bands = slots if not guarded or (guarded_routed and slots >= 64) else 0
-        expected = {"clearance": 1, "temperature": 1, "bands": bands, "fanout": slots}
+        expected = {"clearance": 1, "temperature": 1, "bands": bands, "fanout": slots, "choices": 0}
         rewrites = expected[kernel] if mode == "optimized" else 0
         shared = guarded_routed and rewrites > 0
         if (stats["slots"] != slots or stats["rewrites"] != rewrites
@@ -174,7 +242,7 @@ def main():
     parser.add_argument("--samples", type=int, default=30)
     parser.add_argument("--builds", type=int, default=5)
     parser.add_argument("--json", type=Path)
-    parser.add_argument("--kernel", choices=KERNELS, help="benchmark only this workload")
+    parser.add_argument("--kernel", choices=(*KERNELS, "choices"), help="benchmark only this workload")
     parser.add_argument("--slots", type=int, help="output count for bands (1–1024) or fanout (1–8192)")
     parser.add_argument("--stride", type=int, help="base spacing between bands (default 1)")
     parser.add_argument("--period", type=int, help="add repeating offsets 0 through period-1 to bands")
@@ -188,8 +256,10 @@ def main():
     parser.add_argument("--translated", action="store_true",
                         help="add Rust and C block loops and a hinted C loop, also for --tables")
     parser.add_argument("--descending", action="store_true", help="emit bands in descending threshold order")
-    parser.add_argument("--passes", type=int, default=512, help="passes over 8192 rows per sample")
+    parser.add_argument("--passes", type=int, help="passes over 8192 rows (default 512, choices 8)")
     args = parser.parse_args()
+    if args.passes is None:
+        args.passes = 8 if args.kernel == "choices" else 512
     if args.stride is not None and args.kernel != "bands":
         parser.error("--stride requires --kernel bands")
     if args.stride is None:
@@ -218,6 +288,8 @@ def main():
     if min(args.samples, args.builds) < 1:
         parser.error("sample and build counts must be positive")
     names = ["raspel/optimized", "raspel/plain", "rust/direct", "rust/routed", "c/direct", "c/routed"]
+    if args.kernel == "choices":
+        names = list(CHOICE_NAMES)
     if args.tables:
         names.extend(["rust/table-direct", "rust/table-routed", "c/table-direct", "c/table-routed"])
     if args.guarded_routed:
@@ -229,7 +301,7 @@ def main():
         if args.tables:
             names.extend(["rust/table-blocked", "c/table-blocked", "c/table-hinted"])
     kernels = [args.kernel] if args.kernel else KERNELS
-    defaults = {"clearance": 1, "temperature": 2, "bands": 16, "fanout": 128}
+    defaults = {"clearance": 1, "temperature": 2, "bands": 16, "fanout": 128, "choices": 64}
     sizes = {k: args.slots or defaults[k] for k in kernels}
     if "bands" in sizes:
         n = sizes["bands"]

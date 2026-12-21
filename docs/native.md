@@ -189,6 +189,22 @@ python3 benchmarks/native.py --samples 30 --builds 5 --json "$d/native.json"
 
 By default four kernels run through six implementations each. Raspel uses the same programs with and without the optional solver pass. The [C and Rust baselines](../benchmarks/native) implement both the source decision and a hand-simplified equivalent. They implement the same shape, domain and slot checks. They do not perform Raspel's compile-time policy proof.
 
+### Two-value choices
+
+Run the fifth kernel separately to measure how efficiently the compiler turns a chain of decisions into a single final selection.
+
+```sh
+python3 benchmarks/native.py --kernel choices --samples 24 --builds 3 --json "$d/choices.json"
+```
+
+Each call reads two Boolean words $a,b$ and 126 signed integers. Each of 64 slots examines a different window of 32 integers. Window $i$ starts at $5i$ modulo 126. At depth $j$ from 0 through 29, compare window element $j \bmod 2$ with element $2+j$. If the first is smaller, return $a$ at even depths or $b$ at odd depths. Otherwise continue, returning $a$ if all comparisons pass. The policy allows all inputs and budgets 64 bits for the 64 Boolean results.
+
+The direct programs choose a word at each step. The selector programs compute one Boolean indicating whether $a$ wins and select a word once. The harness builds both forms in C and Rust. Raspel runs the direct form with the optional solver pass enabled (`optimized`) and disabled (`plain`), plus the explicit `selector` with the pass disabled. LLVM choice factoring applies in both compiler modes. Comparing `plain` with `optimized` measures the optional pass only. To measure changes to LLVM lowering, use the same harness and inputs with both compiler revisions.
+
+The driver walks each decision forward and checks every output, including with the input and output buffers aliased. Before timing, it also forces the first failure at every depth of every slot, checks signed extremes and ties, and verifies that malformed inputs leave the output untouched. This kernel defaults to eight passes over 8,192 rows per sample.
+
+### Thresholds and repeated releases
+
 The [bands program](../examples/native/bands.ras) computes sixteen distinct thresholds with a shared routing decision. It writes 32 output words per call. The [symbolic checker](symbolic.md) certifies a five-bit bound because the allowed thresholds produce at most seventeen joint answers. The driver tests each output against the direct mathematical comparison and includes signed extremes and a rejected domain input. This workload also exposes the effect of the optional 64-query search limit. Inspect the recorded rewrite counts before interpreting timing results.
 
 By default the `fanout` workload repeats the clearance decision 128 times under the same policy. Each implementation writes 256 words (2 KiB) per call. The driver checks every presence and payload word before timing. Run `python3 benchmarks/native.py --kernel fanout` to isolate output throughput. The reported nanoseconds cover the entire 128-slot call.
@@ -235,6 +251,8 @@ python3 benchmarks/native.py --kernel bands --slots 191 --stride 48 --period 48 
 python3 benchmarks/native.py --kernel fanout --slots 4096 --passes 8 --json "$d/fanout4096.json"
 ```
 
-Each target is built at optimization level 3. A common separately compiled C driver calls the same exported function without LTO. The driver validates every generated row before timing. By default one sample measures 512 passes over 8,192 rows, or 4,194,304 calls. The reported rate is the batch duration divided by that count. It is a hot-loop throughput measurement. It excludes process startup, the solver, durable state, sandboxing and I/O. Build measurements include compiler startup and object generation, with linking the driver excluded. The harness shuffles the order with a fixed seed, discards one warm-up per variant, and reports the median and nearest-rank p95.
+### Reading the results
+
+Each target is built at optimization level 3. A common separately compiled C driver calls the same exported function without LTO. The driver validates every generated row before timing. For the four default kernels one sample measures 512 passes over 8,192 rows, or 4,194,304 calls. The reported rate is the batch duration divided by that count. It is a hot-loop throughput measurement. It excludes process startup, the solver, durable state, sandboxing and I/O. Build measurements include compiler startup and object generation, with linking the driver excluded. The harness shuffles the order with a fixed seed, discards one warm-up per variant, and reports the median and nearest-rank p95.
 
 Compare the optional pass first against `--no-rewrite` on the same toolchain. Compare against direct C and Rust to estimate how close the result is to hand-simplified code. These small fixed-width decisions do not establish general language performance. A broader suite needs larger graphs, memory-bound workloads, multiple architectures and application-level measurements.

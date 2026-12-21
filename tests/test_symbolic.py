@@ -1394,6 +1394,28 @@ class Symbolic(unittest.TestCase):
                         1, shared if g else -9, 1, (-9 if g else 33) if h else 17, 1, shared])
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_choice_benchmark_can_decide_at_every_depth(self):
+        import runpy
+        bench = runpy.run_path(str(ROOT / "benchmarks/native.py"))
+        bench["prepare"](self.root, "choices", 64)
+        rules = (self.root / "choices.rpl").read_text()
+        for mode in ("direct", "selector"):
+            source = (self.root / f"choices_{mode}.ras").read_text()
+            f, _ = self.kernel(rules, source, f"choices-{mode}", rewrite=False)
+            for slot in range(64):
+                # Make every comparison fail, then turn the first
+                # failures into ties one at a time. Each step flips
+                # the result until a wins by default at depth 30.
+                xs = [1] * 126
+                start = 5 * slot
+                xs[start % 126] = xs[(start + 1) % 126] = 0
+                for depth in range(31):
+                    result = f([0, 1, *xs], 64, alias=True)
+                    self.assertEqual(result[2*slot:2*slot+2], [1, depth % 2], (mode, slot, depth))
+                    if depth < 30:
+                        xs[(start + 2 + depth) % 126] = 0
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_native_long_choice_chain_feeds_threshold_loop_and_later_output(self):
         prefix = "input x: Int; input y: Int; input g: Bool; "
         rules = prefix + "observer r budget 129; allow r x; allow r y; allow r g;"

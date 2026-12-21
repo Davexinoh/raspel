@@ -2,6 +2,7 @@
 #include "raspel.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #ifndef PASSES
@@ -16,6 +17,8 @@
 #ifndef SLOTS
 #if defined(FANOUT)
 #define SLOTS 128
+#elif defined(CHOICES)
+#define SLOTS 64
 #elif defined(BANDS)
 #define SLOTS 16
 #elif defined(TEMPERATURE)
@@ -25,7 +28,13 @@
 #endif
 #endif
 enum { ROWS = 8192, WORDS = 2 * SLOTS };
-static int64_t rows[ROWS][3];
+#ifdef CHOICES
+enum { INPUTS = 128 };
+_Static_assert(WORDS == INPUTS, "choice alias check needs equal buffer lengths");
+#else
+enum { INPUTS = 3 };
+#endif
+static int64_t rows[ROWS][INPUTS];
 
 static uint64_t clock_ns(void) {
     struct timespec ts;
@@ -51,9 +60,27 @@ static int correct(const int64_t *in) {
 #else
     const int present = 1;
 #endif
-    if (raspel_eval(in, 3, out, WORDS) != 0 || out[0] != present) return 0;
+    if (raspel_eval(in, INPUTS, out, WORDS) != 0 || out[0] != present) return 0;
     if (buffer[0] != -1 || buffer[WORDS + 1] != -1) return 0;
-#if defined(BANDS)
+#if defined(CHOICES)
+    // Walk forward to the first failed comparison, independently of
+    // the backwards recurrence used to generate the three programs.
+    for (int slot = 0; slot < SLOTS; ++slot) {
+        int64_t expected = in[0];
+        for (int j = 0; j < 30; ++j) {
+            const int left = (5 * slot + j % 2) % 126;
+            const int right = (5 * slot + 2 + j) % 126;
+            if (in[2 + left] < in[2 + right]) {
+                expected = in[j % 2];
+                break;
+            }
+        }
+        if (out[2*slot] != 1 || out[2*slot + 1] != expected) return 0;
+    }
+    int64_t alias[INPUTS];
+    memcpy(alias, in, sizeof alias);
+    return raspel_eval(alias, INPUTS, alias, WORDS) == 0 && !memcmp(alias, out, sizeof alias);
+#elif defined(BANDS)
     // Each cut lies in its own stride interval. The quotient counts
     // all earlier cuts plus the current one if its offset was reached.
     int64_t passed = in[0] / STRIDE;
@@ -81,12 +108,38 @@ int main(void) {
     int64_t out[WORDS] = {0};
     uint64_t seed = 227;
     for (int i = 0; i < ROWS; ++i) {
-        for (int j = 0; j < 3; ++j) {
+        for (int j = 0; j < INPUTS; ++j) {
             seed = seed * UINT64_C(6364136223846793005) + 1;
             rows[i][j] = (int64_t)(seed >> 1);
         }
     }
-#if defined(BANDS)
+#if defined(CHOICES)
+    // The next comparison also fails, so skipping the first miss
+    // flips the answer even when that miss selects the default.
+    // Leave these structured probes out of the timing distribution.
+    for (int slot = 0; slot < SLOTS; ++slot) {
+        for (int depth = 0; depth < 30; ++depth) {
+            int64_t probe[INPUTS] = {0, 1};
+            probe[2 + (5 * slot + 2 + depth) % 126] = 1;
+            if (depth < 29) probe[2 + (5 * slot + 3 + depth) % 126] = 1;
+            if (!correct(probe)) return 4;
+        }
+    }
+    for (int i = 0; i < ROWS; ++i) {
+        rows[i][0] = i % 2;
+        rows[i][1] = (i / 2) % 2;
+        for (int j = 2; j < INPUTS; ++j) {
+            const int64_t x = rows[i][j];
+            if (i < 4) rows[i][j] = j % 2 ? INT64_MIN : INT64_MAX;
+            else if (i < 8) rows[i][j] = 0;
+            else if (i % 3 == 0) rows[i][j] = x >> 61;
+            else rows[i][j] = x - (INT64_C(1) << 62);
+        }
+    }
+    const int64_t bad[INPUTS] = {0, 2};
+    const int64_t negative[INPUTS] = {-1};
+    if (!rejects(negative, INPUTS, WORDS)) return 3;
+#elif defined(BANDS)
     // Exercise every band and both routing directions, including signed edges.
     for (int i = 0; i < ROWS; ++i) {
 #if STRIDE == 1
@@ -139,9 +192,10 @@ int main(void) {
     rows[1][2] = INT64_MAX;
     const int64_t bad[3] = {-1, 0, 1};
 #endif
-    if (!rejects(bad, 3, WORDS) || !rejects(NULL, 3, WORDS) || !rejects(rows[0], 2, WORDS)
-        || !rejects(rows[0], 3, WORDS - 1) || !rejects(rows[0], 3, WORDS + 1)
-        || !rejects(rows[0], 3, 1) || raspel_eval(rows[0], 3, NULL, WORDS) != 2) return 3;
+    if (!rejects(bad, INPUTS, WORDS) || !rejects(NULL, INPUTS, WORDS)
+        || !rejects(rows[0], INPUTS - 1, WORDS)
+        || !rejects(rows[0], INPUTS, WORDS - 1) || !rejects(rows[0], INPUTS, WORDS + 1)
+        || !rejects(rows[0], INPUTS, 1) || raspel_eval(rows[0], INPUTS, NULL, WORDS) != 2) return 3;
     // Check every row independently before timing. No LTO or inlining
     // across the object boundary, so every timed call has observable effects.
     for (int i = 0; i < ROWS; ++i) {
@@ -179,7 +233,7 @@ int main(void) {
     const uint64_t start = clock_ns();
     for (int pass = 0; pass < PASSES; ++pass)
         for (int i = 0; i < ROWS; ++i)
-            raspel_eval(rows[i], 3, out, WORDS);
+            raspel_eval(rows[i], INPUTS, out, WORDS);
     const uint64_t elapsed = clock_ns() - start;
 #ifdef REPORT_GUARD
     printf("%d ", present_rows);
