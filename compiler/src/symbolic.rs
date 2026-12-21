@@ -1,5 +1,6 @@
 //! Translate violations of disclosure contracts into satisfiability queries.
 //! Registers describe one execution. Only symbolic input values vary per copy.
+mod support;
 mod width;
 use super::{
     policy::{Policy, Scope},
@@ -663,7 +664,15 @@ impl Problem<'_> {
             }
             format!("{copies}-copy budget proof")
         };
+        let needs_query = if s.protected.is_empty() {
+            Vec::new()
+        } else {
+            self.needs_support_query(s, values)
+        };
         for &(target, policy_line) in &s.protected {
+            if !needs_query[target] {
+                continue;
+            }
             // x and y agree at baseline, but no z with x's transcript
             // in that cell can realize y's target value.
             // Use the same roots in all three worlds. In particular, the

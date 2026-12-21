@@ -270,6 +270,38 @@ class Symbolic(unittest.TestCase):
         self.assertNotIn("9876", capture.read_text())
 
     @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_preservation_can_mix_inputs_with_shared_baseline(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Int; input g: Bool; input secret: Text; "
+        rules = prefix + ('assume secret == "red" || g; assume x >= 0 || g; '
+                          'observer r budget 11; knows r g; allow r x; preserve r secret;')
+        source = prefix + "".join(f"reveal x >= {i} to r; " for i in range(1024))
+        # g is fixed within a baseline cell. The two assumptions may take
+        # their remaining inputs from different legal executions.
+        for math in (False, True):
+            result = self.invoke(rules, source, math=math, env=env)
+            self.assertIn("protected=1", result)
+            self.assertNotIn("(forall ", capture.read_text())
+        # The shortcut cannot make an empty domain pass.
+        self.assertIn("empty input domain", self.invoke(rules + " assume !g && g;", source, 2))
+
+    def test_preservation_keeps_transitive_constraints_and_each_target(self):
+        prefix = "input x: Bool; input y: Bool; input z: Bool; input spare: Bool; "
+        observer = "observer r budget 1; allow r x; preserve r spare; preserve r z;"
+        src = prefix + "reveal x to r;"
+        self.invoke(prefix + observer, src)
+        # The first protected value is independent. The second is coupled
+        # indirectly, through assumptions or through known composite facts.
+        for link in ("assume x == y; assume y == z;",
+                     "knows r x == y; knows r y == z;",
+                     "assume x == y; knows r y == z;"):
+            self.assertIn("DENY r | preserve", self.invoke(prefix + observer + link, src, 1))
+        # A constant payload can still reveal the target through presence.
+        guard = prefix + "reveal false to r when z;"
+        self.assertIn("DENY r | preserve", self.invoke(
+            prefix + observer + " allow r z;", guard, 1))
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
     def test_preservation_slices_all_worlds_with_one_literal_order(self):
         capture, env = self.capture_last_query()
         prefix = "input x: Bool; input y: Bool; input z: Bool; input spare: Int; "

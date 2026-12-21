@@ -130,7 +130,17 @@ $$
 \exists z\in D.\quad B(z)=B(x)\land T(z)=T(x)\land S(z)=S(y).
 $$
 
-The compiler asks Z3 for the negation. A violation gives x and y for which no z exists. The third execution is universally quantified in that query, including its register equations under the domain guard. This alternation is more difficult for the solver than the two-execution authority check. A timeout or unknown answer is inconclusive.
+**Constructing a match.** If the baseline determines the entire trace, take $z=y$. Otherwise the [support pass](../compiler/src/symbolic/support.rs) tries to build $z$ one input at a time. An input listed directly in the baseline agrees in both executions. Knowing a derived fact such as `x == y` does not fix either operand.
+
+Start with the varying inputs of the full trace, including presence flags and masked answers. Whenever an assumption or baseline expression uses a marked input, mark its other varying inputs too. Repeat to closure. Take the marked inputs from $x$ and the rest from $y$. The proof follows from three properties.
+
+1. Every trace input comes from $x$ or agrees across both worlds. The whole trace therefore matches $T(x)$.
+2. Each assumption and each baseline expression takes all its varying inputs from one legal world. Hence all assumptions hold, and the baseline matches because $B(x)=B(y)$. Both worlds also respect the same input types and integer bounds.
+3. If a protected expression uses no marked input, it evaluates to $S(y)$. The construction proves preservation for that expression. Each additional protected expression gets its own check.
+
+For example, consider public mode `g` and assumptions `x >= 0 || g` and `secret == "red" || g`. With `g` already known, the checker can combine the observed reading `x` with any initially feasible `secret`. In contrast, a chain `x == y`, `y == z` connects the reading to `z`. The construction cannot justify preserving `z` after releasing `x`.
+
+**Exact fallback.** If the construction cannot prove preservation, the compiler asks Z3 for the negation. A violation gives x and y for which no z exists. The third execution is universally quantified in that query, including its register equations under the domain guard. This alternation is more difficult for the solver than the two-execution authority check. A timeout or unknown answer is inconclusive.
 
 **Example.** Let the team predicate be `north == day`. Seeing only the building still permits either team by varying the shift. Seeing only the shift has the symmetric property. Pooling the two fixes the predicate. The coalition can pass the authority and numeric budget tests while failing preservation.
 
@@ -144,7 +154,7 @@ This equivalence need not survive an observable change of policy, dynamic recipi
 
 ## 6. From registers to solver obligations
 
-The Rust front end expands pure calls into a typed immutable register graph. For each symbolic execution it creates fresh input variables and adds one defining equation for every computed register. Equality, comparisons, Boolean connectives and conditionals lower directly to solver operations. In particular, the result of `if g { a } else { b }` becomes `ite(g,a,b)`. A condition with identical branches leaks nothing through that result.
+The Rust front end expands pure calls into a typed immutable register graph. For each symbolic execution it creates fresh inputs. In existential worlds it defines each live computed register directly in dependency order. The universally quantified preservation world instead binds its registers and includes their defining equations in the domain guard. Equality, comparisons, Boolean connectives and conditionals lower directly to solver operations. In particular, the result of `if g { a } else { b }` becomes `ite(g,a,b)`. A condition with identical branches leaks nothing through that result.
 
 **Adequacy argument.** Fix a feasible input. The input registers are determined. If every earlier register agrees with concrete evaluation, the next constraint determines the same value by the corresponding total operation. Induct over the acyclic graph. The trace extracted from release registers agrees with the source trace. Together with the reductions above, unsatisfiability of the violation formulas suffices for the modeled contract. The argument assumes the translation, solver and backend are correct. It is not a mechanized compiler proof.
 
