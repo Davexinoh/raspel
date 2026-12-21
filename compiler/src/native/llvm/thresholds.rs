@@ -14,6 +14,22 @@ enum Pattern {
     Table { bits: usize, width: usize },
 }
 
+impl Pattern {
+    // A zero-extended narrow cut is in [0, u32::MAX]. Pick a signed
+    // input that fails every comparison in the run, including ties.
+    // Full-width cuts and translated sums have no such range guarantee.
+    fn absent_input(self, predicate: &str) -> Option<i64> {
+        if !matches!(self, Self::Table { bits, .. } if bits <= 32) {
+            return None;
+        }
+        match predicate {
+            "sge" | "sgt" => Some(-1),
+            "sle" | "slt" => Some(i64::MAX),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Key {
     pub source: usize,
@@ -285,13 +301,24 @@ impl Run {
             guard,
         } = key;
         let presence = guard.map_or_else(|| "1".to_owned(), |id| format!("%r{id}"));
-        // Keep a computed guard and comparison in i1 until publication.
-        // A Boolean input already arrives as a validated ABI word. Select
-        // that word directly to avoid truncating it in the hot path.
+        // A Boolean input already arrives as a validated ABI word. A
+        // computed guard can mask the source once for an entire table.
+        // Keep the original source available for tails and other uses.
         let computed = guard.filter(|&tag| !program.code[tag].op.starts_with("input "));
         if let Some(tag) = computed {
             writeln!(ir, "  %active{start} = trunc i64 %r{tag} to i1").unwrap();
         }
+        let absent = computed.and_then(|_| pattern.absent_input(predicate));
+        let operand = if let Some(value) = absent {
+            writeln!(
+                ir,
+                "  %guarded{start} = select i1 %active{start}, i64 %r{source}, i64 {value}"
+            )
+            .unwrap();
+            format!("%guarded{start}")
+        } else {
+            format!("%r{source}")
+        };
         let len = end - start;
         let metadata = start + 3;
         writeln!(
@@ -341,22 +368,22 @@ bands{start}:
                     }
                 }
             }
-            writeln!(
-                ir,
-                "  %flag{id} = icmp {predicate} i64 %r{source}, %cut{id}"
-            )
-            .unwrap();
-            if computed.is_some() {
+            writeln!(ir, "  %flag{id} = icmp {predicate} i64 {operand}, %cut{id}").unwrap();
+            if guard.is_none() || absent.is_some() {
+                writeln!(ir, "  %val{id} = zext i1 %flag{id} to i64").unwrap();
+            } else if computed.is_some() {
                 writeln!(
                     ir,
                     "  %enabled{id} = and i1 %flag{id}, %active{start}
   %val{id} = zext i1 %enabled{id} to i64"
                 )
                 .unwrap();
-            } else if let Some(tag) = guard {
-                writeln!(ir, "  %val{id} = select i1 %flag{id}, i64 %r{tag}, i64 0").unwrap();
             } else {
-                writeln!(ir, "  %val{id} = zext i1 %flag{id} to i64").unwrap();
+                writeln!(
+                    ir,
+                    "  %val{id} = select i1 %flag{id}, i64 {presence}, i64 0"
+                )
+                .unwrap();
             }
             writeln!(
                 ir,

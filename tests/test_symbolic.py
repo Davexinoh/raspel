@@ -1598,8 +1598,10 @@ class Symbolic(unittest.TestCase):
         self.assertIn("@cuts171 = private", text)
         for start in (0, 171):
             self.assertEqual(text.count(f"%active{start} = trunc i64"), 1)
-            self.assertIn(f"%enabled{start} = and i1 %flag{start}, %active{start}", text)
-            self.assertIn(f"%val{start} = zext i1 %enabled{start} to i64", text)
+        self.assertIn("%enabled0 = and i1 %flag0, %active0", text)
+        self.assertIn("%val0 = zext i1 %enabled0 to i64", text)
+        self.assertIn("%guarded171 = select i1 %active171", text)
+        self.assertIn("%val171 = zext i1 %flag171 to i64", text)
         for rewrite in (False, True):
             f, _ = self.kernel(policy, src, f"tags{rewrite}", rewrite=rewrite)
             for k in a + c + [-(1 << 63), -1, (1 << 63) - 1]:
@@ -1613,6 +1615,49 @@ class Symbolic(unittest.TestCase):
             f([3, 2, 1], 302, code=2, alias=True)
             f([2, 3, 2], 302, code=2, alias=True)
             f([2, 3, 1], 302, code=2, capacity=603, alias=True)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_guarded_tables_mask_only_the_local_comparison_input(self):
+        prefix = "input x: Int; input b: Bool; "
+        policy = prefix + "observer r budget 65; allow r x; allow r b;"
+        top = (1 << 63) - 1
+        # The last cut of each complete table determines its width.
+        # A full-width scalar tail and the final release reuse the original x.
+        cases = [
+            (">=", int.__ge__, 8, 255, -1),
+            ("<", int.__lt__, 16, 65535, top),
+            (">", int.__gt__, 32, (1 << 32) - 1, -1),
+            ("<=", int.__le__, 8, 255, top),
+            (">=", int.__ge__, 64, 1 << 32, None),
+            ("<=", int.__le__, 64, top, None),
+        ]
+        groups = [[i * 97 % 251 for i in range(127)] + [limit, top]
+                  for _, _, _, limit, _ in cases]
+        src = prefix + "".join(f"reveal x {op} {k} to r when !b; "
+                               for (op, *_), cuts in zip(cases, groups) for k in cuts)
+        src += "reveal x to r;"
+        ir, _ = self.native_artifact(policy, src, "masked-tables.ll", mode="llvm", rewrite=False)
+        text = ir.read_text()
+        for i, (_, _, bits, _, absent) in enumerate(cases):
+            start = 129 * i
+            self.assertIn(f"@cuts{start} = private unnamed_addr constant [128 x i{bits}]", text)
+            if absent is None:
+                self.assertNotIn(f"%guarded{start} =", text)
+                self.assertIn(f"%enabled{start} = and i1 %flag{start}, %active{start}", text)
+            else:
+                select = f"%guarded{start} = select i1 %active{start}, i64 %r0, i64 {absent}"
+                self.assertLess(text.index(select), text.index(f"\nbands{start}:"))
+                self.assertEqual(text.count(f"i64 %guarded{start}, %cut"), 32)
+        slots = 129 * len(groups) + 1
+        f, _ = self.kernel(policy, src, "masked-tables", rewrite=False)
+        for x in [-(1 << 63), -1, 0, 1, 97, 254, 255, 256, 65535,
+                  (1 << 32) - 1, 1 << 32, top - 1, top]:
+            for b in (0, 1):
+                words = [w for (_, compare, *_), cuts in zip(cases, groups)
+                         for k in cuts for w in (not b, not b and compare(x, k))]
+                self.assertEqual(f([x, b], slots, alias=True, offset=1), words + [1, x])
+        f([0, 2], slots, code=2, alias=True)
+        f([0, 1], slots, code=2, capacity=2 * slots - 1, alias=True)
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_native_periodic_runs_keep_direction_ties_and_scalar_tails(self):
