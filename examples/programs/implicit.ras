@@ -1,0 +1,2 @@
+input east: Bool;
+reveal if east { "van" } else { "bike" } to courier;

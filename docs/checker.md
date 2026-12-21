@@ -44,15 +44,31 @@ coalition shared facilities scheduler budget 2
 
 Each world is a feasible case. The columns must refer to the same cases for every recipient. An observer may start with one or more `knows` views. The default is a single undivided group of worlds. A `coalition` pools the baselines and histories of at least two distinct, previously declared observers. Declare every group you want checked. Only individual observers can receive a step.
 
-Each release must pass three independent checks for everyone affected.
+Each release must pass every applicable check for the declared observers and groups.
 
 | Rule | Requirement |
 | --- | --- |
 | `allow` | Worlds agreeing on baseline and permitted views must stay indistinguishable. Without an allowance only already known distinctions can pass. |
 | `budget` | In each initial cell, the number of possible transcripts must stay at or below two raised to the integer budget. |
 | `preserve` | Every originally possible value of each listed target must remain possible. To preserve pairs, declare one view of the pairs. This rule does not bound changes in probabilities. |
+| `max_lift` | Bound each target posterior relative to its probability in the initial cell. The limit is an integer or a rational such as `3/2`, at least one. |
 
 The report gives the worst split of a current cell as `step`, the worst cumulative cost from the original baseline as `total`, and the increase in that total as `delta`. All three are measured in bits. A step can have positive cost with zero delta. Logs are for display. The budget decision uses integer counts.
+
+## Weighted observations
+
+Add `weights` after `worlds` with one positive integer per world to specify relative probabilities. All observers use this same measure, conditioned on their own starting knowledge. A lift policy requires explicit weights. Risk comparisons use exact fractions. The reported information is conditional mutual information in bits. The reported guess probabilities are optimal one-guess accuracy before and after the proposal.
+
+In [the occupancy model](../examples/noisy.rsp), each noisy reading raises the probability of someone being home from 50% to 75% when positive. Two independent positive readings raise it to 90%. Both possibilities remain feasible and the two-bit branch cap passes. The linked group's lift of 9/5 exceeds 3/2. Replaying the first record does not draw a fresh sample.
+
+```sh
+python3 raspel.py init examples/noisy.rsp "$session/home.sqlite"
+python3 raspel.py step "$session/home.sqlite" first meter
+python3 raspel.py step "$session/home.sqlite" first meter
+python3 raspel.py step "$session/home.sqlite" second display
+```
+
+The last proposal is denied. For the corresponding [typed program](../examples/programs/occupancy.ras), see the [compiler guide](../compiler/README.md). The compiler starts at the model baseline on each invocation, independently of these session files.
 
 ## More experiments
 
@@ -137,6 +153,6 @@ The step cost measures the largest number of new branches in any current cell, i
 
 The checker assumes complete deterministic observations over a finite set. It cannot discover missing worlds, omitted side channels, or undeclared previous releases. It does not send data or enforce a running application. The suggested classes are local to one observer and may discard information the application needs. Treat the output as a development diagnostic with potentially sensitive world labels.
 
-The core draws on [quantitative information flow](https://www.cambridge.org/core/journals/mathematical-structures-in-computer-science/article/abs/algebraic-foundations-for-quantitative-information-flow/B5AA66320F6695C262BE5F064A8D7F5D), [knowledge-based policies](https://www.cs.umd.edu/~mwh/papers/mardziel11beliefTR.html) and [Anosy](https://arxiv.org/abs/2203.12069). The first compiler milestone is to infer views for conditionals and function calls, then compare the inferred summaries against this exact checker.
+The core draws on [quantitative information flow](https://www.cambridge.org/core/journals/mathematical-structures-in-computer-science/article/abs/algebraic-foundations-for-quantitative-information-flow/B5AA66320F6695C262BE5F064A8D7F5D), [knowledge-based policies](https://www.cs.umd.edu/~mwh/papers/mardziel11beliefTR.html) and [Anosy](https://arxiv.org/abs/2203.12069). The [finite compiler](../compiler/README.md) infers output views for conditionals and pure functions and checks them against these rules.
 
 To regenerate the paper with ReportLab 4.4.10 installed, run `python3 paper/render.py`.

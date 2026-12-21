@@ -1,0 +1,8 @@
+# A rare flag is perfectly identified, even with tiny average information.
+worlds      rare  ordinary
+weights     1     999
+view member yes   no
+view badge  red   grey
+observer reader budget 1
+  allow badge
+  max_lift member 2

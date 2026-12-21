@@ -1,0 +1,5 @@
+worlds          NW     NE     SW     SE
+view north      true   true   false  false
+view east       false  true   false  true
+observer courier budget 1
+  allow north

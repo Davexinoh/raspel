@@ -1,0 +1,5 @@
+input first: Text;
+input second: Text;
+fn positive(reading: Text) -> Bool { reading == "yes" }
+reveal positive(first) to meter;
+reveal positive(second) to display;

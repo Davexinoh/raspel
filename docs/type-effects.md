@@ -1,0 +1,140 @@
+# Raspel · A type and effect calculus for the finite core
+
+**Design note 01** · [Run the compiler](../compiler/README.md) · [Baseline semantics](../paper/foundations.md)
+
+What is the smallest useful effect of a computation that may disclose information? Consider three expressions.
+
+```text
+north
+east
+if east { "ready" } else { "ready" }
+```
+
+In the four-world dispatch model, the first two are both Boolean and each has two possible answers. Only the first is authorized for the courier. The third inspects an unauthorized input but always returns the same value. Its observable answer is constant. We need a value type, a meaning for the returned values and a rule that turns observation into a change of knowledge.
+
+## 1. The two judgments
+
+Fix a trusted model $M$ with nonempty finite world set $\Omega$, input columns, observer declarations and optional positive weights. Let $\Gamma$ map variables to pairs of ordinary types and value columns. $\Phi$ contains earlier pure function definitions. Write
+
+$$
+M;\Phi;\Gamma \vdash e : \tau \triangleright v
+\qquad v:\Omega\to\llbracket\tau\rrbracket .
+$$
+
+This expression judgment computes a column and has no external effect. Ground types are Bool, Int and Text. A column is an exact denotation on the model. It need not be injective. The compiler builds typed operations in Rust and evaluates the columns in the driver.
+
+The statement judgment takes a store $\sigma$ of current individual histories and produces a new store and an ordered sequence of observations.
+
+$$
+M;\Phi;\Gamma;\sigma\vdash s\Rightarrow \Phi';\Gamma';\sigma'\;!\;\epsilon .
+$$
+
+A release effect is a pair $(o,v)$ of recipient and value column. The empty sequence is the identity. Sequence composition is ordered concatenation. Interpretation of an effect is a **partial state transformer**. It either produces the next histories or reports a denial at a specific prefix. A scalar cost would lose the distinction between two equal releases and two complementary releases.
+
+## 2. Pure expressions
+
+Let $\overline a$ denote the constant column returning $a$ at every world. Variable lookup retrieves the pair in the environment. Each declared input is bound to a converted model column before evaluation.
+
+$$
+\frac{a\in\llbracket\tau\rrbracket}{a:\tau\triangleright\overline a}
+\qquad
+\frac{\Gamma(x)=(\tau,v)}{x:\tau\triangleright v}
+$$
+
+We suppress the common context below. Equality requires two arguments of the same type. Ordering compares Int values. Boolean operations take Bool values. Every operator is total on its declared domain.
+
+$$
+\frac{e_1:\tau_1\triangleright u\quad e_2:\tau_2\triangleright v\quad
+ f:\tau_1\times\tau_2\to\tau}
+{f(e_1,e_2):\tau\triangleright(w\mapsto f(u(w),v(w)))}
+$$
+
+### A branch is a selection
+
+$$
+\frac{g:\mathrm{Bool}\triangleright p\quad a:\tau\triangleright u\quad b:\tau\triangleright v}
+{\mathrm{if}\ g\ \{a\}\ \mathrm{else}\ \{b\}:\tau\triangleright(w\mapsto\mathrm{select}(p(w),u(w),v(w)))}
+$$
+
+Pointwise selection is crucial. A guard can be the sole source of disclosure when the arms return different literals. Equal arms erase the guard from the result. Neither a rule that ignores the guard nor one that always charges it captures both programs exactly.
+
+Let $P(v)$ be the partition induced by equal labels in column $v$. Selection always satisfies
+
+$$
+P(\mathrm{select}(p,u,v))\preceq P(p)\vee P(u)\vee P(v).
+$$
+
+Equality need not hold. The right side is a possible conservative summary for a later symbolic compiler. The finite implementation computes the left side.
+
+### Why retain actual values until release?
+
+On two independent Boolean inputs, `north` and `!north` induce the same partition. In the context `x == north` the first always yields true and the second always false, so both are constant. But the context `x && north` separates the two cases: substituting `north` reveals north, while substituting `!north` yields a constant. The missing information is the correspondence between labels. An exact expression summary must preserve it. After an output enters a passive observer's history, only the distinctions are needed for the policies here.
+
+### Functions
+
+A definition `fn f(x: A) -> B { e }` is checked under a fresh value environment containing only its parameter and a function environment containing earlier definitions. At a call, substitute the argument column for the parameter and evaluate the body. There is no recursion or ambient capture. The latent external effect is empty. A call can still compute a highly informative value.
+
+$$
+\frac{\Phi(f)=(x:A,e:B)\quad d:A\triangleright u\quad [x\mapsto(A,u)]\vdash e:B\triangleright v}
+{f(d):B\triangleright v}
+$$
+
+## 3. From computed values to effects
+
+An immutable `let` extends the environment and leaves the store unchanged. A `reveal` emits one observation with a fixed individual recipient. Its candidate state is
+
+$$
+\sigma^*(i)=
+\begin{cases}
+\sigma(i)\vee P(v) & i=o,\\
+\sigma(i) & i\ne o .
+\end{cases}
+$$
+
+For a declared group $Q$, derive $H_Q$ by joining all member histories. Its baseline $B_Q$ is the corresponding join of original baselines. Write $\mathrm{OK}_M(\sigma^*)$ when each declared individual and group satisfies every applicable condition below.
+
+| Check | Exact condition |
+| --- | --- |
+| Authority | Every pair of worlds equal on baseline and allowed views remains equal in the candidate history. |
+| Width | Each baseline cell contains at most $2^{k_Q}$ distinct candidate transcripts. |
+| Support | Each candidate cell retains every protected value possible in its parent baseline cell. |
+| Posterior lift | For each target, no candidate posterior exceeds the declared rational multiple of the corresponding conditional prior. |
+
+$$
+\frac{e:\tau\triangleright v\quad o\in\mathrm{Observers}(M)\quad\mathrm{OK}_M(\sigma^*)}
+{\sigma\vdash\mathrm{reveal}\ e\ \mathrm{to}\ o\Rightarrow\sigma^*\;!\;[(o,v)]}
+$$
+
+Absence of a valid premise causes a diagnostic. A program is rejected at its first failed release. In particular, the code under analysis cannot grant permission to a computed expression by assigning it the same name as an allowed view. Authority belongs to the independently supplied model.
+
+## 4. Sequencing and soundness
+
+Let $\mathcal{T}_\epsilon$ interpret the ordered release list. It is undefined on the first denied prefix. For two lists $a,b$,
+
+$$
+\mathcal{T}_{a\mathbin{+\!\!+}b}=\mathcal{T}_b\circ\mathcal{T}_a .
+$$
+
+Ordinary function composition is associative, including propagation of failure. Joining fixed views commutes at the partition level, but reordering the emitted records can change the trace and the first diagnostic. No reordering of visible releases is assumed.
+
+**Lemma 1 · Expression adequacy.** For any well-typed expression and declared world, evaluation of the inferred column at that world equals concrete expression evaluation.
+
+**Proof.** The input and constant cases follow by construction. Each primitive is lifted pointwise. The induction hypothesis on the guard selects the same arm, and the selected arm agrees by induction. An inlined call renames registers and substitutes the argument register for its parameter. Induct on function declaration order and the body structure. Both arms are safe to compute eagerly because all expressions here are pure and total.
+
+**Lemma 2 · Trace adequacy.** The projection of the first j inferred effects to any observer gives exactly the ordered observations made by the source program at each world up to release j.
+
+**Proof.** A binding or definition emits no record. At a release, the receiver is fixed and Lemma 1 supplies the value. Append this record to the previous trace and apply induction. The program cannot branch around a release or select a recipient dynamically.
+
+**Theorem · Modeled prefix safety.** If the driver accepts a program from the declared baseline, every release prefix of its modeled traces satisfies all declared individual and group policies.
+
+**Proof.** The starting partitions equal their baselines. For the induction step, Lemma 2 identifies the next actual observation with the inferred column. Joining that column yields precisely the partition of the extended transcript. Group joins give the partition of the pooled trace. The release rule requires every candidate constraint before advancement. Induct over the finite program.
+
+The proof concerns the mathematical fragment. It assumes the model covers all relevant inputs and observations. A differential check also runs the generated executable for every declared world and compares its records with the predicted traces. This tests the implementation on the supplied model. It is not a machine-checked proof of the compiler or the Rust toolchain.
+
+## 5. Limits and the next rule
+
+The driver analyzes one invocation from the model baseline. The persistent `raspel.py` session checker remains a separate tool. A repeated external call cannot safely assume the original budget has reset. Native simulation prints every recipient's record to its developer and embeds input cases. It does not enforce isolation, erase secret state or model timing and resource consumption.
+
+A future conditional statement with effects needs a stronger rule. For example, an absent message can disclose a branch when a recipient knows an answer was due. Such a rule needs an explicit observation alphabet for silence, order and timing, plus a trace for each branch. The present grammar excludes conditional statements with effects rather than treating an absent record as free.
+
+A future effectful function can be represented by a map from argument columns to a result column and an ordered list of releases. Check that list in the caller’s incoming store. A fixed number of bits on the function type cannot encode whether the caller has already observed the same answer.

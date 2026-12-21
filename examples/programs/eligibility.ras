@@ -1,0 +1,4 @@
+input age: Int;
+fn adult(n: Int) -> Bool { n >= 18 }
+reveal adult(age) to app_a;
+reveal age >= 21 to app_b;

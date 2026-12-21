@@ -1,14 +1,17 @@
-"""Raspel 0.2. A local model checker for persistent, deterministic observations."""
+"""Raspel 0.3. Check disclosure over finite, optionally weighted worlds."""
 import argparse
 from contextlib import closing
 from dataclasses import dataclass, field
+from fractions import Fraction
 import json
 from math import log2
+import re
 from pathlib import Path
 import sqlite3
 import sys
 
 from check import branches, declarations, join, split
+from risk import measure
 
 
 @dataclass
@@ -19,10 +22,11 @@ class Scope:
     knows: list = field(default_factory=list)
     allow: list = field(default_factory=list)
     preserve: list = field(default_factory=list)
+    limits: dict = field(default_factory=dict)
 
 
 def parse_model(source):
-    worlds, views, lines = declarations(source)
+    worlds, views, lines, weights = declarations(source, weighted=True)
     scopes = {}
     current = None
     for line, words in lines:
@@ -43,10 +47,20 @@ def parse_model(source):
                 and all(v in views for v in args)):
             getattr(current, op).extend(args)
             continue
+        if current and op == "max_lift" and len(args) == 2:
+            target, bound = args
+            if weights is None:
+                raise ValueError(f"line {line} max_lift requires explicit weights")
+            if (target in views and target not in current.limits
+                    and re.fullmatch(r"[1-9][0-9]*(?:/[1-9][0-9]*)?", bound)
+                    and Fraction(bound) >= 1):
+                current.limits[target] = Fraction(bound)
+                continue
+            raise ValueError(f"line {line} expected a unique target and a ratio >= 1")
         raise ValueError(f"line {line} invalid scope or view: {' '.join(words)}")
     if not scopes:
         raise ValueError("expected at least one observer")
-    return worlds, views, scopes
+    return worlds, views, scopes, weights
 
 
 def pool(initial, views):
@@ -69,7 +83,7 @@ def eliminated(base, history, target):
 
 class Model:
     def __init__(self, source):
-        self.worlds, self.views, self.scopes = parse_model(source)
+        self.worlds, self.views, self.scopes, self.weights = parse_model(source)
         self.initial = {
             s.name: pool((0,) * len(self.worlds), (self.views[v] for v in s.knows))
             for s in self.scopes.values() if not s.members
@@ -82,13 +96,23 @@ class Model:
 
     def evaluate(self, state, event=None):
         """Return the proposed partition map or the original on any denial."""
+        if event is None:
+            return self._judge(state, state)
+        view, recipients = event
+        if view not in self.views:
+            raise ValueError("expected a declared view")
+        return self.observe(state, self.views[view], recipients)
+
+    def observe(self, state, values, recipients):
+        """Check an inferred output without granting it authority by name."""
+        if not recipients or not set(recipients) <= state.keys():
+            raise ValueError("expected individual recipient(s)")
         after = state.copy()
-        if event is not None:
-            view, recipients = event
-            if view not in self.views or not recipients or not set(recipients) <= state.keys():
-                raise ValueError("expected a declared view and individual recipient(s)")
-            for name in recipients:
-                after[name] = join(state[name], self.views[view])
+        for name in recipients:
+            after[name] = join(state[name], values)
+        return self._judge(state, after)
+
+    def _judge(self, state, after):
         lines, ok = [], True
         for scope in self.scopes.values():
             base = self.pooled(scope, self.initial)
@@ -111,10 +135,20 @@ class Model:
                     i, label = loss
                     errors.append(f"preserve {v} failed: at {self.worlds[i]}, "
                                   f"{label} is ruled out")
+            details = []
+            for v, limit in scope.limits.items():
+                risk = measure(self.weights, base, new, self.views[v])
+                if risk.lift > limit:
+                    errors.append(f"max_lift {v} exceeds {limit} at {self.worlds[risk.witness]}")
+                details.append(f"  {v} | max lift {risk.lift} | {risk.value}: "
+                               f"{risk.prior} -> {risk.posterior} | "
+                               f"information {risk.information:.6f} bits | "
+                               f"guess {risk.guess_before} -> {risk.guess_after}")
             decision = "DENY " + " | ".join(errors) if errors else "PASS"
             lines.append(f"{scope.name} | step {log2(step):.3f} | "
                          f"total {log2(count):.3f}/{scope.budget} bits | "
                          f"delta {log2(count / previous):.3f} | {decision}")
+            lines.extend(details)
             ok = ok and not errors
         return (after if ok else state), ok, "\n".join(lines)
 

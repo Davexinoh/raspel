@@ -59,9 +59,10 @@ class Observer:
     reveal: list = field(default_factory=list)
 
 
-def declarations(source):
+def declarations(source, *, weighted=False):
     """Read a common finite domain, then return the policy lines."""
     worlds, views, policies = (), {}, []
+    weights = None
     for line, raw in enumerate(source.splitlines(), 1):
         words = raw.partition("#")[0].split()
         if not words:
@@ -72,6 +73,10 @@ def declarations(source):
             continue
         if op == "worlds" and not worlds and args and len(set(args)) == len(args):
             worlds = tuple(args)
+        elif (weighted and op == "weights" and worlds and weights is None
+              and len(args) == len(worlds)
+              and all(v.isascii() and v.isdigit() and int(v) > 0 for v in args)):
+            weights = tuple(map(int, args))
         elif (op == "view" and worlds and len(args) == len(worlds)+1
               and args[0] not in views):
             views[args[0]] = tuple(args[1:])
@@ -79,11 +84,11 @@ def declarations(source):
             policies.append((line, words))
         else:
             raise ValueError(f"line {line} invalid domain declaration: {raw.strip()}")
-    return worlds, views, policies
+    return worlds, views, policies, weights
 
 
 def parse(source):
-    worlds, views, policies = declarations(source)
+    worlds, views, policies, _ = declarations(source)
     observers = {}
     for line, words in policies:
         op, *args = words

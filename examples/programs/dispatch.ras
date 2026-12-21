@@ -1,0 +1,11 @@
+input north: Bool;
+input east: Bool;
+
+fn depot(n: Bool) -> Text {
+    if n { "A" } else { "B" }
+}
+
+let code = depot(north);
+reveal code to courier;
+reveal north to courier;
+reveal if east { "ready" } else { "ready" } to courier;

@@ -1,0 +1,453 @@
+//! Raspel's finite expression core. Emit typed, straight-line register code.
+//! Pure non-recursive functions are checked at definition and inlined at calls.
+use std::{collections::HashMap, env, fs, process::ExitCode};
+
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Clone, Debug)]
+struct Token {
+    text: String,
+    line: usize,
+    col: usize,
+}
+
+impl Token {
+    fn error(&self, msg: &str) -> String {
+        format!("{}:{}: {msg}", self.line, self.col)
+    }
+}
+
+fn lex(source: &str) -> Result<Vec<Token>> {
+    let mut out = vec![];
+    for (row, s) in source.lines().enumerate() {
+        let mut i = 0;
+        let bytes = s.as_bytes();
+        while i < bytes.len() {
+            let start = i;
+            let ch = bytes[i];
+            i += 1;
+            let error = |msg: &str| format!("{}:{}: {msg}", row + 1, start + 1);
+            match ch {
+                b'#' => break,
+                c if c.is_ascii_whitespace() => continue,
+                b'"' => {
+                    while i < bytes.len() && bytes[i] != b'"' {
+                        if !(32..=126).contains(&bytes[i]) || bytes[i] == b'\\' {
+                            return Err(error("expected printable ASCII without escapes"));
+                        }
+                        i += 1;
+                    }
+                    if i == bytes.len() {
+                        return Err(error("unclosed text literal"));
+                    }
+                    i += 1;
+                }
+                c if c.is_ascii_alphabetic() || c == b'_' => {
+                    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
+                    {
+                        i += 1
+                    }
+                }
+                c if c.is_ascii_digit() => {
+                    while i < bytes.len() && bytes[i].is_ascii_digit() {
+                        i += 1
+                    }
+                }
+                _ if i < bytes.len()
+                    && matches!(
+                        &bytes[start..=i],
+                        b"->" | b"==" | b"!=" | b"<=" | b">=" | b"&&" | b"||"
+                    ) =>
+                {
+                    i += 1
+                }
+                c if b"{}():;=<>!".contains(&c) => (),
+                _ => return Err(error("unexpected character")),
+            }
+            out.push(Token {
+                text: s[start..i].into(),
+                line: row + 1,
+                col: start + 1,
+            });
+        }
+    }
+    out.push(Token {
+        text: "<end>".into(),
+        line: source.lines().count() + 1,
+        col: 1,
+    });
+    Ok(out)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ty {
+    Bool,
+    Int,
+    Text,
+}
+
+#[derive(Clone, Copy)]
+struct Reg {
+    id: usize,
+    ty: Ty,
+}
+
+#[derive(Clone)]
+struct Inst {
+    at: usize,
+    ty: Ty,
+    op: String,
+    args: Vec<usize>,
+}
+
+#[derive(Default)]
+struct Block {
+    vars: HashMap<String, Reg>,
+    code: Vec<Inst>,
+}
+
+impl Block {
+    fn emit(&mut self, at: usize, ty: Ty, op: &str, args: Vec<usize>) -> Reg {
+        let id = self.code.len();
+        self.code.push(Inst {
+            at,
+            ty,
+            op: op.into(),
+            args,
+        });
+        Reg { id, ty }
+    }
+}
+
+struct Function {
+    param: Ty,
+    code: Vec<Inst>,
+    result: Reg,
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    pos: usize,
+    funcs: HashMap<String, Function>,
+}
+
+fn require(at: &Token, actual: Ty, expected: Ty) -> Result<()> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(at.error(&format!("expected {expected:?}, found {actual:?}")))
+    }
+}
+
+impl Parser {
+    fn peek(&self) -> &str {
+        &self.tokens[self.pos].text
+    }
+    fn take(&mut self) -> Token {
+        let t = self.tokens[self.pos].clone();
+        if t.text != "<end>" {
+            self.pos += 1;
+        }
+        t
+    }
+    fn expect(&mut self, s: &str) -> Result<()> {
+        let t = self.take();
+        if t.text == s {
+            Ok(())
+        } else {
+            Err(t.error(&format!("expected '{s}', found '{}'", t.text)))
+        }
+    }
+    fn name(&mut self) -> Result<Token> {
+        let t = self.take();
+        if !(t.text.as_bytes()[0].is_ascii_alphabetic() || t.text.starts_with('_'))
+            || matches!(
+                t.text.as_str(),
+                "input"
+                    | "let"
+                    | "fn"
+                    | "reveal"
+                    | "to"
+                    | "if"
+                    | "else"
+                    | "true"
+                    | "false"
+                    | "Int"
+                    | "Bool"
+                    | "Text"
+            )
+        {
+            return Err(t.error("expected an identifier"));
+        }
+        Ok(t)
+    }
+    fn ty(&mut self) -> Result<Ty> {
+        let t = self.take();
+        match t.text.as_str() {
+            "Int" => Ok(Ty::Int),
+            "Bool" => Ok(Ty::Bool),
+            "Text" => Ok(Ty::Text),
+            _ => Err(t.error("expected Int, Bool or Text")),
+        }
+    }
+    fn expr(&mut self, b: &mut Block, min: u8, depth: usize) -> Result<Reg> {
+        let t = self.take();
+        if depth > 128 {
+            return Err(t.error("expression nesting exceeds 128"));
+        }
+        let line = t.line;
+        let mut left = match t.text.as_str() {
+            "true" | "false" => b.emit(line, Ty::Bool, &format!("const {}", t.text), vec![]),
+            "(" => {
+                let v = self.expr(b, 0, depth + 1)?;
+                self.expect(")")?;
+                v
+            }
+            "!" => {
+                let v = self.expr(b, 5, depth + 1)?;
+                require(&t, v.ty, Ty::Bool)?;
+                b.emit(line, Ty::Bool, "!", vec![v.id])
+            }
+            "if" => {
+                let g = self.expr(b, 0, depth + 1)?;
+                require(&t, g.ty, Ty::Bool)?;
+                self.expect("{")?;
+                let a = self.expr(b, 0, depth + 1)?;
+                self.expect("}")?;
+                self.expect("else")?;
+                self.expect("{")?;
+                let z = self.expr(b, 0, depth + 1)?;
+                self.expect("}")?;
+                require(&t, z.ty, a.ty)?;
+                b.emit(line, a.ty, "select", vec![g.id, a.id, z.id])
+            }
+            s if s.starts_with('"') => b.emit(line, Ty::Text, &format!("const {s}"), vec![]),
+            s if s.as_bytes()[0].is_ascii_digit() => {
+                let n = s
+                    .parse::<i64>()
+                    .map_err(|_| t.error("integer out of range"))?;
+                b.emit(line, Ty::Int, &format!("const {n}"), vec![])
+            }
+            name if self.peek() == "(" => {
+                self.take();
+                let v = self.expr(b, 0, depth + 1)?;
+                self.expect(")")?;
+                let f = self.funcs.get(name).ok_or_else(|| {
+                    t.error(&format!(
+                        "unknown function '{name}' (forward calls and recursion are unsupported)"
+                    ))
+                })?;
+                require(&t, v.ty, f.param)?;
+                if f.code.len() + b.code.len() > 100_000 {
+                    return Err(t.error("inlining exceeds instruction limit"));
+                }
+                let mut ids = vec![v.id];
+                for inst in &f.code[1..] {
+                    let args = inst.args.iter().map(|&i| ids[i]).collect();
+                    ids.push(b.emit(inst.at, inst.ty, &inst.op, args).id);
+                }
+                Reg {
+                    id: ids[f.result.id],
+                    ty: f.result.ty,
+                }
+            }
+            name => *b
+                .vars
+                .get(name)
+                .ok_or_else(|| t.error(&format!("unknown value '{name}'")))?,
+        };
+        loop {
+            let prec = match self.peek() {
+                "||" => 1,
+                "&&" => 2,
+                "==" | "!=" => 3,
+                ">=" | "<=" | ">" | "<" => 4,
+                _ => break,
+            };
+            if prec < min {
+                break;
+            }
+            let op = self.take();
+            let right = self.expr(b, prec + 1, depth + 1)?;
+            let needed = match prec {
+                1 | 2 => Ty::Bool,
+                3 => left.ty,
+                _ => Ty::Int,
+            };
+            require(&op, left.ty, needed)?;
+            require(&op, right.ty, needed)?;
+            left = b.emit(op.line, Ty::Bool, &op.text, vec![left.id, right.id]);
+        }
+        Ok(left)
+    }
+
+    fn compile(mut self) -> Result<String> {
+        let mut main = Block::default();
+        let mut releases = vec![];
+        while self.peek() != "<end>" {
+            let kind = self.take();
+            if kind.text == "reveal" {
+                let value = self.expr(&mut main, 0, 0)?;
+                self.expect("to")?;
+                let receiver = self.name()?;
+                self.expect(";")?;
+                releases.push(format!(
+                    "{} reveal {} {}",
+                    kind.line, value.id, receiver.text
+                ));
+                continue;
+            }
+            let name = self.name()?;
+            if self.funcs.contains_key(&name.text) || main.vars.contains_key(&name.text) {
+                return Err(name.error("duplicate definition"));
+            }
+            let v = match kind.text.as_str() {
+                "input" => {
+                    self.expect(":")?;
+                    let ty = self.ty()?;
+                    main.emit(kind.line, ty, &format!("input {}", name.text), vec![])
+                }
+                "let" => {
+                    self.expect("=")?;
+                    self.expr(&mut main, 0, 0)?
+                }
+                "fn" => {
+                    self.expect("(")?;
+                    let arg = self.name()?;
+                    self.expect(":")?;
+                    let param = self.ty()?;
+                    self.expect(")")?;
+                    self.expect("->")?;
+                    let ty = self.ty()?;
+                    self.expect("{")?;
+                    let mut local = Block::default();
+                    let val = local.emit(arg.line, param, "param", vec![]);
+                    local.vars.insert(arg.text, val);
+                    let result = self.expr(&mut local, 0, 0)?;
+                    require(&name, result.ty, ty)?;
+                    self.expect("}")?;
+                    self.funcs.insert(
+                        name.text,
+                        Function {
+                            param,
+                            code: local.code,
+                            result,
+                        },
+                    );
+                    continue;
+                }
+                _ => return Err(kind.error("expected input, fn, let or reveal")),
+            };
+            self.expect(";")?;
+            main.vars.insert(name.text, v);
+        }
+        if releases.is_empty() {
+            return Err("1:1: program needs at least one reveal".into());
+        }
+        let mut output = String::new();
+        for i in main.code {
+            output.push_str(&format!("{} {:?} {}", i.at, i.ty, i.op));
+            for a in i.args {
+                output.push_str(&format!(" {a}"))
+            }
+            output.push('\n');
+        }
+        Ok(output + &releases.join("\n"))
+    }
+}
+
+fn compile(source: &str) -> Result<String> {
+    Parser {
+        tokens: lex(source)?,
+        pos: 0,
+        funcs: HashMap::new(),
+    }
+    .compile()
+}
+
+fn main() -> ExitCode {
+    let Some(path) = env::args().nth(1) else {
+        eprintln!("usage: raspelc FILE.ras (emit typed IR only)");
+        return ExitCode::from(2);
+    };
+    match fs::read_to_string(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|s| compile(&s))
+    {
+        Ok(code) => {
+            println!("{code}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{path}:{e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn call_inlines_with_new_registers() {
+        let ir = compile(
+            "fn is_adult(x: Int) -> Bool { x >= 18 }\ninput n: Int;\nreveal is_adult(n) to o;",
+        )
+        .unwrap();
+        assert_eq!(
+            ir,
+            "2 Int input n\n1 Int const 18\n1 Bool >= 0 1\n3 reveal 2 o"
+        );
+    }
+
+    #[test]
+    fn parsing_and_precedence() {
+        let ir = compile("reveal !false || false && 2 < 3 to o;").unwrap();
+        assert!(ir.ends_with("1 Bool < 3 4\n1 Bool && 2 5\n1 Bool || 1 6\n1 reveal 7 o"));
+    }
+
+    #[test]
+    fn nested_functions_and_select() {
+        let ir = compile(
+            r#"fn id(b: Bool) -> Bool { b }
+            fn f(t: Bool) -> Text { if id(t) { "yes" } else { "no" } }
+            reveal f(true) to a;
+            reveal f(false) to b;"#,
+        )
+        .unwrap();
+        assert_eq!(ir.matches("select").count(), 2);
+        assert!(ir.ends_with("3 reveal 3 a\n4 reveal 7 b"));
+    }
+
+    #[test]
+    fn untrusted_syntax_is_never_a_function_body() {
+        for s in [
+            "input p: Bool; fn bad(x: Int) -> Bool { p } reveal true to x;",
+            "fn bad(x: Bool) -> Bool { bad(x) } reveal true to o;",
+            "fn bad(x: Bool) -> Int { x } reveal true to o;",
+            "fn bad(x: Bool) -> Bool { reveal x to o; } reveal true to o;",
+            "fn f(x: Int) -> Int { x } reveal f(true) to o;",
+            "input x: Bool; let x = 2; reveal x to o;",
+            "reveal 1 == false to o;",
+            "reveal if true { true } else { 5 } to o;",
+            "reveal if 1 { true } else { false } to o;",
+            "reveal true to unknown",
+            "reveal 9223372036854775808 to o;",
+            "reveal \"never to o;",
+            "let x = true;",
+        ] {
+            assert!(compile(s).is_err(), "accepted {s}");
+        }
+    }
+
+    #[test]
+    fn location_and_text() {
+        assert!(compile("input n: Int;\nreveal !n to o;")
+            .unwrap_err()
+            .starts_with("2:8: expected Bool"));
+        assert!(compile("reveal \"a # b\" to o; # comment")
+            .unwrap()
+            .contains("a # b"));
+    }
+}

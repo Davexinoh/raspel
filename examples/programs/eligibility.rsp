@@ -1,0 +1,10 @@
+worlds          under18  18to20  21plus
+view age        16       19      25
+view adult      no       yes     yes
+view over21     no       no      yes
+observer app_a budget 1
+  allow adult
+observer app_b budget 1
+  allow over21
+coalition public app_a app_b budget 1
+  allow adult over21

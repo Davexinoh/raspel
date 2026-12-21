@@ -1,0 +1,21 @@
+# Two readings, independently correct 3/4 of the time given occupancy.
+# A stored reading is replayed by using its name again. A new draw
+# requires a separate column with its joint distribution specified.
+worlds      a    b    c    d    e    f    g    h
+weights     9    3    3    1    1    3    3    9
+view home   yes  yes  yes  yes  no   no   no   no
+view first  yes  yes  no   no   yes  yes  no   no
+view second yes  no   yes  no   yes  no   yes  no
+
+observer meter budget 1
+  allow first
+  preserve home
+  max_lift home 3/2
+observer display budget 1
+  allow second
+  preserve home
+  max_lift home 3/2
+coalition linked meter display budget 2
+  allow first second
+  preserve home
+  max_lift home 3/2

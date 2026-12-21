@@ -4,7 +4,7 @@
 
 [raspel.org](https://raspel.org) · [raspel.dev](https://raspel.dev)
 
-[Quickstart](#try-raspel) · [Language guide](docs/checker.md) · [Examples](examples) · [Foundations paper](output/pdf/foundations.pdf) · [Read online](paper/foundations.md)
+[Compiler](compiler/README.md) · [Type and effect calculus](docs/type-effects.md) · [Quickstart](#try-raspel) · [Language guide](docs/checker.md) · [Examples](examples) · [Foundations paper](output/pdf/foundations.pdf) · [Read online](paper/foundations.md)
 
 A program can reveal a secret without ever sending it. Two ordinary answers can give it away.
 
@@ -32,9 +32,30 @@ In the [example schedule](examples/schedule.rsp), every building has both teams.
 
 Raspel accepts each answer in isolation. Once facilities knows the building, the next answer would let the two recipients identify the team. Raspel rejects it, even though the pair fits the two-bit budget.
 
+## Compile a program
+
+The [first Raspel compiler](compiler/README.md) accepts typed inputs, pure functions, local bindings, conditionals and ordered releases. It infers each output over a finite set of cases and checks the resulting history for every declared observer and group.
+
+```text
+input north: Bool;
+fn depot(n: Bool) -> Text { if n { "A" } else { "B" } }
+reveal depot(north) to courier;
+reveal north to courier;
+```
+
+The depot reveals the zone. Sending the same fact as a Boolean costs zero additional bits. To compile the [full example](examples/programs/dispatch.ras), use Python 3.9+, stable Rust and Cargo.
+
+```sh
+out=$(mktemp -d)
+python3 raspelc.py build examples/programs/dispatch.rsp examples/programs/dispatch.ras -o "$out/dispatch"
+"$out/dispatch" 2
+```
+
+The output is a local native simulator. It contains the declared input cases and prints all recipient records for debugging. Use synthetic data. The compiler verifies each native trace before installing the executable.
+
 ## Try Raspel
 
-The current prototype runs on Python 3.9+ with no third-party dependencies. From the repository root, run these commands in a POSIX shell.
+The separate session checker runs on Python 3.9+ with no third-party dependencies. From the repository root, run these commands in a POSIX shell.
 
 ```sh
 session=$(mktemp -d)
@@ -56,12 +77,13 @@ REJECTED | state unchanged
 | --- | --- |
 | Can two recipients infer a fact neither knows alone? | [Shared schedules](examples/schedule.rsp) |
 | What can a public reader infer from linked wallet activity? | [Wallet disclosures](examples/wallet.rsp) |
+| Can two noisy answers make someone too confident? | [Posterior lift](examples/noisy.rsp) |
 | Does repeating a question reveal something new tomorrow? | [Sensor readings](examples/sensor.rsp) |
 
 ## What runs today
 
 The reference checker evaluates explicit tables of possible observations. It remembers prior releases in a local database, checks individual and group policies, and explains denials. It simulates releases without sending data. Its guarantees cover the observations and relationships you model.
 
-The next compiler milestone is to infer these observations from ordinary functions and control flow. The [mathematical foundations](paper/foundations.md) specify how to check that inference against the reference implementation.
+The [type and effect calculus](docs/type-effects.md) explains why a branch can leak a fact even when neither output contains it. The compiler currently checks one program from its declared baseline. Cross-run histories belong to the separate session checker.
 
-Run the test suite with `python3 -m unittest discover -s tests -v`.
+Run `cargo test --locked --offline --manifest-path compiler/Cargo.toml` and `python3 -m unittest discover -s tests -v` to exercise both layers.
