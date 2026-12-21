@@ -7,6 +7,9 @@
 #ifndef PASSES
 #define PASSES 512
 #endif
+#ifndef STRIDE
+#define STRIDE 1LL
+#endif
 #ifndef SLOTS
 #if defined(FANOUT)
 #define SLOTS 128
@@ -49,7 +52,7 @@ static int correct(const int64_t *in) {
 #else
         const int index = i;
 #endif
-        if (out[2*index] != 1 || out[2*index + 1] != (in[0] > i)) return 0;
+        if (out[2*index] != 1 || out[2*index + 1] != (in[0] / STRIDE > i)) return 0;
     }
     return 1;
 #elif defined(TEMPERATURE)
@@ -74,9 +77,19 @@ int main(void) {
 #if defined(BANDS)
     // Exercise every band and both routing directions, including signed edges.
     for (int i = 0; i < ROWS; ++i) {
+#if STRIDE == 1
         rows[i][0] = rows[i][0] % (SLOTS + 8) - 4;
         rows[i][1] = rows[i][1] % (SLOTS + 8) - 4;
-        rows[i][2] = rows[i][0] + rows[i][2] % 8;
+#else
+        // Include each threshold and its predecessor. The benchmark
+        // validates SLOTS * STRIDE before generating any source.
+        const int64_t band = i >= 2 && i < 2 + 2 * SLOTS
+            ? i / 2 : rows[i][0] % (SLOTS + 1);
+        rows[i][0] = band * STRIDE - (i % 2);
+        rows[i][1] = (rows[i][1] % (SLOTS + 1)) * STRIDE;
+#endif
+        const int64_t pad = rows[i][2] % 8;
+        rows[i][2] = rows[i][0] > INT64_MAX - pad ? INT64_MAX : rows[i][0] + pad;
     }
     rows[0][0] = INT64_MIN;
     rows[0][1] = rows[0][2] = INT64_MAX;

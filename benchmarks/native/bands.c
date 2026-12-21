@@ -1,5 +1,8 @@
 #include "raspel.h"
 
+#ifndef STRIDE
+#define STRIDE 1LL
+#endif
 #ifndef SLOTS
 #define SLOTS 16
 #endif
@@ -14,9 +17,9 @@ int32_t raspel_eval(const int64_t *in, uint64_t n, int64_t *out, uint64_t words)
 #endif
     for (int i = 0; i < SLOTS; ++i) {
 #ifdef DESCENDING
-        const int64_t cut = SLOTS - i;
+        const int64_t cut = (SLOTS - i) * STRIDE;
 #else
-        const int64_t cut = i + 1;
+        const int64_t cut = (i + 1) * STRIDE;
 #endif
 #ifdef ROUTED
         const int above = upper ? (pivot >= cut || reading >= cut)

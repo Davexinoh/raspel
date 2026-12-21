@@ -1242,6 +1242,46 @@ class Symbolic(unittest.TestCase):
                 words += [w for k in b for w in (1, y <= k)]
                 self.assertEqual(f([x, y], len(a) + len(b) + 1, alias=True), words)
 
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_strided_native_runs_keep_gaps_tails_and_signed_boundaries(self):
+        prefix = "input x: Int; input y: Int; "
+        rules = prefix + "observer r budget 128; allow r x; allow r y;"
+        top = (1 << 63) - 1
+        # Step changes from three to five at 6. The final rising cut is
+        # scalar. The descending block starts at MAX and ends near zero.
+        rising = [0, 3] + [6 + 5 * i for i in range(65)]
+        falling = [top - (top // 64) * i for i in range(65)]
+        src = prefix + "".join(f"reveal {k} <= x to r; " for k in rising)
+        src += "reveal y to r when x >= 166; "
+        src += "".join(f"reveal y < {k} to r; " for k in falling)
+        ir, _ = self.native_artifact(rules, src, "strides.ll", mode="llvm", rewrite=False)
+        self.assertEqual(ir.read_text().count("!llvm.loop !"), 2)
+        self.assertIn("bands2:", ir.read_text())
+        for optimized in (False, True):
+            f, _ = self.kernel(rules, src, f"strides{optimized}", rewrite=optimized)
+            for i in range(65):
+                for delta in (-1, 0, 1):
+                    x = rising[2 + i] + delta
+                    y = min(top, falling[i] + delta)
+                    words = [w for k in rising for w in (1, x >= k)]
+                    words += [x >= 166, y if x >= 166 else 0]
+                    words += [w for k in falling for w in (1, y < k)]
+                    self.assertEqual(f([x, y], 133, alias=True), words)
+
+    def test_threshold_run_does_not_infer_a_missing_cut(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 7; allow r x;"
+        # A single off-grid value splits the sequence into two short
+        # fragments. The symbolic policy must also keep gaps intact.
+        cuts = list(range(0, 480, 5))
+        cuts[47] += 1
+        src = prefix + "".join(f"reveal x >= {k} to r; " for k in cuts)
+        ir, _ = self.native_artifact(rules, src, "off-grid.ll", mode="llvm", rewrite=False)
+        self.assertNotIn("!llvm.loop", ir.read_text())
+        gap = rules + " assume x >= 235 && x < 240; preserve r x >= 236;"
+        self.assertIn("DENY r | preserve", self.invoke(gap, src, 1))
+        self.invoke(gap, src.replace("x >= 236", "x >= 235"))
+
     def test_native_threshold_loops_stop_at_changes_in_semantics(self):
         prefix = "input x: Int; input y: Int; input b: Bool; "
         rules = prefix + "observer r budget 129; allow r x; allow r y; allow r b;"

@@ -46,12 +46,12 @@ pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<
             start += 1;
             continue;
         };
-        // Only a unit stride in one direction can form a loop. Stop
+        // Repeated constants belong to the store-run pass. Stop
         // at the corresponding signed limit without wrapping.
         let step = match threshold(program, numbers, slots[start + 1])
             .and_then(|(_, _, second)| second.checked_sub(first))
         {
-            Some(step @ (-1 | 1)) => step,
+            Some(step) if step != 0 => step,
             _ => {
                 start += 1;
                 continue;
@@ -107,16 +107,24 @@ bands{start}:
   %base{start} = shl i64 %i{start}, 1"
         )
         .unwrap();
+        // Compute one offset per block. Unflagged i64 arithmetic
+        // gives the low 64 bits even if the offset alone exceeds i64.
+        // Every final sum was checked against an actual signed literal.
+        if !matches!(step, -1 | 1) {
+            writeln!(ir, "  %delta{start} = mul i64 %i{start}, {step}").unwrap();
+        }
         for k in 0..BLOCK {
             let id = start + k;
             let word = 2 * id;
             // Detection witnessed first + step * (i + k) for every lane.
-            let cut = first + step * k as i64;
-            if step == 1 {
-                writeln!(ir, "  %cut{id} = add i64 %i{start}, {cut}").unwrap();
-            } else {
-                writeln!(ir, "  %cut{id} = sub i64 {cut}, %i{start}").unwrap();
+            let cut = i64::try_from(i128::from(first) + i128::from(step) * k as i128)
+                .expect("verified threshold in first block");
+            match step {
+                1 => writeln!(ir, "  %cut{id} = add i64 %i{start}, {cut}"),
+                -1 => writeln!(ir, "  %cut{id} = sub i64 {cut}, %i{start}"),
+                _ => writeln!(ir, "  %cut{id} = add i64 %delta{start}, {cut}"),
             }
+            .unwrap();
             writeln!(
                 ir,
                 "  %flag{id} = icmp {predicate} i64 %r{source}, %cut{id}
