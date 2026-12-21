@@ -600,6 +600,32 @@ class Symbolic(unittest.TestCase):
                         on = x >= lo
                         self.assertEqual(f([x, lo, hi], 2), [1, on, on, on and x > hi])
 
+    def test_native_search_reaches_late_thresholds_in_either_policy_order(self):
+        example = ROOT / "examples/native"
+        policy = (example / "bands.rpl").read_text()
+        src = (example / "bands.ras").read_text()
+        prefix, cuts = policy.split("allow ", 1)
+        reversed_policy = prefix + "\n".join(reversed(("allow " + cuts).splitlines()))
+        for index, rules in enumerate((policy, reversed_policy)):
+            ir, summary = self.native_artifact(rules, src, f"bands{index}.ll", mode="llvm")
+            self.assertIn("live_before=181 live_after=35 queries=64 rewrites=16", summary)
+            text = ir.read_text()
+            self.assertNotIn("%r1 = load", text)
+            self.assertEqual(text.count("store i64"), 32)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_search_never_substitutes_an_opposite_predicate(self):
+        # The only nearby permitted comparison has the opposite truth
+        # value. Its presence is a search hint and cannot prove equality.
+        prefix = "input x: Int; "
+        policy = prefix + "observer r budget 5; " + "".join(
+            f"allow r x >= {i}; " for i in range(1, 17))
+        src = prefix + "".join(f"reveal !(x >= {i}) to r; " for i in range(1, 17))
+        f, log = self.kernel(policy, src, "opposite")
+        self.assertIn("queries=64 rewrites=0", log)
+        for x in range(18):
+            self.assertEqual(f([x], 16), [v for i in range(1, 17) for v in (1, x < i)])
+
     def test_threshold_width_respects_sources_and_literal_cut_points(self):
         example = ROOT / "examples/native"
         policy = (example / "bands.rpl").read_text()

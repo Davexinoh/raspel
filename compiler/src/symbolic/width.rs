@@ -3,13 +3,13 @@
 use crate::{Program, Ty};
 use std::collections::HashMap;
 
-pub(super) struct Values {
+pub(crate) struct Values {
     // First register with the same typed operation and operand values.
     representative: Vec<usize>,
 }
 
 impl Values {
-    pub(super) fn new(program: &Program) -> Self {
+    pub(crate) fn new(program: &Program) -> Self {
         let mut classes = HashMap::new();
         let mut representative = Vec::with_capacity(program.code.len());
         for (id, inst) in program.code.iter().enumerate() {
@@ -20,6 +20,10 @@ impl Values {
             representative.push(*classes.entry(key).or_insert(id));
         }
         Self { representative }
+    }
+
+    pub(crate) fn number(&self, id: usize) -> usize {
+        self.representative[id]
     }
 
     // Only literal cut points are fixed independently of the world. Two

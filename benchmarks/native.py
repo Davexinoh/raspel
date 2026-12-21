@@ -41,7 +41,7 @@ def compile_one(kernel, name, obj):
     stats = {"wall_ms": elapsed, "bytes": obj.stat().st_size}
     if lang == "raspel":
         stats.update({k: int(v) for k, v in re.findall(r"([a-z_]+)=(\d+)", log)})
-        expected = {"clearance": 1, "temperature": 1, "bands": 4}
+        expected = {"clearance": 1, "temperature": 1, "bands": 16}
         if stats["rewrites"] != (expected[kernel] if mode == "optimized" else 0):
             raise RuntimeError(f"unexpected plan for {name}: {log}")
     return stats

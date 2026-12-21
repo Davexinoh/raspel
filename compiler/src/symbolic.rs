@@ -11,6 +11,7 @@ use std::{
     io::Write,
     process::{Command, Stdio},
 };
+pub(crate) use width::Values;
 
 const MAX_COPIES: usize = 17;
 
@@ -248,7 +249,7 @@ impl Problem<'_> {
         Ok(split)
     }
 
-    fn verify(&self, s: &Scope, values: &width::Values) -> Result<bool> {
+    fn verify(&self, s: &Scope, values: &Values) -> Result<bool> {
         if s.trace.is_empty() {
             return Ok(true);
         }
@@ -386,7 +387,7 @@ pub fn verify(program: &Program, policy: &Policy, math_int: bool, verbose: bool)
     if problem.query(1, vec![], false)?.is_none() {
         return Err("empty input domain: inconsistent assumptions".into());
     }
-    let values = width::Values::new(program);
+    let values = Values::new(program);
     for scope in &policy.scopes {
         if !problem.verify(scope, &values)? {
             return Ok(false);

@@ -2,7 +2,7 @@
 //! Rewrite roots only. In particular, assumptions always use the original SSA.
 use crate::{
     policy::Policy,
-    symbolic::{self, Rewrite},
+    symbolic::{self, Rewrite, Values},
     Inst, Program, Result, Ty,
 };
 
@@ -48,6 +48,24 @@ fn slice(program: &Program, policy: &Policy, slots: &[Slot]) -> Vec<bool> {
 
 fn count(live: &[bool]) -> usize {
     live.iter().filter(|&&x| x).count()
+}
+
+// Rank nearby typed subexpressions when many outputs compete for solver
+// time. Bound the search even on deeply shared graphs. This is a hint only.
+fn nearby(program: &Program, values: &Values, root: usize) -> Vec<usize> {
+    let mut stack = program.code[root].args.clone();
+    let mut numbers = Vec::new();
+    while let Some(id) = stack.pop() {
+        if numbers.len() == 32 {
+            break;
+        }
+        let number = values.number(id);
+        if !numbers.contains(&number) {
+            numbers.push(number);
+            stack.extend_from_slice(&program.code[id].args);
+        }
+    }
+    numbers
 }
 
 impl Plan {
@@ -104,7 +122,9 @@ impl Plan {
                 groups[group].1.push(idx);
             }
         }
-        'slots: for (key, members) in &groups {
+        let mut searches = Vec::new();
+        let mut needed = 0;
+        for (key, members) in &groups {
             let (receiver, original, is_tag, when) = *key;
             let scope = policy
                 .scopes
@@ -122,36 +142,58 @@ impl Plan {
                 .copied()
                 .chain(earlier.iter().rev().copied())
                 .take(MAX_CANDIDATES)
-                .chain(literals..literals + 2);
-            for replacement in candidates {
-                if proposals.len() == MAX_QUERIES {
-                    break 'slots;
+                .chain(literals..literals + 2)
+                .filter(|&id| original != id && inst.ty == program.code[id].ty)
+                .collect::<Vec<_>>();
+            earlier.push(original);
+            if !candidates.is_empty() {
+                needed += candidates.len() * if when.is_some() { 2 } else { 1 };
+                searches.push((original, is_tag, when, members, candidates));
+                if searches.len() == MAX_QUERIES {
+                    break;
                 }
-                if original == replacement || inst.ty != program.code[replacement].ty {
-                    continue;
-                }
-                let check = proposals.len();
+            }
+        }
+        // Under pressure give each root a turn before trying its next
+        // candidate. Preserve the original search order on small graphs.
+        let mut order = Vec::new();
+        let values = (needed > MAX_QUERIES).then(|| Values::new(program));
+        for (original, is_tag, when, members, mut candidates) in searches {
+            if let Some(values) = &values {
+                let local = nearby(program, values, original);
+                candidates.sort_by_key(|&id| !local.contains(&values.number(id)));
+            }
+            for (rank, replacement) in candidates.into_iter().enumerate() {
+                order.push((rank, original, is_tag, when, members, replacement));
+            }
+        }
+        if values.is_some() {
+            order.sort_by_key(|item| item.0);
+        }
+        for (_, original, is_tag, when, members, replacement) in order {
+            if proposals.len() == MAX_QUERIES {
+                break;
+            }
+            let check = proposals.len();
+            proposals.push(Rewrite {
+                original,
+                replacement,
+                when,
+            });
+            // An unconditional equality also proves that the candidate
+            // is zero on absent worlds, even if that follows only from
+            // domain assumptions. Otherwise we must reapply the mask.
+            let full = if when.is_some() && proposals.len() < MAX_QUERIES {
                 proposals.push(Rewrite {
                     original,
                     replacement,
-                    when,
+                    when: None,
                 });
-                // An unconditional equality also proves that the candidate
-                // is zero on absent worlds, even if that follows only from
-                // domain assumptions. Otherwise we must reapply the mask.
-                let full = if when.is_some() && proposals.len() < MAX_QUERIES {
-                    proposals.push(Rewrite {
-                        original,
-                        replacement,
-                        when: None,
-                    });
-                    Some(check + 1)
-                } else {
-                    None
-                };
-                targets.push((members, is_tag, check, full));
-            }
-            earlier.push(original);
+                Some(check + 1)
+            } else {
+                None
+            };
+            targets.push((members, is_tag, check, full));
         }
 
         plan.queries = proposals.len();
