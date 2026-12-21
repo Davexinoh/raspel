@@ -1,0 +1,4 @@
+# One field of a sealed trade. Other public metadata is held fixed.
+input quotedMinimum: Int;
+assume quotedMinimum >= 1;
+observer chain budget 0;

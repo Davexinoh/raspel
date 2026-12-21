@@ -50,6 +50,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_regions.py' -v
           RASPELC=compiler/target/release/raspelc python3 -m unittest discover -s tests -p 'test_solana.py' -v
           RASPELC=compiler/target/release/raspelc python3 -m unittest discover -s tests -p 'test_chain.py' -v
+          RASPELC=compiler/target/release/raspelc python3 -m unittest discover -s tests -p 'test_state.py' -v
           python3 -B examples/zcash/test_shielded.py -v
       - name: Check bounded temporal disclosure without a solver
         run: |

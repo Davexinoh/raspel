@@ -1,0 +1,16 @@
+# Synthetic public relay credits. Never pass a trade size or a private fee.
+public input expectedSequence: U64;
+public input credits: U64;
+
+public account out mut owned signer {
+    sequence: U64;
+    used: U64;
+}
+
+require expectedSequence == out.sequence;
+require credits > 0;
+require credits <= 10;
+let next = out.used + credits;
+require next <= 1000;
+out.sequence = out.sequence + 1;
+out.used = next;

@@ -12,3 +12,15 @@ The [runner](run.sh) installs `@ethereumjs/evm@10.1.2` with lifecycle scripts di
 The 128 decisions cover both branches, signed 64-bit extremes, ties and false assumptions. Eight calls must revert with empty data. They include a noncanonical Boolean in an unused field and a call carrying value.
 
 The emitted bytes are **runtime code**. Send exactly one 32-byte big-endian word per policy input in declaration order, with no function selector. Integers must be sign-extended from 64 bits and Booleans must be zero or one. The result is one only when every assumption and the predicate hold. All calldata is public. The emitter enforces the [EIP-170 runtime size limit](https://eips.ethereum.org/EIPS/eip-170).
+
+## Checked state
+
+The same runner also runs [state.mjs](state.mjs). It uses EthereumJS `runCall` with synthetic addresses, executes creation bytecode, and checks the return data, storage, controller and zero balance. It exercises deposit, relay quota, wide arithmetic, malformed calls and reverts. The constructor stores CALLER at the first slot after the declared fields. A caller with the same low 32 address bits and a different high part cannot write. These are local message calls without transaction signatures.
+
+To run all 280,000 [finance inputs](../finance/README.md), first prepare the corpus. From the repository root run
+
+```sh
+FINANCE_CORPUS=tmp/finance-replay FINANCE_SAMPLES=10000 ./benchmarks/evm/run.sh
+```
+
+Without the sample setting, a supplied corpus runs 32 inputs per operation in each lane. The test adds `signer` to a temporary copy of [full.ras](../../examples/finance/full.ras) and requires unsigned source to fail compilation. With EthereumJS EVM 10.1.2 the resulting contract has 5,200 creation bytes and 5,173 runtime bytes. All 140,000 valid calls returned and stored the expected six words. All 140,000 invalid calls reverted with unchanged storage. This is a correctness replay. There is no gas comparison with Solidity or other EVM languages here.

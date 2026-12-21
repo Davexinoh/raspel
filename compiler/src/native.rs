@@ -3,6 +3,7 @@ mod evm;
 mod llvm;
 mod plan;
 mod sbpf;
+pub(crate) mod state;
 use super::{policy::Policy, Inst, Program, Result, Ty};
 use plan::Plan;
 use std::{

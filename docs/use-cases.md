@@ -54,7 +54,7 @@ A shop asks whether a balance covers 2 units. After a top-up, asking about 3 wou
 | `./examples/zcash/demo.sh` | The [synthetic Zcash wallet](../examples/zcash/README.md) answers yes at 1 ZEC, blocks 1.2 ZEC, answers no at 2 ZEC and blocks the raw amount. The [policy](../examples/zcash/wallet.rpl) requires 50 million possible amounts. The closer prices would leave only 20 million in one group. No keys, chain connection or payments are involved. |
 | `python3 examples/effects/demo.py --backend wasm` | The [alarm](../examples/effects/alarm.ras) sends two real local Unix datagrams. A third attempt is denied. The [effects guide](effects.md) explains the separate limits on knowledge and send attempts. The trusted host owns the socket. |
 
-For a public price check, [compile the same source to Solana sBPF and EVM bytecode](chain-targets.md). Keep wallet balances on the host.
+For a public price check, [compile the same source to Solana sBPF and EVM bytecode](chain-targets.md). Keep wallet balances on the host. The [Gloam example](../examples/gloam/README.md) checks a quote-derived trade minimum locally. A separate [public contract](../examples/gloam/quota.ras) rejects duplicate relay requests on both targets.
 
 ## More examples by question
 

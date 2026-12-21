@@ -2,7 +2,66 @@
 
 A wallet can privately answer “can I afford this?” Sending the balance to a public program to compute that answer would already give away the balance. Raspel separates **private decisions on a trusted host** from **checks over public transaction fields**.
 
-Raspel emits [Solana sBPF v3](https://solana.com/docs/core/programs/program-execution) ELF and [EVM](https://ethereum.org/en/developers/docs/evm/opcodes/) runtime bytecode directly from the typed program in Rust. Both targets currently implement one stateless Boolean check. They require no on-chain Raspel runtime. Building the compiler requires Rust and Cargo. Generating these two artifacts then uses the compiler and Z3 without invoking Clang, LLVM, rustc, Solana platform tools or solc.
+The Rust compiler emits [Solana sBPF v3](https://solana.com/docs/core/programs/program-execution) and [EVM bytecode](https://ethereum.org/en/developers/docs/evm/opcodes/) directly. Choose `state` to update a typed public account, or use a policy and Z3 to compile a public Boolean check. Neither path needs an on-chain Raspel runtime.
+
+## Write a stateful contract
+
+A successful transition produces a complete new public state. If an operation fails, the application state stays unchanged. The failure, its timing and any transaction fees can still be observable. State transitions use the separate `state` entry point. Every input and account declaration must be explicitly public.
+
+The [relay quota](../examples/gloam/quota.ras) accepts public requests, checks a sequence number and consumes up to ten credits. With no previous requests, sending sequence 0 and four credits advances the sequence to 1 and usage to 4. Replaying the request fails.
+
+```raspel
+public input expectedSequence: U64;
+public input credits: U64;
+public account out mut owned signer {
+    sequence: U64;
+    used: U64;
+}
+require expectedSequence == out.sequence;
+require credits > 0;
+require credits <= 10;
+let next = out.used + credits;
+require next <= 1000;
+out.sequence = out.sequence + 1;
+out.used = next;
+```
+
+```sh
+cargo build --release --locked --manifest-path compiler/Cargo.toml
+c=compiler/target/release/raspelc
+p=examples/gloam/quota.ras
+dir=$(mktemp -d)
+printf '0 4 0 0\n' | "$c" state eval "$p"
+"$c" state build "$p" -o "$dir/quota.so"
+"$c" state evm "$p" -o "$dir/quota.bin"
+```
+
+The host evaluator reads inputs followed by existing state. It does no signature or account checks. Both backends compile the same resolved expressions and field offsets. Identity and serialization differ.
+
+| Property | Solana program | EVM contract |
+| --- | --- | --- |
+| Artifact | sBPF v3 ELF | Creation bytecode including a nonpayable constructor |
+| Input | Exactly 8 little-endian bytes per U64 | Exactly 32 big-endian bytes per U64, high 24 bytes zero, no selector |
+| State | One pre-existing writable account of the exact declared length, owned by this program | Zero-initialized slots in field order followed by the controller slot |
+| Authority | `signer` checks the account's signer privilege. Omitting it allows unsigned invocation | `signer` required. Only the creating address can write, including a factory if used |
+| Success | Updated account and return code 0 | Committed fields and a 32-byte return word per field |
+| Application failure | Custom error 1 and transaction rollback | Empty revert and unchanged contract storage |
+
+The Solana entry checks account count, writable privilege, the optional signer privilege, account and instruction lengths and all 32 owner bytes. This validates a structural layout. It does not distinguish different equal-size schemas, select a unique account address or prove user identity. The [Solana transaction model](https://solana.com/docs/core/transactions) supplies rollback. The EVM backend stages changes in memory, validates every stored and supplied word and rejects attached value. Neither target supports external calls, token transfers, proof verification or a private store.
+
+### What checked arithmetic means
+
+Let M be 2⁶⁴ − 1. An operation either produces a word between 0 and M or rejects the transition. Each ordinary operation checks its own result. For example, `M * 2 / 2` rejects on multiplication, while `muldiv(M, 2, 2)` keeps the full product and returns M. All division and remainder operations reject a zero divisor.
+
+For a positive divisor d, write the mathematical product as xy = qd + r, with 0 ≤ r < d. Floor returns q. Ceiling returns q plus one exactly when r is positive. Strict division rejects xy = 0 and otherwise returns q minus one exactly when r = 0. The range check applies **after** this adjustment. The [finance examples](../examples/finance/README.md) also define the precise rounding order for scaled powers.
+
+The [Rust lowering](../compiler/src/native/state/lower.rs) propagates conservative integer intervals. A successful guard narrows its branch. At a join, the smallest interval containing both branch intervals becomes the new bound. For addition, if the two maxima sum to at most M, no overflow test is necessary. Otherwise the emitted code tests for overflow. A comparison implied by the bounds can disappear only when evaluating it cannot itself fail.
+
+For example, when 0 ≤ a ≤ d and d > 0, floor(ay/d) ≤ y. For k = floor(M/d), scaling a and d by k preserves the ratio and both fit in a word. The scaled divisor is at least 2⁶³. The compiler can now divide using the [normalized wide arithmetic routine](../compiler/src/native/state/wide.rs). For smaller denominators, [a separate split](../compiler/src/native/state/bounded.rs) computes the same quotient with 21-bit pieces. The compiler uses only public operands and proven bounds. These derivations justify specific optimizations. Differential tests check the emitters, which have no end-to-end correctness proof.
+
+### Where privacy applies
+
+All inputs, state, branch effects and outcomes here should be treated as public. Marking a secret `public` publishes it. This language fragment has no private input or cross-execution disclosure ledger. The [Gloam preflight example](../examples/gloam/README.md) checks a private quote-derived field on the host. Its policy and the public relay quota solve separate problems. No amount or proof witness needs to enter the quota.
 
 ## Build a public price check
 
@@ -61,9 +120,9 @@ Try the [private policy](../examples/chain/private.rpl) with the same compiler. 
 
 The trust assumption is important. A policy author could falsely declare a balance public. The compiler cannot discover what the world actually knows. Treat program constants and code as public too. The check does not cover who sends a transaction, when it is sent, transaction absence, fees, log correlation or independent side information. A local decision that triggers a transaction can itself disclose information. Neither backend currently mediates publication.
 
-## Execution contracts
+## Stateless predicate interfaces
 
-Both targets require one observer named `chain` and one unconditional Boolean release. Inputs are in policy declaration order. The supported scalar operations include signed comparisons, Boolean logic and conditional selection. Neither target accepts capabilities, multiple recipients, conditional delivery or text inputs.
+The two predicate targets require one observer named `chain` and one unconditional Boolean release. Inputs are in policy declaration order. The supported scalar operations include signed comparisons, Boolean logic and conditional selection. Neither target accepts capabilities, multiple recipients, conditional delivery or text inputs.
 
 | Property | Solana | EVM |
 | --- | --- | --- |
@@ -79,7 +138,9 @@ The Solana generator checks the loader's account count and payload size before r
 
 ## Measurements and next steps
 
-We ran [five matched public predicates](../benchmarks/sbpf/README.md) in LiteSVM against a pinned Rootbit 3.5.0 checkout. The successful-call means, weighted equally across predicates, were **11.2 CU for Raspel and 17.2 CU for Rootbit**. This measures five account-free checks selected and tuned here. Rootbit's financial suite includes much more work. A credible comparison on that suite requires the same arithmetic, checked accounts, dispatcher, state changes and rejection behavior. The [results](../benchmarks/sbpf/paired.json) include ELF hashes and separate failure measurements.
+We ran [five matched public predicates](../benchmarks/sbpf/README.md) in LiteSVM against a pinned Rootbit 3.5.0 checkout. The successful-call means, weighted equally across predicates, were **11.2 CU for Raspel and 17.2 CU for Rootbit**. This measures five account-free checks selected and tuned here. The [results](../benchmarks/sbpf/paired.json) include ELF hashes and separate failure measurements.
+
+For the separate [14-operation finance suite](../benchmarks/finance/README.md), one Raspel ELF averaged **136.505 CU** for accepted calls against **139.963 CU** for Rootbit 3.5 range. Raspel had lower means on six operations. Rootbit had lower means on eight and a smaller ELF. A [second seed](../benchmarks/finance/holdout.json) preserved that ordering. The [EVM state replay](../benchmarks/evm/README.md) checks correctness only. Neither replay measures private computation.
 
 Run the [LiteSVM harness](../benchmarks/sbpf/README.md) and [EthereumJS test](../benchmarks/evm/README.md) to execute the artifacts locally. The [admission tests](../tests/test_chain.py) check rejection before code generation. The proof covers the typed model and substitutions. The emitters have execution tests and no end-to-end machine-code proof.
 

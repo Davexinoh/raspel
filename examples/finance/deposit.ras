@@ -1,0 +1,14 @@
+# Public accounting example. Amounts use the same integer unit.
+public input amount: U64;
+public input limit: U64;
+
+public account out mut owned signer {
+    balance: U64;
+    deposits: U64;
+}
+
+require amount > 0;
+let next = out.balance + amount;
+require next <= limit;
+out.balance = next;
+out.deposits = out.deposits + 1;

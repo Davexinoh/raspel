@@ -70,7 +70,7 @@ fn lex(source: &str) -> Result<Vec<Token>> {
                 {
                     i += 1
                 }
-                c if b"{}():;,=<>!".contains(&c) => (),
+                c if b"{}():;,=<>!.+-*/%".contains(&c) => (),
                 _ => return Err(error("unexpected character")),
             }
             out.push(Token {
@@ -617,6 +617,9 @@ const USAGE: &str = "usage: raspelc prove [--math-int] POLICY.rpl PROGRAM.ras
        raspelc llvm [--no-rewrite | --specialize-known] POLICY.rpl PROGRAM.ras -o OUTPUT.ll
        raspelc sbpf [--no-rewrite] PUBLIC.rpl PREDICATE.ras -o OUTPUT.so
        raspelc evm [--no-rewrite] PUBLIC.rpl PREDICATE.ras -o RUNTIME.bin
+       raspelc state build PUBLIC.ras -o OUTPUT.so
+       raspelc state evm SIGNED.ras -o CREATION.bin
+       raspelc state eval PUBLIC.ras < INPUT_AND_ACCOUNT_WORDS
        raspelc preview POLICY.rpl PROGRAM.ras ...
        raspelc session init [--math-int] POLICY.rpl NEW_DIR
        raspelc session init --bounded --transition EDGE.rpt POLICY.rpl NEW_DIR
@@ -637,6 +640,9 @@ const USAGE: &str = "usage: raspelc prove [--math-int] POLICY.rpl PROGRAM.ras
 
 fn driver(args: &[String]) -> Result<bool> {
     if let [cmd, rest @ ..] = args {
+        if cmd == "state" {
+            return native::state::driver(rest);
+        }
         if cmd == "preview" {
             return session::preview(rest);
         }

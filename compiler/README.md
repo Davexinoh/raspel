@@ -10,6 +10,7 @@ The Rust compiler checks what each recipient can learn from a program's outputs.
 | Build a native executable for new inputs | `raspelc build` | `.rpl` predicates, signed 64-bit integers | Rust toolchain, native linker and Z3 |
 | Emit a C-callable object or inspect LLVM IR | `raspelc object`, `raspelc llvm` | Bool and Int slots | Rust and Z3, plus Clang for objects |
 | [Compile a public on-chain check](../docs/chain-targets.md) | `raspelc sbpf`, `raspelc evm` | Public Bool and Int fields, one Bool decision | Built compiler and Z3 |
+| [Write a public state transition](../examples/finance/README.md) | `raspelc state eval`, `state build`, `state evm` | Checked U64 inputs and one typed account | Built compiler |
 | Check programs across runs | `raspelc session` | Saved policy and retained programs | Rust 1.89+ and Z3 |
 | Enforce releases locally | `raspelc runtime` | Fixed or changing inputs and recipient mailboxes | Unix, Rust 1.89+ and Z3 for new proofs |
 | Inspect typed registers | `raspelc PROGRAM.ras` | Source only | Rust toolchain |

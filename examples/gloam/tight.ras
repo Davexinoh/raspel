@@ -1,0 +1,2 @@
+input quotedMinimum: Int;
+reveal quotedMinimum to chain;

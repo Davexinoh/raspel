@@ -6,6 +6,8 @@ Start with the [use-case guide](../docs/use-cases.md) for build commands, sample
 | --- | --- |
 | [Calendar, sensor and wallet](use-cases) | Compile three small programs and change the sample input to flip each decision. |
 | [Reserve](../apps/reserve/README.md) | Ask two shops for prices in a local browser. Watch the range of possible limits change. |
+| [Checked finance](finance/README.md) | Run a deposit and compile 14 financial operations into one Solana program. |
+| [Wallet preflight and relay quota](gloam/README.md) | Check a public trade minimum, then compile a public quota to Solana and the EVM. |
 | [Public predicates](../docs/chain-targets.md) | Compile a price check to Solana sBPF and EVM bytecode. See why a private input fails admission. |
 | [Solana wallet](solana/README.md) | Read synthetic getBalance replies, keep a private reserve and check a follow-up price across a top-up. |
 | [Zcash wallet](zcash/README.md) | Run four off-chain requests against a synthetic allocation. No keys or network required. |

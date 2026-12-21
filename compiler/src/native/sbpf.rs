@@ -2,7 +2,7 @@
 //! No syscalls, accounts, pointers from the caller or stores outside the frame.
 use super::{plan::Plan, Policy, Program, Result, Ty};
 
-fn elf(text: &[u8]) -> Vec<u8> {
+pub(super) fn elf(text: &[u8]) -> Vec<u8> {
     // Strict v3 ELF64, one executable PT_LOAD, no rodata, relocations
     // or section names. Text starts immediately after the program table.
     let mut out = vec![0u8; 64 + 56];
