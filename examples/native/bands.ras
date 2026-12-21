@@ -1,0 +1,22 @@
+input reading: Int;
+input pivot: Int;
+input ceiling: Int;
+
+# Report the sixteen levels reached by the reading, in order.
+let upper = reading >= pivot;
+reveal if upper { pivot >= 1 || reading >= 1 } else { pivot >= 1 && reading >= 1 } to panel;
+reveal if upper { pivot >= 2 || reading >= 2 } else { pivot >= 2 && reading >= 2 } to panel;
+reveal if upper { pivot >= 3 || reading >= 3 } else { pivot >= 3 && reading >= 3 } to panel;
+reveal if upper { pivot >= 4 || reading >= 4 } else { pivot >= 4 && reading >= 4 } to panel;
+reveal if upper { pivot >= 5 || reading >= 5 } else { pivot >= 5 && reading >= 5 } to panel;
+reveal if upper { pivot >= 6 || reading >= 6 } else { pivot >= 6 && reading >= 6 } to panel;
+reveal if upper { pivot >= 7 || reading >= 7 } else { pivot >= 7 && reading >= 7 } to panel;
+reveal if upper { pivot >= 8 || reading >= 8 } else { pivot >= 8 && reading >= 8 } to panel;
+reveal if upper { pivot >= 9 || reading >= 9 } else { pivot >= 9 && reading >= 9 } to panel;
+reveal if upper { pivot >= 10 || reading >= 10 } else { pivot >= 10 && reading >= 10 } to panel;
+reveal if upper { pivot >= 11 || reading >= 11 } else { pivot >= 11 && reading >= 11 } to panel;
+reveal if upper { pivot >= 12 || reading >= 12 } else { pivot >= 12 && reading >= 12 } to panel;
+reveal if upper { pivot >= 13 || reading >= 13 } else { pivot >= 13 && reading >= 13 } to panel;
+reveal if upper { pivot >= 14 || reading >= 14 } else { pivot >= 14 && reading >= 14 } to panel;
+reveal if upper { pivot >= 15 || reading >= 15 } else { pivot >= 15 && reading >= 15 } to panel;
+reveal if upper { pivot >= 16 || reading >= 16 } else { pivot >= 16 && reading >= 16 } to panel;

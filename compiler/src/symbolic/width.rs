@@ -22,6 +22,25 @@ impl Values {
         Self { representative }
     }
 
+    // Only literal cut points are fixed independently of the world. Two
+    // predicates comparing x with unrelated private inputs can vary freely.
+    fn cut_source(&self, program: &Program, id: usize) -> Option<usize> {
+        let inst = &program.code[id];
+        if !matches!(inst.op.as_str(), "<" | "<=" | ">" | ">=") {
+            return None;
+        }
+        let [a, b] = *inst.args.as_slice() else {
+            return None;
+        };
+        if program.code[a].op.starts_with("const ") {
+            Some(self.representative[b])
+        } else if program.code[b].op.starts_with("const ") {
+            Some(self.representative[a])
+        } else {
+            None
+        }
+    }
+
     pub(super) fn bits(
         &self,
         program: &Program,
@@ -43,6 +62,7 @@ impl Values {
         // only if it cannot be reconstructed from the baseline, constants
         // and earlier paid values. Learning a result never marks its inputs.
         let mut bits = 0u64;
+        let mut cuts = HashMap::<usize, usize>::new();
         for (id, inst) in program.code.iter().enumerate() {
             if id != class[id] || known[id] {
                 continue;
@@ -53,7 +73,17 @@ impl Values {
                 known[id] = true;
             } else if requested[id] {
                 let cost = match inst.ty {
-                    Ty::Bool => 1,
+                    Ty::Bool => match self.cut_source(program, id) {
+                        Some(source) => {
+                            // m single-transition comparisons of one integer
+                            // have at most m+1 joint answers. The rounded bit
+                            // cost increases at m = 1, 2, 4, 8, ...
+                            let m = cuts.entry(source).or_default();
+                            *m += 1;
+                            u64::from(m.is_power_of_two())
+                        }
+                        None => 1,
+                    },
                     Ty::Int if !math_int => 64,
                     _ => return u64::MAX,
                 };
@@ -88,6 +118,55 @@ mod tests {
         assert_eq!(values.bits(&graph, &ids[5..], &ids[..3], true), 0);
         assert_eq!(values.bits(&graph, &ids[5..], &ids, true), 1);
         assert_eq!(values.bits(&graph, &[], &ids, false), 65);
+    }
+
+    #[test]
+    fn mixed_thresholds_bound_all_joint_answers() {
+        let graph = parser(
+            "input x: Int; input y: Int;
+            reveal x >= 1 to a; reveal 1 >= x to a; reveal 3 > x to a;
+            reveal x > 3 to a; reveal x < 7 to a; reveal x <= 8 to a;
+            reveal y >= 2 to a; reveal x == 1 to a; reveal x < y to a;",
+        )
+        .unwrap()
+        .program()
+        .unwrap();
+        let values = Values::new(&graph);
+        let ids: Vec<_> = graph.releases.iter().map(|r| r.reg).collect();
+        assert_eq!(values.bits(&graph, &[], &ids[..6], true), 3);
+        assert_eq!(values.bits(&graph, &[], &ids, true), 6);
+        let mut rows = Vec::new();
+        for x in -1..=10 {
+            for y in -1..=10 {
+                let answers = [
+                    x >= 1,
+                    1 >= x,
+                    3 > x,
+                    x > 3,
+                    x < 7,
+                    x <= 8,
+                    y >= 2,
+                    x == 1,
+                    x < y,
+                ];
+                rows.push(
+                    answers
+                        .iter()
+                        .enumerate()
+                        .fold(0usize, |row, (i, &v)| row | (usize::from(v) << i)),
+                );
+            }
+        }
+        for mask in 0usize..512 {
+            let cols: Vec<_> = ids
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &id)| (mask & (1 << i) != 0).then_some(id))
+                .collect();
+            let bits = values.bits(&graph, &[], &cols, true);
+            let answers: std::collections::HashSet<_> = rows.iter().map(|row| row & mask).collect();
+            assert!(answers.len() <= 1 << bits, "mask={mask}");
+        }
     }
 
     #[test]

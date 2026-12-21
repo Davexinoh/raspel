@@ -1,4 +1,4 @@
-"""Two CPU kernels, six implementations per kernel, one checked C driver. No LTO."""
+"""Three CPU kernels, six implementations per kernel, one checked C driver. No LTO."""
 from argparse import ArgumentParser
 import json
 from math import ceil
@@ -41,7 +41,8 @@ def compile_one(kernel, name, obj):
     stats = {"wall_ms": elapsed, "bytes": obj.stat().st_size}
     if lang == "raspel":
         stats.update({k: int(v) for k, v in re.findall(r"([a-z_]+)=(\d+)", log)})
-        if stats["rewrites"] != int(mode == "optimized"):
+        expected = {"clearance": 1, "temperature": 1, "bands": 4}
+        if stats["rewrites"] != (expected[kernel] if mode == "optimized" else 0):
             raise RuntimeError(f"unexpected plan for {name}: {log}")
     return stats
 
@@ -55,7 +56,7 @@ def main():
     if min(args.samples, args.builds) < 1:
         parser.error("sample and build counts must be positive")
     names = ["raspel/optimized", "raspel/plain", "rust/direct", "rust/routed", "c/direct", "c/routed"]
-    data = {kernel: measure(args, names, kernel) for kernel in ("clearance", "temperature")}
+    data = {kernel: measure(args, names, kernel) for kernel in ("clearance", "temperature", "bands")}
     if args.json:
         env = {"os": platform.platform(), "rustc": call("rustc", "-Vv"),
                "clang": call("clang", "--version").splitlines()[0],
@@ -71,7 +72,7 @@ def measure(args, names, kernel):
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         driver = root / "driver.o"
-        flags = ["-DTEMPERATURE"] if kernel == "temperature" else []
+        flags = [f"-D{kernel.upper()}"]
         call("clang", "-std=c11", "-O3", *flags, "-I", INCLUDES, "-c", SOURCES / "driver.c", "-o", driver)
         bins = {}
         for rep in range(-1, args.builds):

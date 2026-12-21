@@ -1,0 +1,24 @@
+input reading: Int;
+input pivot: Int;
+input ceiling: Int;
+
+assume reading <= ceiling;
+
+# Sixteen nested thresholds distinguish at most seventeen bands.
+observer panel budget 5;
+allow panel reading >= 1;
+allow panel reading >= 2;
+allow panel reading >= 3;
+allow panel reading >= 4;
+allow panel reading >= 5;
+allow panel reading >= 6;
+allow panel reading >= 7;
+allow panel reading >= 8;
+allow panel reading >= 9;
+allow panel reading >= 10;
+allow panel reading >= 11;
+allow panel reading >= 12;
+allow panel reading >= 13;
+allow panel reading >= 14;
+allow panel reading >= 15;
+allow panel reading >= 16;

@@ -600,6 +600,30 @@ class Symbolic(unittest.TestCase):
                         on = x >= lo
                         self.assertEqual(f([x, lo, hi], 2), [1, on, on, on and x > hi])
 
+    def test_threshold_width_respects_sources_and_literal_cut_points(self):
+        example = ROOT / "examples/native"
+        policy = (example / "bands.rpl").read_text()
+        src = (example / "bands.ras").read_text()
+        for unbounded in (False, True):
+            self.assertIn("releases=16 | static bound <= 5 bits",
+                          self.invoke(policy, src, math=unbounded))
+        prefix = "input x: Int; input y: Int; "
+        rules = prefix + "observer r budget 5; allow r x; allow r y;"
+        # Each integer determines eight bands, yielding 64 joint answers.
+        separate = "".join(f"reveal {v} >= {i} to r; " for v in "xy" for i in range(7))
+        self.assertIn("INCONCLUSIVE", self.invoke(rules, prefix + separate, 2))
+        # Comparisons against arbitrary private inputs can vary independently.
+        inputs = "input x: Int; " + "".join(f"input v{i}: Int; " for i in range(6))
+        rules = inputs + "observer r budget 5; allow r x; " + "".join(
+            f"allow r v{i}; " for i in range(6))
+        variable = "".join(f"reveal x >= v{i} to r; " for i in range(6))
+        self.assertIn("INCONCLUSIVE", self.invoke(rules, inputs + variable, 2))
+        # Three distinct cut points have four answers, exceeding one bit.
+        denied = self.invoke("input x: Int; observer r budget 1; allow r x;",
+                             "input x: Int; reveal x > 0 to r; reveal 2 > x to r; "
+                             "reveal x <= 2 to r;", 1)
+        self.assertIn("DENY r | budget", denied)
+
     def test_structural_width_reuses_answers_and_observer_baselines(self):
         prefix = "input x: Int; "
         rules = prefix + "observer r budget 5; allow r x;"

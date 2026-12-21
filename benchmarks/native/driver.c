@@ -5,7 +5,9 @@
 #include <time.h>
 
 enum { ROWS = 8192, PASSES = 512 };
-#ifdef TEMPERATURE
+#if defined(BANDS)
+enum { WORDS = 32 };
+#elif defined(TEMPERATURE)
 enum { WORDS = 4 };
 #else
 enum { WORDS = 2 };
@@ -31,7 +33,11 @@ static int correct(const int64_t *in) {
     int64_t out[WORDS];
     for (int j = 0; j < WORDS; ++j) out[j] = -1;
     if (raspel_eval(in, 3, out, WORDS) != 0 || out[0] != 1) return 0;
-#ifdef TEMPERATURE
+#if defined(BANDS)
+    for (int i = 0; i < 16; ++i)
+        if (out[2*i] != 1 || out[2*i + 1] != (in[0] > i)) return 0;
+    return 1;
+#elif defined(TEMPERATURE)
     const int active = in[0] >= in[1];
     return out[1] == active && out[2] == active && out[3] == (active && in[0] > in[2]);
 #else
@@ -48,7 +54,19 @@ int main(void) {
             rows[i][j] = (int64_t)(seed >> 1);
         }
     }
-#ifdef TEMPERATURE
+#if defined(BANDS)
+    // Exercise every band and both routing directions, including signed edges.
+    for (int i = 0; i < ROWS; ++i) {
+        rows[i][0] = rows[i][0] % 24 - 4;
+        rows[i][1] = rows[i][1] % 24 - 4;
+        rows[i][2] = rows[i][0] + rows[i][2] % 8;
+    }
+    rows[0][0] = INT64_MIN;
+    rows[0][1] = rows[0][2] = INT64_MAX;
+    rows[1][0] = rows[1][2] = INT64_MAX;
+    rows[1][1] = INT64_MIN;
+    const int64_t bad[3] = {1, 0, 0};
+#elif defined(TEMPERATURE)
     for (int i = 0; i < ROWS; ++i) {
         if (rows[i][1] > rows[i][2]) {
             int64_t t = rows[i][1];
