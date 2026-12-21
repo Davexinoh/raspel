@@ -6,6 +6,7 @@ use super::{
     Inst, Program, Result, Ty,
 };
 use std::{
+    collections::HashSet,
     env,
     fmt::Write as _,
     io::Write,
@@ -108,6 +109,64 @@ fn solve(script: &str) -> Result<String> {
     Ok(answer.trim().to_string())
 }
 
+struct Pair<'a> {
+    baseline: &'a [usize],
+    given: &'a [usize],
+    observed: &'a [usize],
+}
+
+impl Pair<'_> {
+    fn determined(&self, program: &Program, values: &Values) -> bool {
+        // Agreement propagates forward through pure operations. Walk backward
+        // from the observations, stopping at agreed values. An uncovered input
+        // requires the exact check, even if another scope knows that input.
+        let mut seen: HashSet<_> = self
+            .baseline
+            .iter()
+            .chain(self.given)
+            .map(|&r| values.number(r))
+            .collect();
+        let mut pending = self.observed.to_vec();
+        while let Some(r) = pending.pop() {
+            let id = values.number(r);
+            if !seen.insert(id) {
+                continue;
+            }
+            let inst = &program.code[id];
+            if inst.op.starts_with("const ") {
+                continue;
+            }
+            if inst.args.is_empty() {
+                return false;
+            }
+            pending.extend_from_slice(&inst.args);
+        }
+        true
+    }
+
+    fn condition(&self, program: &Program, values: &Values, live: &mut [bool]) -> String {
+        if self.determined(program, values) {
+            return "false".into();
+        }
+        // Only exact copies of an equality can be removed.
+        let unique = |columns: &[usize]| {
+            let mut seen = HashSet::new();
+            columns
+                .iter()
+                .map(|&r| values.number(r))
+                .filter(|&r| seen.insert(r))
+                .collect::<Vec<_>>()
+        };
+        let baseline = unique(self.baseline);
+        let given = unique(self.given);
+        let observed = unique(self.observed);
+        for &r in baseline.iter().chain(&given).chain(&observed) {
+            live[r] = true;
+        }
+        separation(&baseline, &given, &observed)
+    }
+}
+
 struct Problem<'a> {
     program: &'a Program,
     policy: &'a Policy,
@@ -127,6 +186,15 @@ impl Problem<'_> {
     // Exists a legal execution by default. In the support query, a third
     // execution is universally bound, including its SSA definitions.
     fn world(&self, w: usize, universal: bool) -> (String, Vec<String>) {
+        self.world_slice(w, universal, None)
+    }
+
+    fn world_slice(
+        &self,
+        w: usize,
+        universal: bool,
+        live: Option<&[bool]>,
+    ) -> (String, Vec<String>) {
         let mut pre = String::new();
         let mut constraints = vec![];
         // Without Text inputs every possible string originates at a literal.
@@ -135,6 +203,9 @@ impl Problem<'_> {
         let closed_text = self.closed_text();
         let mut labels = std::collections::HashMap::new();
         for (r, i) in self.program.code.iter().enumerate() {
+            if live.is_some_and(|mask| !mask[r]) {
+                continue;
+            }
             let name = reg(w, r);
             let atom = closed_text && i.ty == Ty::Text;
             let ty = if atom { "Int" } else { sort(i.ty) };
@@ -164,23 +235,46 @@ impl Problem<'_> {
     // A proof uses one fresh solver for the common domain and all of
     // its independent two-world checks. The tag travels with the exact
     // assertion that generated each answer, including for sparse scopes.
-    fn pairs<T>(&self, cases: impl Iterator<Item = (T, String)>) -> Result<Vec<(T, bool)>> {
-        let mut cases = cases.peekable();
-        let copies = if cases.peek().is_some() { 2 } else { 1 };
+    fn pairs<'a, T>(
+        &self,
+        values: &Values,
+        cases: impl Iterator<Item = (T, Pair<'a>)>,
+    ) -> Result<Vec<(T, bool)>> {
+        let mut live = vec![false; self.program.code.len()];
+        let mut checks = String::new();
+        let mut tags = Vec::new();
+        for (tag, pair) in cases {
+            let condition = pair.condition(self.program, values, &mut live);
+            writeln!(
+                checks,
+                "(push 1)\n(assert {condition})\n(check-sat)\n(pop 1)"
+            )
+            .unwrap();
+            tags.push(tag);
+        }
+        // Keep the full legal input domain, even when every pair reduces
+        // to false. Both worlds use the same dependency-closed slice.
+        for &r in self.policy.inputs.iter().chain(&self.policy.assumptions) {
+            live[r] = true;
+        }
+        for (r, inst) in self.program.code.iter().enumerate().rev() {
+            if live[r] {
+                for &arg in &inst.args {
+                    live[arg] = true;
+                }
+            }
+        }
+        let copies = if tags.is_empty() { 1 } else { 2 };
         let mut smt = String::from("(set-option :timeout 5000)\n");
         for w in 0..copies {
-            let (defs, domain) = self.world(w, false);
+            let (defs, domain) = self.world_slice(w, false, Some(&live));
             smt.push_str(&defs);
             writeln!(smt, "(assert {})", and(domain)).unwrap();
         }
         // The two copies may be identical. Their joint domain is nonempty
         // exactly when one legal input exists.
         smt.push_str("(check-sat)\n");
-        let mut tags = Vec::new();
-        for (tag, condition) in cases {
-            writeln!(smt, "(push 1)\n(assert {condition})\n(check-sat)\n(pop 1)").unwrap();
-            tags.push(tag);
-        }
+        smt.push_str(&checks);
         let response = solve(&smt)?;
         let mut answers = response.lines();
         if answers.clone().count() != tags.len() + 1 {
@@ -525,9 +619,18 @@ pub fn verify(program: &Program, policy: &Policy, math_int: bool, verbose: bool)
         .scopes
         .iter()
         .filter(|s| !s.trace.is_empty())
-        .map(|s| (s, separation(&s.known, &s.allowed, &s.trace)));
-    let answers = problem.pairs(checks)?;
+        .map(|s| {
+            (
+                s,
+                Pair {
+                    baseline: &s.known,
+                    given: &s.allowed,
+                    observed: &s.trace,
+                },
+            )
+        });
     let values = Values::new(program);
+    let answers = problem.pairs(&values, checks)?;
     for (scope, unauthorized) in answers {
         if !problem.verify(scope, &values, unauthorized)? {
             return Ok(false);
@@ -567,13 +670,20 @@ pub fn refines_history(
     }
     let checks = policy.scopes.iter().zip(prior).filter_map(|(s, &len)| {
         let (history, next) = s.trace.split_at(len);
-        (!next.is_empty()).then(|| ((s, len), separation(&s.known, history, next)))
+        (!next.is_empty()).then_some((
+            (s, len),
+            Pair {
+                baseline: &s.known,
+                given: history,
+                observed: next,
+            },
+        ))
     });
-    let values = (verbose && measure).then(|| Values::new(program));
+    let values = Values::new(program);
     let mut changed = false;
-    for ((scope, len), split) in problem.pairs(checks)? {
+    for ((scope, len), split) in problem.pairs(&values, checks)? {
         if verbose {
-            problem.report_refinement(scope, len, split, values.as_ref())?;
+            problem.report_refinement(scope, len, split, measure.then_some(&values))?;
         }
         changed |= split;
     }

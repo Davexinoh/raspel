@@ -189,6 +189,36 @@ class Symbolic(unittest.TestCase):
         self.assertIn("DENY both | authority", denial)
         self.assertIn("empty input domain", self.invoke(rules + " assume x && !x;", src, 2))
 
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_pair_slicing_keeps_assumptions_and_only_live_dependencies(self):
+        capture = self.root / "pairs.smt2"
+        wrapper = self.root / "capture-z3"
+        wrapper.write_text('#!/bin/sh\ncat > "$CAPTURE"\nexec "$SOLVER" "$@" < "$CAPTURE"\n')
+        wrapper.chmod(0o700)
+        env = dict(os.environ, RASPEL_Z3=str(wrapper), CAPTURE=str(capture),
+                   SOLVER=shutil.which(os.environ.get("RASPEL_Z3", "z3")))
+        prefix = "input x: Int; input y: Int; input z: Int; "
+        rules = prefix + ("assume x == y; observer r budget 1; allow r x >= 3; "
+                          "observer a budget 1; knows a z; allow a x; "
+                          "observer idle budget 1; allow idle z > 777;")
+        # a is determined locally. r needs the assumption linking two inputs.
+        src = prefix + "let unused = z > 999; reveal x >= z to a; "
+        release = "reveal y >= 3 to r; "
+        self.invoke(rules, src + release, env=env)
+        script = capture.read_text()
+        self.assertIn("(assert false)", script)
+        self.assertNotIn("777", script)
+        self.assertNotIn("999", script)
+        proof = self.invoke(rules, src + release * 80, env=env)
+        self.assertIn("PASS r | releases=80", proof)
+        repeated = capture.read_text()
+        for token in ("(declare-const ", "(= ", "(check-sat)"):
+            self.assertEqual(script.count(token), repeated.count(token))
+        denial = self.invoke(rules, src + release + "reveal y > 3 to r;", 1)
+        self.assertIn("DENY r | authority", denial)
+        self.assertIn("case0_y", denial)
+        self.assertIn("empty input domain", self.invoke(rules + " assume x != y;", src, 2))
+
     def test_paired_history_uses_each_scopes_own_prefix(self):
         prefix = "input x: Bool; input y: Bool; "
         self.new_session(prefix + "observer a budget 1; allow a x; observer idle budget 0; "
