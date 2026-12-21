@@ -2,7 +2,24 @@
 from dataclasses import dataclass, field
 from math import log2
 from pathlib import Path
+import re
 import sys
+
+
+def canonical_label(label):
+    """Return one spelling for labels denoting the same typed value.
+
+    Partitions compare labels as typed values, so integer spellings such
+    as 01, +1 and 0x1, and Boolean spellings True/true, must not split
+    a cell that the typed policy treats as one value.
+    """
+    if re.fullmatch(r"[+-]?[0-9]+", label):
+        return str(int(label))
+    if re.fullmatch(r"[+-]?0[xX][0-9a-fA-F]+", label):
+        return str(int(label, 16))
+    if label in ("True", "False"):
+        return label.lower()
+    return label
 
 
 def join(left, right):
@@ -79,7 +96,7 @@ def declarations(source, *, weighted=False):
             weights = tuple(map(int, args))
         elif (op == "view" and worlds and len(args) == len(worlds)+1
               and args[0] not in views):
-            views[args[0]] = tuple(args[1:])
+            views[args[0]] = tuple(map(canonical_label, args[1:]))
         elif op in ("observer", "coalition") and views:
             policies.append((line, words))
         else:
