@@ -51,6 +51,25 @@ class Runtime(unittest.TestCase):
     def init(self, policy=WALLET, inputs="19\n"):
         self.call("init", policy, self.d, data=inputs)
 
+    def test_concurrent_init_has_only_one_publisher(self):
+        self.d.mkdir(mode=0o700)
+        (self.d / "session.lock").touch(mode=0o600)
+        pending = self.d / ".pending-1234"
+        pending.write_bytes(b"unfinished")
+        args = [*self.cli, "init", WALLET, self.d]
+        jobs = []
+        for age in ("19", "25"):
+            with self.source(age, age + "\n").open() as inputs:
+                jobs.append(subprocess.Popen(args, stdin=inputs, stdout=subprocess.PIPE,
+                                             stderr=subprocess.PIPE))
+        results = [job.communicate(timeout=30) for job in jobs]
+        codes = [job.returncode for job in jobs]
+        self.assertEqual(sorted(codes), [0, 2], results)
+        self.assertFalse(pending.exists())
+        self.call("run", "second", OVER21)
+        expected = "false\n" if codes[0] == 0 else "true\n"
+        self.assertEqual(self.call("read", "second", "app_b"), expected)
+
     def source(self, name, body):
         path = self.root / name
         path.write_text(body)

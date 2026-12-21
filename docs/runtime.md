@@ -91,7 +91,8 @@ The [storage layer](../compiler/src/storage.rs) uses an exclusive lock on a stab
 
 | Interruption | What a later command can do |
 | --- | --- |
-| Before replacement | Load the previous snapshot. Ignore any abandoned temporary file. |
+| Before the first snapshot | Retry initialization in the same private directory. Recovery accepts an empty directory or a regular `session.lock` with only abandoned snapshot files. |
+| Before replacement | Load the previous snapshot. The lock holder removes abandoned regular files named `.pending-<pid>` before reusing a process ID. |
 | After replacement, before the host receives a reply | Retry the same ID. If it committed, read the original mailbox records. |
 | While reading a mailbox | Repeat the read. The approved records are immutable and already charged. |
 | Malformed or truncated snapshot | Stop with an error. Never silently initialize an empty budget. |

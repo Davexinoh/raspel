@@ -371,7 +371,7 @@ impl Basis {
 fn load(dir: &Path) -> Result<(fs::File, State)> {
     #[cfg(unix)]
     private(dir, true)?;
-    let lock = storage::lock(dir).map_err(|e| format!("cannot lock runtime: {e}"))?;
+    let lock = storage::lock(dir, STATE).map_err(|e| format!("cannot lock runtime: {e}"))?;
     let path = dir.join(STATE);
     #[cfg(unix)]
     private(&path, false)?;

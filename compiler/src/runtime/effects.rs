@@ -329,7 +329,7 @@ mod tests {
         const SOURCE: &str = "emit true to o via c;";
         if let Ok(stage) = env::var(CHILD) {
             let dir = env::current_dir().unwrap();
-            let _lock = storage::lock(&dir).unwrap();
+            let _lock = storage::lock(&dir, runtime::STATE).unwrap();
             let path = dir.join("s").to_str().unwrap().to_owned();
             let routes = bind(&policy::parse(RULES).unwrap().1, vec![("c".into(), path)]).unwrap();
             let mut state = State {

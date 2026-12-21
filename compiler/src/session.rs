@@ -205,7 +205,7 @@ fn init_bounded(rules: &str, edge: &str, dir: &Path) -> Result<bool> {
 fn visit(dir: &Path, proposal: Option<String>, measure: bool, advance: bool) -> Result<bool> {
     // The lock has its own stable inode. Hold it across read, verification and
     // atomic replacement, so concurrent writers cannot both spend the same budget.
-    let _lock = storage::lock(dir).map_err(|e| format!("cannot open session: {e}"))?;
+    let _lock = storage::lock(dir, STATE).map_err(|e| format!("cannot open session: {e}"))?;
     let data =
         fs::read_to_string(dir.join(STATE)).map_err(|e| format!("cannot read session: {e}"))?;
     if data.lines().next() == Some(bounded::MAGIC) {
