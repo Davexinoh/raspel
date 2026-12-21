@@ -474,6 +474,26 @@ class Symbolic(unittest.TestCase):
         self.invoke(p, start + "reveal true to a when flag;")
         self.invoke(p, start + "stop when true; " + question)
 
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_strategy_batch_uses_only_the_strict_prefix_at_each_request(self):
+        prefix = "input x: Bool; input y: Bool; input z: Bool; "
+        rules = prefix + "observer a budget 2; knows a x; allow a y; allow a z;"
+        start = prefix + "request y by a when x;\nrequest true by a when x && y;\n"
+        last = "request z by a when z;\n"
+        # The first answer is absent when x is false. Even when the first
+        # two requests pass, the third cannot rely on its own or later data.
+        denied = self.invoke(rules, start + last + "reveal z to a;", 1)
+        self.assertIn("strategy at line 3", denied)
+        self.assertIn("case1_z", denied)
+        masked = self.invoke(rules, start + "request true by a when y;", 1)
+        self.assertIn("strategy at line 3", masked)
+        capture, env = self.capture_last_query()
+        proof = self.invoke(rules, start + "reveal false to a when z; " + last, env=env)
+        self.assertIn("PASS a", proof)
+        script = capture.read_text()
+        self.assertEqual(script.count("(check-sat)"), 4)
+        self.assertEqual(script.count("(pop 1)"), 3)
+
     def test_session_adaptive_prefix_survives_restart_and_compaction(self):
         demo = ROOT / "examples/adaptive"
         self.new_session((demo / "score.rpl").read_text())

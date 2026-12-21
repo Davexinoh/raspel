@@ -267,6 +267,10 @@ impl Problem<'_> {
             .unwrap();
             tags.push(tag);
         }
+        self.batch(tags, &checks, live)
+    }
+
+    fn batch<T>(&self, tags: Vec<T>, checks: &str, mut live: Vec<bool>) -> Result<Vec<(T, bool)>> {
         // Keep the full legal input domain, even when every pair reduces
         // to false. Both worlds use the same dependency-closed slice.
         self.include_domain_and_dependencies(&mut live);
@@ -280,7 +284,7 @@ impl Problem<'_> {
         // The two copies may be identical. Their joint domain is nonempty
         // exactly when one legal input exists.
         smt.push_str("(check-sat)\n");
-        smt.push_str(&checks);
+        smt.push_str(checks);
         let response = solve(&smt)?;
         let mut answers = response.lines();
         if answers.clone().count() != tags.len() + 1 {
@@ -505,23 +509,57 @@ impl Problem<'_> {
         Ok(())
     }
 
-    fn verify(&self, s: &Scope, values: &Values, unauthorized: bool) -> Result<bool> {
-        let baseline = equal(&s.known, 0, 1);
-        // A requester can only choose a question from its own earlier
-        // observations. Even an authorized answer cannot justify asking itself.
-        // Groups follow all their members in policy order. A group may
-        // observe a request but may never make the choice for a member.
-        for gate in s.gates.iter().filter(|g| g.request && s.individual()) {
-            let mut prior = s.known.clone();
-            prior.extend_from_slice(&s.trace[..gate.prefix]);
-            let decision = &s.trace[gate.prefix..=gate.prefix];
-            if let Some(w) = self.distinct_traces(&prior, decision, 2, true)? {
-                report!(self,
-                    "DENY {} | strategy at line {}: identical prior knowledge, different request decisions\n{w}",
-                    s.name, gate.line
-                );
+    // One fresh batch per requester. Equality on the strict prefix grows
+    // monotonically. The current tag, payload and all later observations
+    // must remain unconstrained when we ask if this decision can differ.
+    fn strategy(&self, s: &Scope) -> Result<bool> {
+        let gates: Vec<_> = s.gates.iter().filter(|g| g.request).collect();
+        let Some(last) = gates.last() else {
+            return Ok(true);
+        };
+        let mut live = vec![false; self.program.code.len()];
+        for &id in s.known.iter().chain(&s.trace[..=last.prefix]) {
+            live[id] = true;
+        }
+        let mut checks = format!("(assert {})\n", equal(&s.known, 0, 1));
+        let mut start = 0;
+        for gate in &gates {
+            let prefix = equal(&s.trace[start..gate.prefix], 0, 1);
+            let decision = equal(&s.trace[gate.prefix..=gate.prefix], 0, 1);
+            writeln!(
+                checks,
+                "(assert {prefix})\n(push 1)\n(assert (not {decision}))\n(check-sat)\n(pop 1)"
+            )
+            .unwrap();
+            // The next prefix includes this tag as well as its masked answer.
+            start = gate.prefix;
+        }
+        for (gate, violation) in self.batch(gates, &checks, live)? {
+            if violation {
+                if self.verbose {
+                    let mut prior = s.known.clone();
+                    prior.extend_from_slice(&s.trace[..gate.prefix]);
+                    let decision = &s.trace[gate.prefix..=gate.prefix];
+                    let w = self
+                        .distinct_traces(&prior, decision, 2, true)?
+                        .ok_or("inconsistent request strategy witness")?;
+                    report!(self,
+                        "DENY {} | strategy at line {}: identical prior knowledge, different request decisions\n{w}",
+                        s.name, gate.line
+                    );
+                }
                 return Ok(false);
             }
+        }
+        Ok(true)
+    }
+
+    fn verify(&self, s: &Scope, values: &Values, unauthorized: bool) -> Result<bool> {
+        let baseline = equal(&s.known, 0, 1);
+        // Only individual observers can choose a question. Neither a
+        // coalition nor a capability can supply missing knowledge.
+        if s.individual() && !self.strategy(s)? {
+            return Ok(false);
         }
         if unauthorized {
             // A missing message alone can be the witness, even if every
