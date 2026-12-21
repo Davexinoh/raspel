@@ -78,6 +78,31 @@ class Symbolic(unittest.TestCase):
         self.assertIn("policy line 4", self.invoke(p, s, 1, output=path))
         self.assertFalse(path.exists())
 
+    def test_joint_width_rounds_once_across_threshold_groups(self):
+        for count in (3, 41, 200):
+            prefix = "".join(f"input x{i}: Int; " for i in range(count))
+            allowed = "".join(f"allow r x{i}; " for i in range(count))
+            source = prefix + "".join(
+                f"reveal x{i} >= 0 to r; reveal x{i} >= 1 to r; " for i in range(count))
+            bits = (3 ** count - 1).bit_length()
+            rules = prefix + f"observer r budget {bits}; " + allowed
+            self.assertIn(f"static bound <= {bits} bits", self.invoke(rules, source, math=True))
+            tighter = prefix + f"observer r budget {bits - 1}; " + allowed
+            if count == 3:
+                self.assertIn("17 distinct transcripts", self.invoke(tighter, source, 1, math=True))
+            else:
+                self.assertIn("INCONCLUSIVE", self.invoke(tighter, source, 2, math=True))
+
+    def test_joint_width_combines_labels_and_thresholds(self):
+        prefix = "input x: Int; input y: Int; input z: Int; "
+        rules = prefix + "observer r budget 5; allow r x; allow r y; allow r z;"
+        source = prefix + (
+            'reveal x >= 0 to r; reveal x >= 1 to r; '
+            'reveal if y < 0 { "low" } else { if y == 0 { "mid" } else { "high" } } to r; '
+            'reveal if z < 0 { 0 } else { if z == 0 { 1 } else { 2 } } to r;')
+        for math in (False, True):
+            self.assertIn("static bound <= 5 bits", self.invoke(rules, source, math=math))
+
     def test_nontrivial_scale(self):
         inputs = " ".join(f"input b{i}: Bool;" for i in range(256))
         predicate = " && ".join(f"b{i}" for i in range(256))

@@ -1,12 +1,57 @@
 //! A sufficient width bound for a tuple of observed values, conditional
 //! on a scope's baseline. This does not change the actual trace or its order.
 use crate::{Program, Ty};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(PartialEq, Eq, Hash)]
 enum LiteralTest {
     Point(usize), // Value number of an exact typed literal.
     Cut(i128),    // Boundary between integers below this value and the rest.
+}
+
+// Upper bound on the number of tuples, represented as factor * 2^scale.
+// Keeping the cardinality avoids rounding each component to whole bits.
+pub(super) struct Bound {
+    factor: u64,
+    scale: u64,
+}
+
+impl Bound {
+    const ONE: Self = Self {
+        factor: 1,
+        scale: 0,
+    };
+    const UNKNOWN: Self = Self {
+        factor: 1,
+        scale: u64::MAX,
+    };
+
+    fn multiply(&mut self, n: u64) {
+        debug_assert!(n > 0);
+        let product = u128::from(self.factor) * u128::from(n);
+        if let Ok(exact) = u64::try_from(product) {
+            self.factor = exact;
+        } else {
+            // Retain 63 leading bits and round upward. A carry still fits
+            // in u64. The intermediate product of two u64 values fits u128.
+            let shift = product.ilog2() + 1 - 63;
+            self.factor = product.div_ceil(1u128 << shift) as u64;
+            self.scale = self.scale.saturating_add(u64::from(shift));
+        }
+    }
+
+    fn bits(&self) -> u64 {
+        self.scale
+            .saturating_add(u64::from(u64::BITS - (self.factor - 1).leading_zeros()))
+    }
+
+    pub(super) fn capped(&self, cap: usize) -> usize {
+        if self.scale >= u64::from(usize::BITS) {
+            return cap;
+        }
+        let n = usize::try_from(self.factor).unwrap_or(usize::MAX);
+        cap.min(n.saturating_mul(1usize << self.scale))
+    }
 }
 
 pub(crate) struct Values {
@@ -72,6 +117,16 @@ impl Values {
         columns: &[usize],
         math_int: bool,
     ) -> u64 {
+        self.bound(program, baseline, columns, math_int).bits()
+    }
+
+    pub(super) fn bound(
+        &self,
+        program: &Program,
+        baseline: &[usize],
+        columns: &[usize],
+        math_int: bool,
+    ) -> Bound {
         let class = &self.representative;
         let mut sizes = vec![None; class.len()];
         let mut requested = vec![false; class.len()];
@@ -85,8 +140,9 @@ impl Values {
         // Visit each class in dependency order. Pay for a requested value
         // only if it cannot be reconstructed from the baseline, constants
         // and earlier paid values. Learning a result never marks its inputs.
-        let mut bits = 0u64;
-        let mut tests = HashMap::<usize, HashSet<LiteralTest>>::new();
+        let mut bound = Bound::ONE;
+        // Stable group order makes any upward rounding reproducible.
+        let mut tests = BTreeMap::<usize, HashSet<LiteralTest>>::new();
         for (id, inst) in program.code.iter().enumerate() {
             if id != class[id] || sizes[id] == Some(1) {
                 continue;
@@ -102,28 +158,30 @@ impl Values {
                 sizes[id] = self.choices(&inst.args, &sizes);
             }
             if requested[id] {
-                let cost = match inst.ty {
+                match inst.ty {
                     Ty::Bool => match self.literal_test(program, id) {
                         Some((source, test)) => {
-                            // m ordered cuts yield at most m+1 patterns.
-                            // Isolating a point adds at most one pattern.
-                            // ceil(log2(n+1)) grows at n = 1, 2, 4, ...
-                            let group = tests.entry(source).or_default();
-                            u64::from(group.insert(test) && group.len().is_power_of_two())
+                            tests.entry(source).or_default().insert(test);
                         }
-                        None => 1,
+                        None => bound.scale = bound.scale.saturating_add(1),
                     },
                     Ty::Int | Ty::Text => match sizes[id] {
-                        Some(n) => u64::from(u64::BITS - (n - 1).leading_zeros()),
-                        None if inst.ty == Ty::Int && !math_int => 64,
-                        None => return u64::MAX,
+                        Some(n) => bound.multiply(n),
+                        None if inst.ty == Ty::Int && !math_int => {
+                            bound.scale = bound.scale.saturating_add(64);
+                        }
+                        None => return Bound::UNKNOWN,
                     },
-                };
-                bits = bits.saturating_add(cost);
+                }
                 sizes[id] = Some(1);
             }
         }
-        bits
+        // Each cut or isolated point adds at most one pattern to its
+        // source group. Count that whole tuple once, before converting to bits.
+        for group in tests.values() {
+            bound.multiply(group.len() as u64 + 1);
+        }
+        bound
     }
 }
 
@@ -131,6 +189,30 @@ impl Values {
 mod tests {
     use super::*;
     use crate::parser;
+    use std::collections::HashMap;
+
+    #[test]
+    fn cardinality_rounds_up_even_across_word_boundaries() {
+        let mut bound = Bound::ONE;
+        let mut exact = 1u128;
+        for _ in 1..=80 {
+            exact *= 3;
+            bound.multiply(3);
+            assert!(u128::from(bound.factor) >= exact.div_ceil(1u128 << bound.scale));
+            assert_eq!(
+                bound.bits(),
+                u64::from(u128::BITS - (exact - 1).leading_zeros())
+            );
+            assert_eq!(bound.capped(17), exact.min(17) as usize);
+        }
+        let mut carry = Bound::ONE;
+        carry.multiply(u64::MAX);
+        carry.multiply(u64::MAX);
+        assert_eq!((carry.factor, carry.scale), (1 << 63, 65));
+        assert_eq!(carry.bits(), 128);
+        assert_eq!(carry.capped(17), 17);
+        assert_eq!(Bound::UNKNOWN.capped(17), 17);
+    }
 
     #[test]
     fn exact_syntax_shares_values_but_does_not_invert_dependencies() {
@@ -195,17 +277,16 @@ mod tests {
         };
         for base in 0..64 {
             for tuple in 0..64 {
-                let bits = values.bits(&graph, &projection(base), &projection(tuple), true);
-                if bits >= 5 {
-                    continue;
-                } // Only 18 rows exist in this model.
+                let cap = values
+                    .bound(&graph, &projection(base), &projection(tuple), true)
+                    .capped(rows.len());
                 let mut groups = HashMap::new();
                 for row in &rows {
                     let labels = groups
                         .entry(project(row, base))
                         .or_insert_with(std::collections::HashSet::new);
                     labels.insert(project(row, tuple));
-                    assert!(labels.len() <= 1 << bits, "base={base} tuple={tuple}");
+                    assert!(labels.len() <= cap, "base={base} tuple={tuple}");
                 }
             }
         }
@@ -266,9 +347,9 @@ mod tests {
                 .enumerate()
                 .filter_map(|(i, &id)| (mask & (1 << i) != 0).then_some(id))
                 .collect();
-            let bits = values.bits(&graph, &[], &cols, true);
+            let cap = values.bound(&graph, &[], &cols, true).capped(rows.len());
             let answers: std::collections::HashSet<_> = rows.iter().map(|row| row & mask).collect();
-            assert!(answers.len() <= 1 << bits, "mask={mask}");
+            assert!(answers.len() <= cap, "mask={mask}");
         }
     }
 

@@ -429,12 +429,9 @@ impl Problem<'_> {
         }
         // Measurement precedes admission. Only the actual trace can supply
         // this bound, with every tag included and no reliance on authority.
-        let bits = values.bits(self.program, base, trace, self.math_int);
-        let limit = if bits < u64::from(usize::BITS) {
-            upper.min(1usize << bits)
-        } else {
-            upper
-        };
+        let limit = values
+            .bound(self.program, base, trace, self.math_int)
+            .capped(upper);
         if lo > limit {
             return Err("inconsistent width bounds".into());
         }
