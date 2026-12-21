@@ -1,4 +1,4 @@
-//! Lower consecutive, unconditional signed comparisons over one value.
+//! Lower consecutive, optionally guarded signed comparisons over one value.
 //! Every trip count, threshold and output address is fixed at compile time.
 use super::{signed_predicate, Program, Slot, Ty};
 use std::fmt::Write;
@@ -12,26 +12,41 @@ enum Pattern {
     Table { bits: usize },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Key {
+    pub source: usize,
+    pub guard: Option<usize>,
+    predicate: &'static str,
+}
+
 pub(super) struct Run {
     pub start: usize,
     pub end: usize,
-    pub source: usize,
-    predicate: &'static str,
+    pub key: Key,
     // A translated loop stores just its first block. A literal
     // loop stores the complete sequence in output order.
     cuts: Vec<i64>,
     pattern: Pattern,
 }
 
-fn threshold(
-    program: &Program,
-    numbers: &[usize],
-    slot: Slot,
-) -> Option<(usize, &'static str, i64)> {
-    if slot.tag.is_some() || slot.remask {
-        return None;
+fn threshold(program: &Program, numbers: &[usize], slot: Slot) -> Option<(Key, i64)> {
+    let guard = slot.tag.map(|r| numbers[r]);
+    let mut inst = &program.code[slot.value];
+    match (guard, slot.remask) {
+        (Some(tag), false) => {
+            // Original payloads already include their own select.
+            let [g, value, pad] = *inst.args.as_slice() else {
+                return None;
+            };
+            if inst.op != "select" || numbers[g] != tag || program.code[pad].op != "const false" {
+                return None;
+            }
+            inst = &program.code[value];
+        }
+        (None, true) => return None,
+        // A proved replacement may be equal only when the slot is present.
+        (Some(_), true) | (None, false) => {}
     }
-    let inst = &program.code[slot.value];
     let (op, [a, b]) = inst.ordered_operands()?;
     let (source, literal, pred) = if program.code[b].op.starts_with("const ") {
         (a, b, signed_predicate(op)?)
@@ -44,7 +59,14 @@ fn threshold(
         return None;
     }
     let value = constant.op.strip_prefix("const ")?.parse().ok()?;
-    Some((numbers[source], pred, value))
+    Some((
+        Key {
+            source: numbers[source],
+            predicate: pred,
+            guard,
+        },
+        value,
+    ))
 }
 
 // A fixed difference between corresponding lanes of adjacent blocks
@@ -80,13 +102,7 @@ fn table_bits(cuts: &[i64]) -> usize {
 // Split only where the store emitter can pack an entire repeated
 // value. Short ties remain in the sequence even across a block
 // boundary. Round each independent span down to complete blocks.
-fn remaining_runs(
-    cuts: &[i64],
-    base: usize,
-    source: usize,
-    predicate: &'static str,
-    runs: &mut Vec<Run>,
-) {
+fn remaining_runs(cuts: &[i64], base: usize, key: Key, runs: &mut Vec<Run>) {
     let mut emit = |start: usize, end: usize| {
         let span = &cuts[start..end];
         if span.len() < 4 * BLOCK {
@@ -119,8 +135,7 @@ fn remaining_runs(
         runs.push(Run {
             start: base + start,
             end: base + start + len,
-            source,
-            predicate,
+            key,
             cuts: values.to_vec(),
             pattern,
         });
@@ -142,7 +157,7 @@ pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<
     let mut base = 0;
     let mut cuts = Vec::new();
     while slots.len() - base >= 2 * BLOCK {
-        let Some((source, predicate, first)) = threshold(program, numbers, slots[base]) else {
+        let Some((key, first)) = threshold(program, numbers, slots[base]) else {
             base += 1;
             continue;
         };
@@ -151,7 +166,7 @@ pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<
         cuts.push(first);
         for &slot in &slots[base + 1..] {
             match threshold(program, numbers, slot) {
-                Some((r, p, k)) if r == source && p == predicate => cuts.push(k),
+                Some((next, k)) if next == key => cuts.push(k),
                 _ => break,
             }
         }
@@ -162,18 +177,11 @@ pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<
         while cuts.len() - i >= 2 * BLOCK {
             if let Some((len, delta)) = translated(&cuts[i..], BLOCK) {
                 let len = len / BLOCK * BLOCK;
-                remaining_runs(
-                    &cuts[pending..i],
-                    base + pending,
-                    source,
-                    predicate,
-                    &mut runs,
-                );
+                remaining_runs(&cuts[pending..i], base + pending, key, &mut runs);
                 runs.push(Run {
                     start: base + i,
                     end: base + i + len,
-                    source,
-                    predicate,
+                    key,
                     cuts: cuts[i..i + BLOCK].to_vec(),
                     pattern: Pattern::Translated { delta },
                 });
@@ -183,13 +191,7 @@ pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<
                 i += 1;
             }
         }
-        remaining_runs(
-            &cuts[pending..],
-            base + pending,
-            source,
-            predicate,
-            &mut runs,
-        );
+        remaining_runs(&cuts[pending..], base + pending, key, &mut runs);
         base += cuts.len();
     }
     runs
@@ -200,11 +202,16 @@ impl Run {
         let Self {
             start,
             end,
-            source,
-            predicate,
+            key,
             ref cuts,
             pattern,
         } = *self;
+        let Key {
+            source,
+            predicate,
+            guard,
+        } = key;
+        let presence = guard.map_or_else(|| "1".to_owned(), |id| format!("%r{id}"));
         let len = end - start;
         let metadata = start + 3;
         writeln!(
@@ -256,12 +263,20 @@ bands{start}:
             }
             writeln!(
                 ir,
-                "  %flag{id} = icmp {predicate} i64 %r{source}, %cut{id}
-  %val{id} = zext i1 %flag{id} to i64
-  %offset{id} = add i64 %base{start}, {word}
+                "  %flag{id} = icmp {predicate} i64 %r{source}, %cut{id}"
+            )
+            .unwrap();
+            if let Some(tag) = guard {
+                writeln!(ir, "  %val{id} = select i1 %flag{id}, i64 %r{tag}, i64 0").unwrap();
+            } else {
+                writeln!(ir, "  %val{id} = zext i1 %flag{id} to i64").unwrap();
+            }
+            writeln!(
+                ir,
+                "  %offset{id} = add i64 %base{start}, {word}
   %pair{id} = getelementptr i64, ptr %outputs, i64 %offset{id}
   %pay{id} = getelementptr i64, ptr %pair{id}, i64 1
-  store i64 1, ptr %pair{id}, align 1
+  store i64 {presence}, ptr %pair{id}, align 1
   store i64 %val{id}, ptr %pay{id}, align 1"
             )
             .unwrap();

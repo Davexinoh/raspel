@@ -1483,6 +1483,35 @@ class Symbolic(unittest.TestCase):
         self.assertIn("@cuts512 = private unnamed_addr constant [128 x i16]", ir.read_text())
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_guarded_threshold_loops_preserve_tags_and_zero_absent_words(self):
+        prefix = "input x: Int; input y: Int; input b: Bool; "
+        policy = prefix + "assume x <= y; observer r budget 129; allow r x; allow r y; allow r b;"
+        a = [41 * i + i % 17 for i in range(171)]
+        c = [(i * 71) % 239 for i in range(129)]
+        src = prefix + "let g = b && y >= 1; let z = if b { x } else { y }; "
+        src += "".join(f"reveal {k} <= z to r when g; " for k in a)
+        src += "".join(f"reveal z >= {k} to r when !g; " for k in c)
+        src += "reveal x to r when z >= 0; reveal z >= 0 to r;"
+        ir, _ = self.native_artifact(policy, src, "tags.ll", mode="llvm", rewrite=False)
+        text = ir.read_text()
+        self.assertIn("bands0:", text)
+        self.assertIn("bands171:", text)
+        self.assertIn("@cuts171 = private", text)
+        for rewrite in (False, True):
+            f, _ = self.kernel(policy, src, f"tags{rewrite}", rewrite=rewrite)
+            for k in a + c + [-(1 << 63), -1, (1 << 63) - 1]:
+                for b in (0, 1):
+                    x, y = max(-(1 << 63), k - 1), k
+                    g, z = b and y >= 1, x if b else y
+                    words = [w for cut in a for w in (g, g and z >= cut)]
+                    words.extend(w for cut in c for w in (not g, not g and z >= cut))
+                    words.extend((z >= 0, x if z >= 0 else 0, 1, z >= 0))
+                    self.assertEqual(f([x, y, b], 302, alias=True, offset=1), words)
+            f([3, 2, 1], 302, code=2, alias=True)
+            f([2, 3, 2], 302, code=2, alias=True)
+            f([2, 3, 1], 302, code=2, capacity=603, alias=True)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_native_periodic_runs_keep_direction_ties_and_scalar_tails(self):
         prefix = "input x: Int; input y: Int; "
         policy = prefix + "observer r budget 128; allow r x; allow r y;"

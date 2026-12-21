@@ -220,13 +220,15 @@ fn schedule(
     for &root in &policy.assumptions {
         first[numbers[root]] = 0;
     }
-    // The loop needs only its source. Reused comparisons and constants
+    // The loop needs its source and any presence guard. Reused comparisons and constants
     // are still scheduled wherever other consumers first need them.
     let mut pending = runs.iter().peekable();
     let mut i = 0;
     while i < plan.slots.len() {
         if let Some(run) = pending.next_if(|run| run.start == i) {
-            first[run.source] = first[run.source].min(i + 1);
+            for root in run.key.guard.into_iter().chain([run.key.source]) {
+                first[root] = first[root].min(i + 1);
+            }
             i = run.end;
         } else {
             let slot = plan.slots[i];
