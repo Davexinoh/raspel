@@ -13,7 +13,7 @@ node apps/reserve/server.mjs
 
 Open the printed loopback address. Use one tab. Set `RASPELC` to the full path to an alternative compiler or `RASPEL_Z3` to the solver path if necessary. Ctrl+C shuts down the demo and removes its temporary history.
 
-The initial example uses a synthetic $215 spending limit. The browser enables [an extra preservation rule](protect.rpl) by default. Click **Store**, **Partner** at $240, then **Match the store**. Open **View code** to inspect the exact sources used by the runtime.
+The initial example uses a synthetic $215 spending limit. The default [retention rule](protect.rpl) keeps at least 51 spending limits possible for the two shops together. Click **Store**, **Partner** at $240, then **Match the store**. Open **View code** to inspect the exact sources used by the runtime.
 
 | Action | Recipient receives | What the pair can infer |
 | --- | --- | --- |
@@ -38,18 +38,17 @@ On the domain of whole-dollar limits from $0 to $500, each question by itself di
 
 ## Protect the smallest group
 
-A one-bit budget by itself could still reveal an exact spending limit. Imagine that the partner offers $500. The answer yes singles out the one buyer limit of $500. The browser therefore appends this rule by default.
+A one-bit budget allows two outcomes, even when one outcome reveals the exact spending limit. A yes to a $500 offer identifies $500 as the only possible limit. Reserve adds this rule by default.
 
 ```raspel
-let near_edge = limit < 50 || limit > 450;
-preserve network near_edge;
+retain network 51 values of limit;
 ```
 
-Both values of `near_edge` must remain possible after every joint answer. For a single threshold $t$ from 1 to 500, the lower group must contain 50 and the upper group must contain 450 to include an interior value. This requires $51 \le t \le 450$. Both groups also include an edge value, either 0 or 500. Their sizes are $t$ and $501-t$, each at least 51. The one-bit budget excludes any later distinct threshold.
+For every possible history of answers shared by the shops, at least 51 distinct values of `limit` must remain consistent with that history. Raspel checks the rule before releasing an answer. It counts possible dollar amounts. It makes no claim about how many buyers have those limits or how likely each amount is.
 
-This argument depends on a contiguous whole-dollar domain, no prior knowledge and these threshold-only programs. It counts possible values, not people. It is not a general anonymity guarantee. The compiler checks the preservation constraint symbolically. The browser only explains its consequences.
+For a first offer of $t$ dollars, there are $t$ possible limits below the price and $501-t$ at or above it. Both counts must be at least 51, so the first offer can range from $51 through $450.
 
-Try a synthetic limit and store price of $500. The protected policy blocks the first question regardless of the actual limit. Start a fresh synthetic demonstration with the checkbox cleared to compare the one-bit policy alone. A yes now identifies the exact limit.
+Try a $500 limit, a $450 store price and a $500 partner price. Ask **Partner** first. The request is blocked, leaving all 501 possibilities. **Store** can still get a yes, leaving exactly 51 possibilities from $450 through $500. Repeating **Partner** leaves those 51 intact. Reset with the checkbox cleared and ask **Partner** first again to see what one bit alone can reveal.
 
 ## Write the decision once
 
@@ -65,7 +64,7 @@ reveal fits(limit, 180) to store;
 
 This is the complete [store program](store.ras). The function computes. The last line names the only observation. The policy gives names to facts with `let`, and grants them independently of the program. A guest cannot change its authority by renaming a variable.
 
-Use the compiler to preview the base one-bit policy without starting a server or providing a spending limit. The default offers also satisfy the optional preservation rule.
+Use the compiler to preview the base one-bit policy without starting a server or providing a spending limit. To include the retention rule, concatenate `rules.rpl` and `protect.rpl` in that order and pass the combined file to `preview`.
 
 ```sh
 cd apps/reserve

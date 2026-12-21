@@ -7,6 +7,12 @@ pub struct Gate {
     pub request: bool,
 }
 
+pub struct Minimum {
+    pub target: usize,
+    pub count: u32,
+    pub line: usize,
+}
+
 #[derive(Default)]
 pub struct Scope {
     pub name: String,
@@ -20,6 +26,7 @@ pub struct Scope {
     pub known: Vec<usize>,
     pub allowed: Vec<usize>,
     pub protected: Vec<(usize, usize)>, // (target register, policy line)
+    pub minimums: Vec<Minimum>,
     pub trace: Vec<usize>,
     pub gates: Vec<Gate>,
 }
@@ -264,6 +271,25 @@ pub fn parse(source: &str) -> Result<(Program, Policy)> {
                     parent,
                     budget,
                     ..Scope::default()
+                });
+            }
+            "retain" => {
+                let who = p.name()?;
+                let i = policy.index(&who.text).map_err(|e| who.error(&e))?;
+                let n = p.take();
+                let count = n
+                    .text
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&k| k > 0)
+                    .ok_or_else(|| n.error("expected a positive minimum up to 4294967295"))?;
+                p.expect("values")?;
+                p.expect("of")?;
+                let target = p.expr(&mut b, 0, 0)?.id;
+                policy.scopes[i].minimums.push(Minimum {
+                    target,
+                    count,
+                    line: op.line,
                 });
             }
             "allow" | "knows" | "preserve" => {

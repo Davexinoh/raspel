@@ -180,7 +180,9 @@ fn init(policy: &str, dir: &Path, math_int: bool) -> Result<bool> {
         steps: 0,
         retained: vec![],
     };
-    history.check(None, false)?;
+    if !history.check(None, false)?.0 {
+        return Ok(false);
+    }
     let _lock =
         storage::create(dir).map_err(|e| format!("session requires a new directory: {e}"))?;
     history.save(dir).map_err(|e| e.to_string())?;

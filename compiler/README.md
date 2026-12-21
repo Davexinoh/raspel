@@ -1,6 +1,6 @@
 # Raspel compiler
 
-[Reserve demo](../apps/reserve) · [Developer alpha](../docs/alpha.md) · [Native backend](../docs/native.md) · [Symbolic disclosure](../docs/symbolic.md) · [Type and effect calculus](../docs/type-effects.md) · [Source grammar](#grammar) · [Examples](../examples/symbolic)
+[Reserve demo](../apps/reserve) · [Wallet example](../examples/zcash) · [Minimum support](../docs/minimum-support.md) · [Developer alpha](../docs/alpha.md) · [Native backend](../docs/native.md) · [Symbolic disclosure](../docs/symbolic.md) · [Type and effect calculus](../docs/type-effects.md) · [Source grammar](#grammar) · [Examples](../examples/symbolic)
 
 The Rust compiler checks what each recipient can learn from a program's outputs. A separate policy defines the inputs, legal values, recipients, permitted facts and budgets. The same `.ras` source can also run against the finite reference model.
 
@@ -274,6 +274,7 @@ Each declaration ends with a semicolon. Define names before use. Policy expressi
 | `knows a x >= 18;` | Treat this fact as already known. |
 | `allow a x >= 21;` | Allow distinctions determined by this fact and other permissions. Without permissions, the trace must be determined by the baseline alone. |
 | `preserve a x >= 65;` | Keep every previously possible value of this expression possible after any trace. |
+| `retain a 51 values of x;` | Require at least 51 distinct values of the expression in every possible view, including initial knowledge. |
 | `coalition joint a b budget 1;` | Pool two declared observers' baselines and traces. Give the group its own `allow` and `preserve` rules. |
 
 The declarations in the table illustrate syntax independently. These three complete examples each fail for a different reason. Run them separately.
@@ -289,6 +290,14 @@ The declarations in the table illustrate syntax independently. These three compl
 3. Building and shift together determine a protected fact, even though each recipient alone can still imagine both values.
 
 Exit status 0 indicates success, 1 a policy counterexample and 2 an error or inconclusive result. Only a successful build installs a new executable. Existing output paths are never overwritten. A solver timeout, unsupported probability rule or unresolved budget above the [17-copy expansion limit](../docs/symbolic.md#3-a-k-bit-budget-is-a-cardinality-assertion) blocks the build.
+
+### Bound what must stay uncertain
+
+Use `retain SCOPE K values of EXPR;` with a positive 32-bit count. The compiler checks every final view of that observer, coalition or capability, including conditional presence and prior answers. It checks the initial view even when the scope receives nothing. The rule grants no authority. Runtime initialization with a retention contract checks the baseline through Z3 before creating a directory.
+
+The [integer interval checker](../docs/minimum-support.md) handles large counts for suitable signed-integer expressions. General quantified checks currently support up to 64 values. Inconclusive proofs fail closed. In a finite `.rsp` model, put `retain 3 values of tier` under the relevant observer or coalition.
+
+Run `./examples/zcash/demo.sh` after a release build to compare two wallet questions with the same transcript budget and very different minimums. All amounts are synthetic.
 
 ## Finite reference compiler
 

@@ -38,8 +38,8 @@ impl Backend {
 
 pub type Mail = BTreeMap<String, String>;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Value<'a> {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Value<'a> {
     Bool(bool),
     Int(i64),
     Text(&'a str),
@@ -68,7 +68,7 @@ impl<'a> Value<'a> {
     }
 }
 
-fn eval<'a>(inst: &'a Inst, regs: &[Value<'a>]) -> Result<Value<'a>> {
+pub(crate) fn eval<'a>(inst: &'a Inst, regs: &[Value<'a>]) -> Result<Value<'a>> {
     use Value::*;
     if let Some(raw) = inst.op.strip_prefix("const ") {
         return Value::parse(

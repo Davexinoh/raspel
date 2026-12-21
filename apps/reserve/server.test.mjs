@@ -127,7 +127,7 @@ test('the protected policy covers both possible answers, including the two bound
     for (const limit of [0, 500]) {
       const view = await call({ ...start, first: price, limit });
       assert.equal(view.protect, true);
-      assert.match(view.sources.rules, /preserve network near_edge/);
+      assert.match(view.sources.rules, /^retain network 51 values of limit;$/m);
       const result = (await call({ action: 'store' })).history[0];
       // Independent oracle for the number of legal limits on either side.
       const sizes = [0, 0];
@@ -138,4 +138,32 @@ test('the protected policy covers both possible answers, including the two bound
       if (!safe) assert.equal((await call({ action: 'partner' })).history[1].allowed, true);
     }
   }
+});
+
+test('published retention rule keeps the floor after a denial and a price match', async t => {
+  const call = await open(t);
+  const prices = { ...start, limit: 500, first: 450, second: 500 };
+  const base = await call({ ...prices, protect: false });
+  assert.doesNotMatch(base.sources.rules, /\bretain\b/);
+  assert.equal((await call({ action: 'partner' })).history[0].answer, true);
+
+  const view = await call(prices);
+  assert.ok(view.sources.rules.startsWith(base.sources.rules));
+  assert.equal(view.sources.rules.slice(base.sources.rules.length).trim(), 'retain network 51 values of limit;');
+  const limits = Array.from({ length: 501 }, (_, i) => i);
+  for (const [action, answer, count] of [
+    ['partner', null, 501],
+    ['store', true, 51],
+    ['partner', null, 51],
+    ['match', true, 51],
+  ]) {
+    const { history } = await call({ action });
+    assert.equal(history.at(-1).answer, answer);
+    assert.equal(history.at(-1).allowed, answer !== null);
+    // Independently recover the possible limits from committed answers only.
+    const remaining = limits.filter(value =>
+      history.every(row => !row.allowed || (value >= row.price) === row.answer));
+    assert.equal(remaining.length, count);
+  }
+  assert.equal((await call()).sources.rules, view.sources.rules);
 });

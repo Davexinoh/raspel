@@ -1,0 +1,2 @@
+input available: Int;
+reveal available >= 200000000 to booking via quote;

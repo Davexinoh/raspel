@@ -1,4 +1,2 @@
 
-# Keep both an edge and an interior value possible after every answer.
-let near_edge = limit < 50 || limit > 450;
-preserve network near_edge;
+retain network 51 values of limit;

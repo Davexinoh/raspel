@@ -1,0 +1,60 @@
+# What can two apps learn from a wallet?
+
+A wallet could answer “does my spending allocation cover this?” with a Boolean. A second app might ask almost the same question at a slightly higher price. If the apps share their answers they can sometimes infer a narrow range for the private amount.
+
+This local demo models the **application replies** of a wallet using ZEC. [Zcash shielding](https://z.cash/learn/what-is-the-difference-between-shielded-and-transparent-zcash/) concerns information visible from transactions. The questions here happen outside the blockchain. The example needs no node, network connection, viewing key, private key or funds. It uses an invented spending allocation and makes no payment or proof of funds.
+
+## Try it
+
+From the repository root, with Rust and Z3 installed, run the following.
+
+```sh
+cargo build --release --locked --manifest-path compiler/Cargo.toml
+./examples/zcash/demo.sh
+```
+
+The host starts a temporary Rust runtime with one synthetic allocation of 1.1 ZEC. It grants only the named capability for each operation. After each denial the script compares the saved runtime snapshot byte for byte.
+
+| Question | Result | Reason |
+| --- | --- | --- |
+| Shop asks if 1 ZEC fits | Yes | The smaller possible group still has 100,000,000 values. |
+| Booking asks if 1.2 ZEC fits | Blocked | Combined answers would single out a group of 20,000,000 values. |
+| Booking asks if 2 ZEC fits | No | The smallest group has 100,000,000 values. A negative answer still counts. |
+| Shop asks for the raw amount | Blocked | Revealing the amount exceeds its authority. |
+
+The second request is blocked **even if the allocation is 3.5 ZEC**. Raspel checks every outcome before committing a release. The live runtime never tells the caller which group would have contained the actual allocation on a denial.
+
+## Inspect the policy
+
+The [wallet contract](wallet.rpl) uses the [ZEC base unit](https://docs.rs/zingolabs-zewif/latest/zingolabs_zewif/struct.Amount.html) of 100,000,000 zatoshis per ZEC. The domain has 500,000,001 possible values from 0 through 5 ZEC inclusive. The prices, domain and floor are illustrative choices.
+
+```raspel
+coalition apps shop booking budget 2;
+allow apps covers_order;
+allow apps covers_upgrade;
+allow apps covers_deposit;
+retain apps 50000000 values of available;
+```
+
+Each observer and capability has an additional individual contract. The shop cannot ask the booking question. The two-bit group budget permits four transcripts. Both pairs of thresholds produce just three. The lower bound on remaining possibilities is what distinguishes them.
+
+| Public cuts in ZEC | Possible group sizes in zatoshis | Minimum |
+| --- | --- | ---: |
+| 1 | 100,000,000 and 400,000,001 | 100,000,000 |
+| 1 and 1.2 | 100,000,000, 20,000,000 and 380,000,001 | 20,000,000 |
+| 1 and 2 | 100,000,000, 100,000,000 and 300,000,001 | 100,000,000 |
+
+To verify the sequence without providing any amount, run this from the repository root.
+
+```sh
+cd examples/zcash
+../../compiler/target/release/raspelc preview wallet.rpl order.ras upgrade.ras deposit.ras
+```
+
+Expect two allowed programs and one denial, with exit status 1. The denied program contributes nothing to the next check. The compiler counts intervals bounded by the prices. It does not enumerate half a billion balances.
+
+## Boundaries for a real wallet
+
+The [minimum support rule](../../docs/minimum-support.md) counts possible amounts within a declared domain. It cannot hide data already public on a chain, protect against timing and external priors, certify ownership, guarantee equal probabilities or guarantee transaction success. No wallet SDK or chain is connected. The host stores synthetic inputs and mail in plaintext.
+
+A real wallet integration needs a defined amount such as a policy-controlled spending allocation, stable identification of the apps that may combine observations, authenticated delivery, protected persistent storage and a model relating balances over time. Reinitializing on every transfer would forget past disclosures. A wallet can keep key handling and payment authorization separate from this decision interface.

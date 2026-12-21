@@ -461,6 +461,14 @@ fn init(
     if strict && !contract.requires_grants() {
         return Err("expected at least one capability in the runtime policy".into());
     }
+    // An absolute floor must already hold before the first operation.
+    // Check every possible baseline without reading a concrete input.
+    if contract.scopes.iter().any(|s| !s.minimums.is_empty())
+        && !super::symbolic::verify(&graph, &contract, false, false)?
+    {
+        eprintln!("DENIED | minimum not met at baseline");
+        return Ok(false);
+    }
     let routes = effects::bind(&contract, sockets)?;
     backend.probe()?;
     let inputs = io::read_to_string(io::stdin()).map_err(|_| "expected UTF-8 input")?;

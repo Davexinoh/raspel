@@ -56,7 +56,7 @@ In other words, $F$ is a function of $K$ on the domain. For any distribution on 
 
 - Two inputs agreeing on the baseline and permitted facts still have the same transcript.
 - The number of distinct transcripts within each baseline cell stays fixed.
-- The possible values of every protected target in each cell stay fixed.
+- The possible values of every protected target in each cell stay fixed. This preserves every [minimum support](minimum-support.md) guarantee too.
 - Each new request bit is itself determined by the requester's pre-operation view. That suffices even for the first request. No candidate answer supplies evidence for its own admission.
 
 Induction allows the proof representation to omit this step. The runtime still evaluates the new source, records all mail, advances the generation and invalidates outstanding approvals. No budget is refunded. A coalition's knowledge cannot stand in for a member's, and a parent capability's observations cannot stand in for a sibling's.

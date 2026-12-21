@@ -2,6 +2,7 @@
 //! Registers describe one execution. Only symbolic input values vary per copy.
 #[cfg(test)]
 mod history_tests;
+mod minimum;
 mod order;
 mod support;
 mod tuple;
@@ -690,6 +691,11 @@ impl Problem<'_> {
                 return Ok(false);
             }
         }
+        for rule in &s.minimums {
+            if !self.retain(s, rule)? {
+                return Ok(false);
+            }
+        }
         report!(
             self,
             "PASS {} | releases={} | {} | protected={}",
@@ -732,6 +738,15 @@ pub fn verify(program: &Program, policy: &Policy, math_int: bool, verbose: bool)
     for (scope, unauthorized) in answers {
         if !problem.verify(scope, &values, unauthorized)? {
             return Ok(false);
+        }
+    }
+    // A nontrivial floor can fail even at baseline, including for an
+    // idle observer whose view contains no release in this program.
+    for scope in policy.scopes.iter().filter(|s| s.trace.is_empty()) {
+        for rule in &scope.minimums {
+            if !problem.retain(scope, rule)? {
+                return Ok(false);
+            }
         }
     }
     report!(

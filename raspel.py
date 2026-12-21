@@ -23,6 +23,7 @@ class Scope:
     allow: list = field(default_factory=list)
     preserve: list = field(default_factory=list)
     limits: dict = field(default_factory=dict)
+    retain: list = field(default_factory=list)
 
 
 def parse_model(source):
@@ -47,6 +48,14 @@ def parse_model(source):
                 and all(v in views for v in args)):
             getattr(current, op).extend(args)
             continue
+        if current and op == "retain":
+            if (len(args) == 4 and args[1:3] == ["values", "of"] and args[3] in views
+                    and args[0].isascii() and args[0].isdigit()):
+                digits = args[0].lstrip("0")
+                if 1 <= len(digits) <= 10 and int(digits) <= 0xFFFFFFFF:
+                    current.retain.append((int(digits), args[3]))
+                    continue
+            raise ValueError(f"line {line} expected retain <positive u32> values of <view>")
         if current and op == "max_lift" and len(args) == 2:
             target, bound = args
             if weights is None:
@@ -88,11 +97,35 @@ class Model:
             s.name: pool((0,) * len(self.worlds), (self.views[v] for v in s.knows))
             for s in self.scopes.values() if not s.members
         }
+        # An impossible baseline cannot be repaired by a later disclosure.
+        # Reject it before any persistent session is created.
+        for scope in self.scopes.values():
+            if scope.retain:
+                base = self.pooled(scope, self.initial)
+                for error in self._retention_errors(scope, base, base):
+                    raise ValueError(f"{scope.name} baseline: {error}")
 
     def pooled(self, scope, state):
         if not scope.members:
             return state[scope.name]
         return pool((0,) * len(self.worlds), (state[m] for m in scope.members))
+
+    def _retention_errors(self, scope, base, history):
+        if not scope.retain:
+            return
+        cells = join(base, history)
+        for minimum, target in scope.retain:
+            # A label contributes once per reachable cell, regardless of how
+            # many worlds or how much probability mass carry it.
+            labels = {}
+            for cell, value in zip(cells, self.views[target]):
+                labels.setdefault(cell, set()).add(value)
+            for i, cell in enumerate(cells):
+                count = len(labels[cell])
+                if count < minimum:
+                    yield (f"retain {minimum} values of {target} failed: "
+                           f"at {self.worlds[i]}, distinct values remaining: {count}")
+                    break
 
     def evaluate(self, state, event=None):
         """Return the proposed partition map or the original on any denial."""
@@ -129,6 +162,7 @@ class Model:
                 errors.append(f"policy forbids separating {self.worlds[i]} and {self.worlds[j]}")
             if (count - 1).bit_length() > scope.budget:
                 errors.append(f"budget exceeded ({count} transcripts)")
+            errors.extend(self._retention_errors(scope, base, new))
             for v in scope.preserve:
                 loss = eliminated(base, new, self.views[v])
                 if loss:

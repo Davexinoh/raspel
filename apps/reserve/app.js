@@ -42,22 +42,31 @@ function draw(lo, hi) {
   }
 }
 
+// Each distinct threshold splits the possible joint answers into dollar ranges.
+function smallestGroup(used, price) {
+  const cuts = [...new Set(used.map(row => row.price).concat(price))].sort((a, b) => a - b);
+  let lower = 0, smallest = 501;
+  for (const cut of cuts) {
+    smallest = Math.min(smallest, cut - lower);
+    lower = cut;
+  }
+  return Math.min(smallest, 501 - lower);
+}
+
 function explain(last, used, lo, hi) {
   const notice = $('#notice');
   const summary = $('.caption');
+  const smallest = last && !last.allowed && session.protect ? smallestGroup(used, last.price) : null;
   summary.classList.toggle('no', Boolean(last && !last.allowed));
   summary.textContent = !last ? 'Both shops share one bit of disclosure.' :
     (last.allowed ? (last.answer ? 'Allowed · Yes, it fits' : 'Allowed · No, over limit') : 'Blocked · No answer sent');
   notice.classList.toggle('blocked', Boolean(last && !last.allowed));
   if (!last) {
     notice.textContent = 'Start with the store, then try the partner’s alternative. Watch what the two shops could learn together.';
-  } else if (!last.allowed && session.protect && Math.min(last.price, 501-last.price) < 51) {
-    // This explanation follows from the two public bin sizes, regardless
-    // of which one would have contained the actual buyer.
-    const smallest = Math.min(last.price, 501-last.price);
-    notice.textContent = 'Blocked. One possible answer to this offer would leave ' +
+  } else if (smallest !== null && smallest < 51) {
+    notice.textContent = 'Blocked. One possible outcome would leave the shops with ' +
       (smallest === 1 ? 'just one exact limit' : 'only ' + smallest + ' possible limits') +
-      '. The policy protects both outcomes, so the shops get no answer.';
+      '. Raspel requires at least 51 possibilities after every answer.';
   } else if (!last.allowed) {
     const [a,b] = [session.first, session.second].sort((x,y) => x-y);
     const band = (start, end) => start === end ? '$' + start : '$' + start + '–$' + end;
@@ -169,7 +178,7 @@ function showFile(key) {
   for (const b of all('[data-file]')) b.setAttribute('aria-pressed', String(b.dataset.file === key));
   const code = $('#listing');
   code.replaceChildren();
-  session.sources[key].split(/\b(input|fn|assume|let|allow|preserve|observer|coalition|budget|reveal|to|Int|Bool)\b/)
+  session.sources[key].split(/\b(input|fn|assume|let|allow|retain|values|of|observer|coalition|budget|reveal|to|Int|Bool)\b/)
     .forEach((text, i) => code.append(i % 2 ? element('b', text) : document.createTextNode(text)));
 }
 $('#source').onclick = () => {

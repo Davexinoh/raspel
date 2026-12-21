@@ -1,0 +1,26 @@
+# A synthetic, fixed spending allocation from 0 through 5 ZEC in zatoshis.
+input available: Int;
+assume available >= 0 && available <= 500000000;
+
+let covers_order = available >= 100000000;
+let covers_upgrade = available >= 120000000;
+let covers_deposit = available >= 200000000;
+
+observer shop budget 1;
+allow shop covers_order;
+observer booking budget 1;
+allow booking covers_upgrade;
+allow booking covers_deposit;
+
+# Three transcripts fit within two bits. We also constrain the smallest group.
+coalition apps shop booking budget 2;
+allow apps covers_order;
+allow apps covers_upgrade;
+allow apps covers_deposit;
+retain apps 50000000 values of available;
+
+capability checkout to shop budget 1;
+allow checkout covers_order;
+capability quote to booking budget 1;
+allow quote covers_upgrade;
+allow quote covers_deposit;

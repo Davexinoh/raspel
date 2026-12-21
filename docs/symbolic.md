@@ -172,6 +172,10 @@ For example, consider public mode `g` and assumptions `x >= 0 || g` and `secret 
 
 **Example.** Let the team predicate be `north == day`. Seeing only the building still permits either team by varying the shift. Seeing only the shift has the symmetric property. Pooling the two fixes the predicate. The coalition can pass the authority and numeric budget tests while failing preservation.
 
+### Minimum remaining support
+
+The [retain rule](minimum-support.md) requires a lower bound on the number of distinct target values per reachable view. A prefix cell contains all the worlds of each of its refinements, so a lower bound on the final support holds on every prefix too. A constant baseline need not be assumed. The checker includes observer knowledge when forming cells.
+
 ## 5. Why one final trace suffices
 
 Earlier traces are projections of the final trace in this fragment. If the final trace is a function of permitted data, every prefix is too. Projection can only merge output classes, so no prefix has larger width. Any z matching a final trace also matches each prefix. Thus final acceptance implies acceptance at every prefix, provided permissions, worlds, baselines and recipient identities are fixed.
