@@ -483,6 +483,36 @@ class Symbolic(unittest.TestCase):
         self.assertEqual(failed.returncode, 2)
         self.assertEqual(ir.read_bytes(), saved)
 
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_shared_decision_rewrites_every_use_together(self):
+        example = ROOT / "examples/native"
+        policy = (example / "clearance.rpl").read_text()
+        src = (example / "clearance.ras").read_text()
+        repeated = src + "reveal clears to auction; " * 63
+        ir, summary = self.native_artifact(policy, repeated, "shared.ll", mode="llvm")
+        self.assertIn("live_before=16 live_after=8 queries=3 rewrites=64", summary)
+        self.assertNotIn("%r2 = load", ir.read_text())
+        for opt in (True, False):
+            f, _ = self.kernel(policy, repeated, "shared" + str(opt), opt)
+            for bid, reserve in [(0, 1), (4, 4), (10, 1)]:
+                for pivot in [-(1 << 63), 5, (1 << 63) - 1]:
+                    self.assertEqual(f([bid, reserve, pivot], 64), [1, bid >= reserve] * 64)
+            f([-1, 1, 0], 64, code=2)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_shared_presence_preserves_distinct_payloads(self):
+        prefix = "input x: Bool; input y: Bool; "
+        rules = prefix + "observer r budget 2; allow r x; allow r y;"
+        # The original masked payloads still depend on g. A proposed tag
+        # substitution may be rolled back without reverting other fields.
+        src = prefix + ("let g = !!x; reveal y to r when g; reveal !y to r when g; "
+                        "reveal g to r; reveal g to r;")
+        for opt in (True, False):
+            f, _ = self.kernel(rules, src, "presence" + str(opt), opt)
+            for x in (0, 1):
+                for y in (0, 1):
+                    self.assertEqual(f([x, y], 4), [x, x*y, x, x*(1-y), 1, x, 1, x])
+
     def test_native_policy_checks_precede_any_artifact(self):
         for mode in ("llvm", "object", "build"):
             self.native_artifact("input x: Bool; observer r budget 0;",

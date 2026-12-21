@@ -80,6 +80,8 @@ The compiler can write $v'$ directly because it already has the correct padding 
 
 The compiler considers up to 16 candidates per root from the recipient's allowed facts, known views and earlier computed roots, plus Boolean constants. It batches at most 64 typed equality queries with a 250 ms solver timeout per optional query. The budget constrains search, so some profitable rewrites can be missed. No assumptions or intermediate graph definitions are rewritten. Each candidate is checked against the original graph.
 
+Repeated uses of the same register for the same recipient, role (presence or payload) and guard share one candidate search. The planner evaluates the cost of replacing those uses together. Otherwise even a profitable substitution can appear too expensive because every remaining use keeps the old computation live. For example, issuing the auction decision 64 times still takes three candidate queries. All 64 output slots remain in order. Recomputing the same expression into separate registers is outside this grouping rule.
+
 The planner accepts a proven substitution only if it strictly reduces the total number of reachable SSA registers without introducing another live input. It recomputes reachability across all slots and assumptions so it counts shared dependencies once. The metric is a heuristic. It excludes ABI validation, output packaging and back-end instruction selection. Fewer registers can produce identical native code.
 
 The compiler reports `verify_us` for original admission, `plan_us` for slicing and optional proofs, and `codegen_us` for emission, tool invocation and installation. Compiler startup, parsing and linking the source graph contribute to elapsed build time outside those fields.

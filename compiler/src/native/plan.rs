@@ -6,6 +6,8 @@ use crate::{
     Inst, Program, Result, Ty,
 };
 
+use std::collections::HashMap;
+
 const MAX_QUERIES: usize = 64;
 const MAX_CANDIDATES: usize = 16;
 
@@ -83,61 +85,73 @@ impl Plan {
         let mut proposals = vec![];
         let mut targets = vec![];
         let mut earlier = vec![];
-        'slots: for (idx, release) in program.releases.iter().enumerate() {
+        // Visit shared roots in first-use order. Collect every use before
+        // applying the query cap, or a late slot can keep the old slice live.
+        let mut groups = Vec::new();
+        let mut indices = HashMap::new();
+        for (idx, release) in program.releases.iter().enumerate() {
+            for (original, is_tag, when) in release
+                .enabled
+                .into_iter()
+                .map(|id| (id, true, None))
+                .chain([(release.reg, false, release.enabled)])
+            {
+                let key = (release.receiver.as_str(), original, is_tag, when);
+                let group = *indices.entry(key).or_insert_with(|| {
+                    groups.push((key, Vec::new()));
+                    groups.len() - 1
+                });
+                groups[group].1.push(idx);
+            }
+        }
+        'slots: for (key, members) in &groups {
+            let (receiver, original, is_tag, when) = *key;
             let scope = policy
                 .scopes
                 .iter()
-                .find(|s| s.name == release.receiver)
+                .find(|s| s.name == receiver)
                 .ok_or("unbound native recipient")?;
-            let roots = release
-                .enabled
-                .into_iter()
-                .map(|id| (id, true))
-                .chain([(release.reg, false)]);
-            for (original, is_tag) in roots {
-                let inst = &program.code[original];
-                if inst.args.is_empty() {
+            let inst = &program.code[original];
+            if inst.args.is_empty() {
+                continue;
+            }
+            let candidates = scope
+                .allowed
+                .iter()
+                .chain(&scope.known)
+                .copied()
+                .chain(earlier.iter().rev().copied())
+                .take(MAX_CANDIDATES)
+                .chain(literals..literals + 2);
+            for replacement in candidates {
+                if proposals.len() == MAX_QUERIES {
+                    break 'slots;
+                }
+                if original == replacement || inst.ty != program.code[replacement].ty {
                     continue;
                 }
-                let candidates = scope
-                    .allowed
-                    .iter()
-                    .chain(&scope.known)
-                    .copied()
-                    .chain(earlier.iter().rev().copied())
-                    .take(MAX_CANDIDATES)
-                    .chain(literals..literals + 2);
-                for replacement in candidates {
-                    if proposals.len() == MAX_QUERIES {
-                        break 'slots;
-                    }
-                    if original == replacement || inst.ty != program.code[replacement].ty {
-                        continue;
-                    }
-                    let when = if is_tag { None } else { release.enabled };
-                    let check = proposals.len();
+                let check = proposals.len();
+                proposals.push(Rewrite {
+                    original,
+                    replacement,
+                    when,
+                });
+                // An unconditional equality also proves that the candidate
+                // is zero on absent worlds, even if that follows only from
+                // domain assumptions. Otherwise we must reapply the mask.
+                let full = if when.is_some() && proposals.len() < MAX_QUERIES {
                     proposals.push(Rewrite {
                         original,
                         replacement,
-                        when,
+                        when: None,
                     });
-                    // An unconditional equality also proves that the candidate
-                    // is zero on absent worlds, even if that follows only from
-                    // domain assumptions. Otherwise we must reapply the mask.
-                    let full = if when.is_some() && proposals.len() < MAX_QUERIES {
-                        proposals.push(Rewrite {
-                            original,
-                            replacement,
-                            when: None,
-                        });
-                        Some(check + 1)
-                    } else {
-                        None
-                    };
-                    targets.push((idx, is_tag, check, full));
-                }
-                earlier.push(original);
+                    Some(check + 1)
+                } else {
+                    None
+                };
+                targets.push((members, is_tag, check, full));
             }
+            earlier.push(original);
         }
 
         plan.queries = proposals.len();
@@ -145,18 +159,22 @@ impl Plan {
         let mut cost = plan.before;
         // Recompute the whole slice for each proven alternative to account
         // for shared work. Never introduce a previously unused input.
-        for (idx, is_tag, check, full) in targets {
+        for (members, is_tag, check, full) in targets {
             let proposal = &proposals[check];
             let exact = full.is_some_and(|i| proved[i]);
             if !proved[check] && !exact {
                 continue;
             }
-            let old = plan.slots[idx];
-            if is_tag {
-                plan.slots[idx].tag = Some(proposal.replacement);
-            } else {
-                plan.slots[idx].value = proposal.replacement;
-                plan.slots[idx].remask = proposal.when.is_some() && !exact;
+            // Only the targeted field is shared. A shared presence bit
+            // can guard different payloads, each with its own mask.
+            let old = plan.slots[members[0]];
+            for &idx in members {
+                if is_tag {
+                    plan.slots[idx].tag = Some(proposal.replacement);
+                } else {
+                    plan.slots[idx].value = proposal.replacement;
+                    plan.slots[idx].remask = proposal.when.is_some() && !exact;
+                }
             }
             let next = slice(program, policy, &plan.slots);
             let new_cost = count(&next);
@@ -164,7 +182,14 @@ impl Plan {
                 plan.live = next;
                 cost = new_cost;
             } else {
-                plan.slots[idx] = old;
+                for &idx in members {
+                    if is_tag {
+                        plan.slots[idx].tag = old.tag;
+                    } else {
+                        plan.slots[idx].value = old.value;
+                        plan.slots[idx].remask = old.remask;
+                    }
+                }
             }
         }
         plan.rewrites = plan
