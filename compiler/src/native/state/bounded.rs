@@ -1,5 +1,5 @@
 //! Floor(a*y/d) with a proven nonzero d and 0 <= a <= d. Inputs are
-//! r1..r3, the result replaces r1. Only caller-saved registers are touched.
+//! r1..r3, result in r0. Large divisors tail-call normalized division.
 use super::Code;
 
 const ADD: u8 = 0x0f;
@@ -12,18 +12,19 @@ const RSH: u8 = 0x77;
 const BITS: i32 = 21;
 
 pub(super) fn ratio(c: &mut Code) {
-    let big = c.fresh();
-    let done = c.fresh();
+    c.label("bounded_ratio");
     c.imm(4, 1 << (2 * BITS));
-    c.jump(0x3d, 3, 4, 0, &big); // unsigned d >= 2^42
+    c.jump(0x3d, 3, 4, 0, "unit_muldiv"); // unsigned d >= 2^42
 
+    c.label("small_ratio");
     // y = q*d + r. The whole part a*q <= d*q <= y fits one word.
     c.mov(0, 2);
     c.emit(DIV, 0, 3, 0, 0);
     c.emit(MUL, 0, 1, 0, 0);
     c.emit(REM, 2, 3, 0, 0);
 
-    // a = h*B + l for B = 2^21. Both h*r and l*r are below
+    c.label("ratio_tail");
+    // a = h*B + l for B = 2^21. Both h*r and l*r (even r=d) are below
     // B*d < 2^63. Split h*r = t*d + u to avoid forming a*r.
     c.mov(4, 1);
     c.emit(RSH, 4, 0, 0, BITS);
@@ -41,12 +42,6 @@ pub(super) fn ratio(c: &mut Code) {
     c.emit(DIV, 1, 3, 0, 0);
     c.emit(LSH, 5, 0, 0, BITS);
     c.emit(ADD, 1, 5, 0, 0);
-    c.emit(ADD, 1, 0, 0, 0);
-    c.jump(0x05, 0, 0, 0, &done);
-
-    c.label(&big);
-    c.call("unit_muldiv");
-
-    c.mov(1, 0);
-    c.label(&done);
+    c.emit(ADD, 0, 1, 0, 0);
+    c.emit(0x95, 0, 0, 0, 0);
 }

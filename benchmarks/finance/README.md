@@ -4,37 +4,37 @@ This local comparison uses the [Rootbit 3.5 range replay](https://github.com/SrM
 
 ## Local results
 
-Across all 14 operations, Raspel used **2.47% fewer compute units on average** on accepted calls in the published corpus. A second draw after freezing both ELFs measured **2.43% fewer**. Each operation contributes 10,000 calls per lane. The [challenge](https://github.com/SrMessiSOL/rootbit/blob/ec5fd4d5fce63b28d5b73841d6b2885266edd277/CHALLENGE.md) scores accepted calls by arithmetic mean. Failures have their own table entries.
+Across all 14 operations, Raspel used **6.62% fewer compute units on average** on accepted calls in the published corpus. A second draw after freezing both ELFs measured **6.61% fewer**. Each operation contributes 10,000 calls per lane. The [challenge](https://github.com/SrMessiSOL/rootbit/blob/ec5fd4d5fce63b28d5b73841d6b2885266edd277/CHALLENGE.md) scores accepted calls by arithmetic mean. Failures have their own table entries.
 
 | Corpus and lane | Raspel mean CU | Rootbit mean CU | Raspel P95 / max | Rootbit P95 / max | Raspel lower / tied / higher |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [Published inputs](paired.json), accepted | 136.505 | 139.963 | 341 / 539 | 359 / 616 | 58,932 / 4,166 / 76,902 |
-| Published inputs, rejected | 55.419 | 58.247 | 163 / 208 | 171 / 223 | 110,497 / 8,498 / 21,005 |
-| [Second draw](holdout.json), accepted | 136.351 | 139.753 | 341 / 523 | 359 / 591 | 58,770 / 4,168 / 77,062 |
-| Second draw, rejected | 55.383 | 58.254 | 163 / 208 | 172 / 223 | 110,762 / 8,374 / 20,864 |
+| [Published inputs](paired.json), accepted | 130.698 | 139.963 | 342 / 534 | 359 / 616 | 127,203 / 1,588 / 11,209 |
+| Published inputs, rejected | 54.865 | 58.247 | 158 / 211 | 171 / 223 | 120,158 / 1,540 / 18,302 |
+| [Second draw](holdout.json), accepted | 130.712 | 139.967 | 342 / 488 | 360 / 564 | 127,211 / 1,639 / 11,150 |
+| Second draw, rejected | 54.875 | 58.288 | 158 / 212 | 173 / 224 | 120,425 / 1,453 / 18,122 |
 
-Rootbit has the smaller binary, **8,392 bytes** against **9,248**. Its accepted-call mean is lower in eight operations. Raspel saves enough compute in the other six to lower the overall average, especially in liquidity removal and swaps. The largest remaining deficit is priority calculation.
+Raspel had a lower accepted-call mean on **14 of 14 operations** on both draws. The ELF measured **8,256 bytes** against **8,392** for Rootbit, a reduction of 136 bytes (1.62%). Individual calls vary. On the published inputs Rootbit used less compute on 11,209 accepted calls, and the two tied on 1,588.
 
 | Published accepted calls | Raspel CU | Rootbit CU | Raspel change |
 | --- | ---: | ---: | ---: |
-| 1. Wallet cap | 61.145 | 56.431 | +8.35% |
-| 2. Claim | 127.564 | 119.210 | +7.01% |
-| 3. Swap, input fee | 186.055 | 200.635 | -7.27% |
-| 4. Swap, output fee | 184.002 | 202.380 | -9.08% |
-| 5. Add liquidity | 345.565 | 360.148 | -4.05% |
-| 6. Remove liquidity | 163.724 | 190.351 | -13.99% |
-| 7. Bonding curve buy | 282.949 | 309.038 | -8.44% |
-| 8. Fee schedule | 150.819 | 154.227 | -2.21% |
-| 9. Vesting | 53.469 | 51.309 | +4.21% |
-| 10. Vault coverage | 54.000 | 50.000 | +8.00% |
-| 11. Rent | 61.707 | 59.744 | +3.29% |
-| 12. Compute budget | 73.164 | 66.163 | +10.58% |
-| 13. Priority | 107.500 | 87.000 | +23.56% |
-| 14. Block limits | 59.402 | 52.849 | +12.40% |
+| 1. Wallet cap | 54.842 | 56.431 | -2.82% |
+| 2. Claim | 116.337 | 119.210 | -2.41% |
+| 3. Swap, input fee | 182.958 | 200.635 | -8.81% |
+| 4. Swap, output fee | 181.944 | 202.380 | -10.10% |
+| 5. Add liquidity | 347.540 | 360.148 | -3.50% |
+| 6. Remove liquidity | 159.920 | 190.351 | -15.99% |
+| 7. Bonding curve buy | 280.823 | 309.038 | -9.13% |
+| 8. Fee schedule | 147.496 | 154.227 | -4.36% |
+| 9. Vesting | 50.126 | 51.309 | -2.31% |
+| 10. Vault coverage | 49.000 | 50.000 | -2.00% |
+| 11. Rent | 58.223 | 59.744 | -2.55% |
+| 12. Compute budget | 63.167 | 66.163 | -4.53% |
+| 13. Priority | 86.000 | 87.000 | -1.15% |
+| 14. Block limits | 51.402 | 52.849 | -2.74% |
 
 ### How the comparison works
 
-Both binaries contain every operation. The port arranges dispatch as a balanced tree, validates the outer selector bounds in the two extreme leaves, and initializes all six fields on every successful path. A swap checks its denominator through checked addition and division. Each zero-initialization needed only by particular arms stays in those arms. The data inputs are never used to identify test cases. See the [arithmetic and state semantics](../../docs/chain-targets.md) for the compiler optimizations.
+Both binaries contain every operation. The port checks the inexpensive vault operation first, branches through a selector tree, validates the outer selector bounds in the two extreme leaves, and initializes all six fields on every successful path. A swap checks its denominator through checked addition and division. Each zero-initialization needed only by particular arms stays in those arms. The data inputs are never used to identify test cases. See the [arithmetic and state semantics](../../docs/chain-targets.md) for the compiler optimizations.
 
 This is a local, independently run comparison with Rootbit 3.5 range. The second seed was generated by the local runner after reading both binaries and recording their digests. It uses the same distribution and oracle. It is neither a joint challenge submission nor an independent audit. Signed DeFi workloads with token CPIs are outside these results.
 
@@ -58,7 +58,7 @@ compiler/target/release/raspelc state build examples/finance/full.ras -o "$w/fin
 "$p" "$b/run.py" "$w" "$w/candidate"
 "$p" "$b/check_abi.py" "$w" "$w/finance.so" > "$w/candidate/abi.json"
 "$p" "$b/compare.py" "$w/control" "$w/candidate" > "$w/comparison.json"
-"$p" "$b/holdout.py" "$w" "$w/finance.so" "$w/second" --seed 6082456275364308935
+"$p" "$b/holdout.py" "$w" "$w/finance.so" "$w/second" --seed 2355215315485389665
 ```
 
 Use `--elf PATH` for a different candidate and `--sample 10` for a quick check of the first ten cases per selector per lane. The pairing script rejects partial runs. Each output directory contains uncompressed per-case CSVs, a summary with SHA-256 digests, and signed transaction checks. The comparison reports each operation separately as well as aggregate CU. A negative percentage indicates fewer mean compute units for Raspel. P95 is the nearest-rank 95th percentile.
@@ -78,13 +78,14 @@ Omit `--seed` for a new 64-bit draw. Each holdout keeps the build hashes, both i
 c=compiler/target/release/raspelc
 "$p" -B "$b/arithmetic.py" --samples 20000
 "$p" -B "$b/optimizer.py"
+"$p" -B "$b/fast_paths.py"
 "$c" state build examples/finance/deposit.ras -o "$w/deposit.so"
 "$p" -B "$b/transitions.py" "$w/deposit.so"
 "$c" state build examples/gloam/quota.ras -o "$w/quota.so"
 "$p" -B "$b/transitions.py" --quota "$w/quota.so"
 ```
 
-The arithmetic run checks 364,137 VM results against Python integers. The optimizer run compares 80 generated programs with the host evaluator over 1,440 calls. The two signed transaction suites check repeated updates, account authorization, stale requests and late failures. The [EVM instructions](../evm/README.md) replay this same corpus with the controller constraint enabled.
+The arithmetic run checks 364,137 VM results against Python integers. The optimizer run compares 80 generated programs with the host evaluator over 1,440 calls. The guarded arithmetic run checks 8,960 combinations of paired ratios, branching, saturation and explicit wraparound against Python integers. The two signed transaction suites check repeated updates, account authorization, stale requests and late failures. The [EVM instructions](../evm/finance/README.md) replay this same corpus with the controller constraint enabled.
 
 ## Scope
 

@@ -1,229 +1,229 @@
 {
   "python": "3.14.6",
   "solders": "0.29.0",
-  "accepted_seed": 6082456275364308935,
-  "rejected_seed": 6082456275364308936,
+  "accepted_seed": 2355215315485389665,
+  "rejected_seed": 2355215315485389666,
   "inputs": {
-    "full.csv": "b2101e738826fd737357fd7054f5bd98c332313fa11ad867320f84029fb04157",
-    "bad.csv": "c9156ad24930f6b052f58563a4a8f5daf187e4536321c7362d6aca27fcadf370"
+    "full.csv": "d41aabee770a5741bcd41d9d7f42a2514a3b979a10a2c4bbdc1127842d96be8b",
+    "bad.csv": "1edee04c59adf0dbf62a7a0f7b6b26f9fe381c3adb7ebb39e5391152ad2f9365"
   },
   "rootbit": {
     "elf_bytes": 8392,
     "elf_sha256": "d1e20ccedc37100b888cd8b567b6b022b22f544f9a7afd63a4cc52106335b88f",
     "raw_sha256": {
-      "accepted": "69c9464b986d4057c82c23ebf466ff83226876659a843037b6ca3d7fcd852b1c",
-      "rejected": "20ff6070a12a3f5c6fba919e44551f3d8e963b093c6fd39c3168d620b97afb26"
+      "accepted": "9db6a4876285598a4eda6674b9118fd05f170159e3dbac4116f8b0edfe04740e",
+      "rejected": "38f03c27dc356d344e54cd60836b6fe784d924aa4c16abfae15cf4f0a8848b7d"
     }
   },
   "raspel": {
-    "elf_bytes": 9248,
-    "elf_sha256": "a5307ef7358d6dfeeec36ba1af215ee356dc4dc0fade65dc57dd90bfa1f06607",
+    "elf_bytes": 8256,
+    "elf_sha256": "7f9692a73a9232f3bdfe1a0e53033f6bfea39da848df3cb0d0375de882ecd216",
     "raw_sha256": {
-      "accepted": "f1f3a24d3f1194b4e87f780567318828b7081e4884df7eaac9b57701c0591643",
-      "rejected": "66936ab112f5935f9c88441bf781ab3ad9f46d1ee9d0a28a98d3bf2d30f9600f"
+      "accepted": "7938e60a49fc23fc9193a019424b6a5dfe357be02a164e00bd0e4bea5d24fa67",
+      "rejected": "336b68faafe190f95645baf4f5a527750bbfccb4b1aca077d33d7f3a425d076a"
     }
   },
   "accepted": {
     "aggregate": {
       "rootbit": {
         "cases": 140000,
-        "total": 19565480,
-        "mean": 139.75342857142857,
-        "p95": 359,
-        "maximum": 591
+        "total": 19595388,
+        "mean": 139.96705714285713,
+        "p95": 360,
+        "maximum": 564
       },
       "raspel": {
         "cases": 140000,
-        "total": 19089092,
-        "mean": 136.35065714285713,
-        "p95": 341,
-        "maximum": 523
+        "total": 18299684,
+        "mean": 130.71202857142856,
+        "p95": 342,
+        "maximum": 488
       },
-      "raspel_lower": 58770,
-      "equal": 4168,
-      "raspel_higher": 77062,
-      "raspel_mean_cu_change_percent": -2.434839
+      "raspel_lower": 127211,
+      "equal": 1639,
+      "raspel_higher": 11150,
+      "raspel_mean_cu_change_percent": -6.612291
     },
     "operations": {
       "1": {
         "rootbit": {
           "cases": 10000,
-          "total": 564297,
-          "mean": 56.4297,
+          "total": 564025,
+          "mean": 56.4025,
           "p95": 59,
           "maximum": 59
         },
         "raspel": {
           "cases": 10000,
-          "total": 611394,
-          "mean": 61.1394,
-          "p95": 64,
-          "maximum": 64
+          "total": 548227,
+          "mean": 54.8227,
+          "p95": 56,
+          "maximum": 56
         },
-        "raspel_lower": 0,
+        "raspel_lower": 10000,
         "equal": 0,
-        "raspel_higher": 10000,
-        "raspel_mean_cu_change_percent": 8.346137
+        "raspel_higher": 0,
+        "raspel_mean_cu_change_percent": -2.80094
       },
       "2": {
         "rootbit": {
           "cases": 10000,
-          "total": 1191059,
-          "mean": 119.1059,
+          "total": 1191440,
+          "mean": 119.144,
           "p95": 169,
           "maximum": 185
         },
         "raspel": {
           "cases": 10000,
-          "total": 1275679,
-          "mean": 127.5679,
-          "p95": 169,
-          "maximum": 182
+          "total": 1162510,
+          "mean": 116.251,
+          "p95": 159,
+          "maximum": 170
         },
-        "raspel_lower": 329,
-        "equal": 752,
-        "raspel_higher": 8919,
-        "raspel_mean_cu_change_percent": 7.104602
+        "raspel_lower": 7526,
+        "equal": 0,
+        "raspel_higher": 2474,
+        "raspel_mean_cu_change_percent": -2.428154
       },
       "3": {
         "rootbit": {
           "cases": 10000,
-          "total": 2005453,
-          "mean": 200.5453,
+          "total": 2006255,
+          "mean": 200.6255,
           "p95": 211,
-          "maximum": 218
+          "maximum": 217
         },
         "raspel": {
           "cases": 10000,
-          "total": 1859818,
-          "mean": 185.9818,
-          "p95": 191,
-          "maximum": 197
-        },
-        "raspel_lower": 9999,
-        "equal": 0,
-        "raspel_higher": 1,
-        "raspel_mean_cu_change_percent": -7.26195
-      },
-      "4": {
-        "rootbit": {
-          "cases": 10000,
-          "total": 2023940,
-          "mean": 202.394,
-          "p95": 213,
-          "maximum": 219
-        },
-        "raspel": {
-          "cases": 10000,
-          "total": 1840601,
-          "mean": 184.0601,
-          "p95": 189,
-          "maximum": 195
+          "total": 1829805,
+          "mean": 182.9805,
+          "p95": 187,
+          "maximum": 192
         },
         "raspel_lower": 10000,
         "equal": 0,
         "raspel_higher": 0,
-        "raspel_mean_cu_change_percent": -9.05852
+        "raspel_mean_cu_change_percent": -8.794994
+      },
+      "4": {
+        "rootbit": {
+          "cases": 10000,
+          "total": 2024189,
+          "mean": 202.4189,
+          "p95": 213,
+          "maximum": 220
+        },
+        "raspel": {
+          "cases": 10000,
+          "total": 1819695,
+          "mean": 181.9695,
+          "p95": 186,
+          "maximum": 193
+        },
+        "raspel_lower": 10000,
+        "equal": 0,
+        "raspel_higher": 0,
+        "raspel_mean_cu_change_percent": -10.102515
       },
       "5": {
         "rootbit": {
           "cases": 10000,
-          "total": 3598074,
-          "mean": 359.8074,
+          "total": 3605845,
+          "mean": 360.5845,
           "p95": 384,
           "maximum": 410
         },
         "raspel": {
           "cases": 10000,
-          "total": 3451971,
-          "mean": 345.1971,
-          "p95": 370,
+          "total": 3480022,
+          "mean": 348.0022,
+          "p95": 372,
           "maximum": 394
         },
         "raspel_lower": 10000,
         "equal": 0,
         "raspel_higher": 0,
-        "raspel_mean_cu_change_percent": -4.060589
+        "raspel_mean_cu_change_percent": -3.489418
       },
       "6": {
         "rootbit": {
           "cases": 10000,
-          "total": 1901449,
-          "mean": 190.1449,
+          "total": 1902390,
+          "mean": 190.239,
           "p95": 204,
           "maximum": 216
         },
         "raspel": {
           "cases": 10000,
-          "total": 1637722,
-          "mean": 163.7722,
-          "p95": 174,
-          "maximum": 183
+          "total": 1598343,
+          "mean": 159.8343,
+          "p95": 170,
+          "maximum": 182
         },
         "raspel_lower": 10000,
         "equal": 0,
         "raspel_higher": 0,
-        "raspel_mean_cu_change_percent": -13.869791
+        "raspel_mean_cu_change_percent": -15.98237
       },
       "7": {
         "rootbit": {
           "cases": 10000,
-          "total": 3089788,
-          "mean": 308.9788,
+          "total": 3090526,
+          "mean": 309.0526,
           "p95": 314,
           "maximum": 315
         },
         "raspel": {
           "cases": 10000,
-          "total": 2828827,
-          "mean": 282.8827,
-          "p95": 287,
-          "maximum": 288
+          "total": 2808296,
+          "mean": 280.8296,
+          "p95": 285,
+          "maximum": 286
         },
         "raspel_lower": 10000,
         "equal": 0,
         "raspel_higher": 0,
-        "raspel_mean_cu_change_percent": -8.445919
+        "raspel_mean_cu_change_percent": -9.132102
       },
       "8": {
         "rootbit": {
           "cases": 10000,
-          "total": 1521097,
-          "mean": 152.1097,
+          "total": 1541069,
+          "mean": 154.1069,
           "p95": 355,
-          "maximum": 591
+          "maximum": 564
         },
         "raspel": {
           "cases": 10000,
-          "total": 1490190,
-          "mean": 149.019,
-          "p95": 331,
-          "maximum": 523
+          "total": 1474779,
+          "mean": 147.4779,
+          "p95": 324,
+          "maximum": 488
         },
-        "raspel_lower": 5650,
-        "equal": 0,
-        "raspel_higher": 4350,
-        "raspel_mean_cu_change_percent": -2.031889
+        "raspel_lower": 6440,
+        "equal": 278,
+        "raspel_higher": 3282,
+        "raspel_mean_cu_change_percent": -4.30156
       },
       "9": {
         "rootbit": {
           "cases": 10000,
-          "total": 513311,
-          "mean": 51.3311,
+          "total": 512486,
+          "mean": 51.2486,
           "p95": 56,
           "maximum": 56
         },
         "raspel": {
           "cases": 10000,
-          "total": 535608,
-          "mean": 53.5608,
-          "p95": 62,
-          "maximum": 62
+          "total": 500409,
+          "mean": 50.0409,
+          "p95": 56,
+          "maximum": 56
         },
-        "raspel_lower": 2792,
-        "equal": 2399,
-        "raspel_higher": 4809,
-        "raspel_mean_cu_change_percent": 4.34376
+        "raspel_lower": 5311,
+        "equal": 35,
+        "raspel_higher": 4654,
+        "raspel_mean_cu_change_percent": -2.356552
       },
       "10": {
         "rootbit": {
@@ -235,55 +235,55 @@
         },
         "raspel": {
           "cases": 10000,
-          "total": 540000,
-          "mean": 54,
-          "p95": 54,
-          "maximum": 54
+          "total": 490000,
+          "mean": 49,
+          "p95": 49,
+          "maximum": 49
         },
-        "raspel_lower": 0,
+        "raspel_lower": 10000,
         "equal": 0,
-        "raspel_higher": 10000,
-        "raspel_mean_cu_change_percent": 8.0
+        "raspel_higher": 0,
+        "raspel_mean_cu_change_percent": -2.0
       },
       "11": {
         "rootbit": {
           "cases": 10000,
-          "total": 597370,
-          "mean": 59.737,
+          "total": 597440,
+          "mean": 59.744,
           "p95": 60,
           "maximum": 62
         },
         "raspel": {
           "cases": 10000,
-          "total": 617072,
-          "mean": 61.7072,
-          "p95": 68,
-          "maximum": 69
+          "total": 582312,
+          "mean": 58.2312,
+          "p95": 61,
+          "maximum": 62
         },
-        "raspel_lower": 0,
-        "equal": 1017,
-        "raspel_higher": 8983,
-        "raspel_mean_cu_change_percent": 3.298123
+        "raspel_lower": 7934,
+        "equal": 1326,
+        "raspel_higher": 740,
+        "raspel_mean_cu_change_percent": -2.532137
       },
       "12": {
         "rootbit": {
           "cases": 10000,
-          "total": 661081,
-          "mean": 66.1081,
+          "total": 661113,
+          "mean": 66.1113,
           "p95": 72,
           "maximum": 73
         },
         "raspel": {
           "cases": 10000,
-          "total": 731138,
-          "mean": 73.1138,
-          "p95": 81,
-          "maximum": 82
+          "total": 631191,
+          "mean": 63.1191,
+          "p95": 68,
+          "maximum": 69
         },
-        "raspel_lower": 0,
+        "raspel_lower": 10000,
         "equal": 0,
-        "raspel_higher": 10000,
-        "raspel_mean_cu_change_percent": 10.59734
+        "raspel_higher": 0,
+        "raspel_mean_cu_change_percent": -4.526004
       },
       "13": {
         "rootbit": {
@@ -295,35 +295,35 @@
         },
         "raspel": {
           "cases": 10000,
-          "total": 1075000,
-          "mean": 107.5,
-          "p95": 109,
-          "maximum": 109
+          "total": 860000,
+          "mean": 86,
+          "p95": 87,
+          "maximum": 87
         },
-        "raspel_lower": 0,
+        "raspel_lower": 10000,
         "equal": 0,
-        "raspel_higher": 10000,
-        "raspel_mean_cu_change_percent": 23.563218
+        "raspel_higher": 0,
+        "raspel_mean_cu_change_percent": -1.149425
       },
       "14": {
         "rootbit": {
           "cases": 10000,
-          "total": 528561,
-          "mean": 52.8561,
+          "total": 528610,
+          "mean": 52.861,
           "p95": 55,
           "maximum": 55
         },
         "raspel": {
           "cases": 10000,
-          "total": 594072,
-          "mean": 59.4072,
-          "p95": 61,
-          "maximum": 61
+          "total": 514095,
+          "mean": 51.4095,
+          "p95": 53,
+          "maximum": 53
         },
-        "raspel_lower": 0,
+        "raspel_lower": 10000,
         "equal": 0,
-        "raspel_higher": 10000,
-        "raspel_mean_cu_change_percent": 12.394218
+        "raspel_higher": 0,
+        "raspel_mean_cu_change_percent": -2.745881
       }
     }
   },
@@ -331,303 +331,303 @@
     "aggregate": {
       "rootbit": {
         "cases": 140000,
-        "total": 8155616,
-        "mean": 58.2544,
-        "p95": 172,
-        "maximum": 223
+        "total": 8160362,
+        "mean": 58.2883,
+        "p95": 173,
+        "maximum": 224
       },
       "raspel": {
         "cases": 140000,
-        "total": 7753616,
-        "mean": 55.38297142857143,
-        "p95": 163,
-        "maximum": 208
+        "total": 7682444,
+        "mean": 54.8746,
+        "p95": 158,
+        "maximum": 212
       },
-      "raspel_lower": 110762,
-      "equal": 8374,
-      "raspel_higher": 20864,
-      "raspel_mean_cu_change_percent": -4.929119
+      "raspel_lower": 120425,
+      "equal": 1453,
+      "raspel_higher": 18122,
+      "raspel_mean_cu_change_percent": -5.856578
     },
     "operations": {
       "1": {
         "rootbit": {
           "cases": 10000,
-          "total": 403284,
-          "mean": 40.3284,
+          "total": 403264,
+          "mean": 40.3264,
           "p95": 41,
           "maximum": 41
         },
         "raspel": {
           "cases": 10000,
-          "total": 360586,
-          "mean": 36.0586,
-          "p95": 37,
-          "maximum": 37
+          "total": 350550,
+          "mean": 35.055,
+          "p95": 36,
+          "maximum": 36
         },
         "raspel_lower": 10000,
         "equal": 0,
         "raspel_higher": 0,
-        "raspel_mean_cu_change_percent": -10.587576
+        "raspel_mean_cu_change_percent": -13.071834
       },
       "2": {
         "rootbit": {
           "cases": 10000,
-          "total": 412069,
-          "mean": 41.2069,
+          "total": 412077,
+          "mean": 41.2077,
           "p95": 42,
           "maximum": 42
         },
         "raspel": {
           "cases": 10000,
-          "total": 364138,
-          "mean": 36.4138,
-          "p95": 38,
-          "maximum": 38
+          "total": 374154,
+          "mean": 37.4154,
+          "p95": 39,
+          "maximum": 39
         },
         "raspel_lower": 10000,
         "equal": 0,
         "raspel_higher": 0,
-        "raspel_mean_cu_change_percent": -11.63179
+        "raspel_mean_cu_change_percent": -9.202892
       },
       "3": {
         "rootbit": {
           "cases": 10000,
-          "total": 805327,
-          "mean": 80.5327,
+          "total": 812038,
+          "mean": 81.2038,
           "p95": 196,
-          "maximum": 206
+          "maximum": 207
         },
         "raspel": {
           "cases": 10000,
-          "total": 733522,
-          "mean": 73.3522,
-          "p95": 174,
-          "maximum": 190
+          "total": 738365,
+          "mean": 73.8365,
+          "p95": 172,
+          "maximum": 186
         },
-        "raspel_lower": 9455,
+        "raspel_lower": 9815,
         "equal": 0,
-        "raspel_higher": 545,
-        "raspel_mean_cu_change_percent": -8.916254
+        "raspel_higher": 185,
+        "raspel_mean_cu_change_percent": -9.072605
       },
       "4": {
         "rootbit": {
           "cases": 10000,
-          "total": 709020,
-          "mean": 70.902,
+          "total": 699881,
+          "mean": 69.9881,
           "p95": 150,
-          "maximum": 160
+          "maximum": 162
         },
         "raspel": {
           "cases": 10000,
-          "total": 644155,
-          "mean": 64.4155,
-          "p95": 140,
-          "maximum": 146
+          "total": 636516,
+          "mean": 63.6516,
+          "p95": 143,
+          "maximum": 143
         },
-        "raspel_lower": 9040,
-        "equal": 165,
-        "raspel_higher": 795,
-        "raspel_mean_cu_change_percent": -9.148543
+        "raspel_lower": 9041,
+        "equal": 129,
+        "raspel_higher": 830,
+        "raspel_mean_cu_change_percent": -9.053682
       },
       "5": {
         "rootbit": {
           "cases": 10000,
-          "total": 1433451,
-          "mean": 143.3451,
+          "total": 1437074,
+          "mean": 143.7074,
           "p95": 208,
-          "maximum": 223
+          "maximum": 224
         },
         "raspel": {
           "cases": 10000,
-          "total": 1313773,
-          "mean": 131.3773,
-          "p95": 196,
-          "maximum": 208
+          "total": 1347014,
+          "mean": 134.7014,
+          "p95": 199,
+          "maximum": 212
         },
         "raspel_lower": 10000,
         "equal": 0,
         "raspel_higher": 0,
-        "raspel_mean_cu_change_percent": -8.348943
+        "raspel_mean_cu_change_percent": -6.266901
       },
       "6": {
         "rootbit": {
           "cases": 10000,
-          "total": 978891,
-          "mean": 97.8891,
+          "total": 983241,
+          "mean": 98.3241,
           "p95": 198,
-          "maximum": 214
+          "maximum": 213
         },
         "raspel": {
           "cases": 10000,
-          "total": 1081573,
-          "mean": 108.1573,
-          "p95": 167,
-          "maximum": 178
+          "total": 1064160,
+          "mean": 106.416,
+          "p95": 162,
+          "maximum": 173
         },
-        "raspel_lower": 6452,
+        "raspel_lower": 6449,
         "equal": 0,
-        "raspel_higher": 3548,
-        "raspel_mean_cu_change_percent": 10.489626
+        "raspel_higher": 3551,
+        "raspel_mean_cu_change_percent": 8.229824
       },
       "7": {
         "rootbit": {
           "cases": 10000,
-          "total": 398540,
-          "mean": 39.854,
+          "total": 398429,
+          "mean": 39.8429,
           "p95": 41,
           "maximum": 41
         },
         "raspel": {
           "cases": 10000,
-          "total": 336520,
-          "mean": 33.652,
-          "p95": 35,
-          "maximum": 35
+          "total": 346492,
+          "mean": 34.6492,
+          "p95": 36,
+          "maximum": 36
         },
         "raspel_lower": 10000,
         "equal": 0,
         "raspel_higher": 0,
-        "raspel_mean_cu_change_percent": -15.561801
+        "raspel_mean_cu_change_percent": -13.035447
       },
       "8": {
         "rootbit": {
           "cases": 10000,
-          "total": 432158,
-          "mean": 43.2158,
+          "total": 431822,
+          "mean": 43.1822,
           "p95": 53,
           "maximum": 55
         },
         "raspel": {
           "cases": 10000,
-          "total": 368109,
-          "mean": 36.8109,
-          "p95": 48,
-          "maximum": 51
+          "total": 387094,
+          "mean": 38.7094,
+          "p95": 50,
+          "maximum": 52
         },
         "raspel_lower": 10000,
         "equal": 0,
         "raspel_higher": 0,
-        "raspel_mean_cu_change_percent": -14.820737
+        "raspel_mean_cu_change_percent": -10.357972
       },
       "9": {
         "rootbit": {
           "cases": 10000,
-          "total": 513449,
-          "mean": 51.3449,
+          "total": 513182,
+          "mean": 51.3182,
           "p95": 55,
           "maximum": 55
         },
         "raspel": {
           "cases": 10000,
-          "total": 553669,
-          "mean": 55.3669,
-          "p95": 61,
-          "maximum": 61
+          "total": 514593,
+          "mean": 51.4593,
+          "p95": 55,
+          "maximum": 55
         },
-        "raspel_lower": 0,
-        "equal": 4202,
-        "raspel_higher": 5798,
-        "raspel_mean_cu_change_percent": 7.8333
+        "raspel_lower": 4261,
+        "equal": 67,
+        "raspel_higher": 5672,
+        "raspel_mean_cu_change_percent": 0.274951
       },
       "10": {
         "rootbit": {
           "cases": 10000,
-          "total": 377851,
-          "mean": 37.7851,
+          "total": 376940,
+          "mean": 37.694,
           "p95": 45,
           "maximum": 45
         },
         "raspel": {
           "cases": 10000,
-          "total": 432559,
-          "mean": 43.2559,
-          "p95": 52,
-          "maximum": 52
+          "total": 391063,
+          "mean": 39.1063,
+          "p95": 48,
+          "maximum": 48
         },
-        "raspel_lower": 0,
-        "equal": 0,
-        "raspel_higher": 10000,
-        "raspel_mean_cu_change_percent": 14.478723
+        "raspel_lower": 2245,
+        "equal": 1257,
+        "raspel_higher": 6498,
+        "raspel_mean_cu_change_percent": 3.74675
       },
       "11": {
         "rootbit": {
           "cases": 10000,
-          "total": 413302,
-          "mean": 41.3302,
+          "total": 413440,
+          "mean": 41.344,
           "p95": 44,
           "maximum": 44
         },
         "raspel": {
           "cases": 10000,
-          "total": 379041,
-          "mean": 37.9041,
+          "total": 379209,
+          "mean": 37.9209,
           "p95": 42,
           "maximum": 42
         },
         "raspel_lower": 10000,
         "equal": 0,
         "raspel_higher": 0,
-        "raspel_mean_cu_change_percent": -8.28958
+        "raspel_mean_cu_change_percent": -8.279557
       },
       "12": {
         "rootbit": {
           "cases": 10000,
-          "total": 421913,
-          "mean": 42.1913,
+          "total": 422355,
+          "mean": 42.2355,
           "p95": 47,
           "maximum": 56
         },
         "raspel": {
           "cases": 10000,
-          "total": 393103,
-          "mean": 39.3103,
-          "p95": 47,
-          "maximum": 60
+          "total": 374423,
+          "mean": 37.4423,
+          "p95": 44,
+          "maximum": 54
         },
-        "raspel_lower": 7739,
-        "equal": 2083,
-        "raspel_higher": 178,
-        "raspel_mean_cu_change_percent": -6.828422
+        "raspel_lower": 10000,
+        "equal": 0,
+        "raspel_higher": 0,
+        "raspel_mean_cu_change_percent": -11.348747
       },
       "13": {
         "rootbit": {
           "cases": 10000,
-          "total": 442617,
-          "mean": 44.2617,
+          "total": 442998,
+          "mean": 44.2998,
           "p95": 49,
           "maximum": 49
         },
         "raspel": {
           "cases": 10000,
-          "total": 407359,
-          "mean": 40.7359,
-          "p95": 47,
-          "maximum": 47
+          "total": 405481,
+          "mean": 40.5481,
+          "p95": 52,
+          "maximum": 53
         },
-        "raspel_lower": 10000,
+        "raspel_lower": 8614,
         "equal": 0,
-        "raspel_higher": 0,
-        "raspel_mean_cu_change_percent": -7.965803
+        "raspel_higher": 1386,
+        "raspel_mean_cu_change_percent": -8.468887
       },
       "14": {
         "rootbit": {
           "cases": 10000,
-          "total": 413744,
-          "mean": 41.3744,
+          "total": 413621,
+          "mean": 41.3621,
           "p95": 44,
           "maximum": 44
         },
         "raspel": {
           "cases": 10000,
-          "total": 385509,
-          "mean": 38.5509,
-          "p95": 44,
-          "maximum": 44
+          "total": 373330,
+          "mean": 37.333,
+          "p95": 42,
+          "maximum": 42
         },
-        "raspel_lower": 8076,
-        "equal": 1924,
+        "raspel_lower": 10000,
+        "equal": 0,
         "raspel_higher": 0,
-        "raspel_mean_cu_change_percent": -6.824268
+        "raspel_mean_cu_change_percent": -9.741043
       }
     }
   }

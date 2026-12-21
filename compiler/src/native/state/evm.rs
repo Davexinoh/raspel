@@ -16,6 +16,7 @@ const LT: u8 = 0x10;
 const GT: u8 = 0x11;
 const EQ: u8 = 0x14;
 const ISZERO: u8 = 0x15;
+const OR: u8 = 0x17;
 const AND: u8 = 0x16;
 const SHR: u8 = 0x1c;
 const CALLER: u8 = 0x33;
@@ -231,6 +232,47 @@ impl Emitter {
     }
 }
 
+// Walk backwards from the complete returned state. A field's original
+// value is needed if a path can read or return it before replacement.
+// Its storage word must still pass canonicality validation in every case.
+fn prior_reads(body: &[Stmt], needed: &mut [bool]) {
+    fn read(e: &Expr, needed: &mut [bool]) {
+        match e {
+            Expr::Read(Dest::Field(i)) => needed[*i] = true,
+            Expr::Call(_, args) => {
+                for a in args {
+                    read(a, needed);
+                }
+            }
+            _ => {}
+        }
+    }
+    for s in body.iter().rev() {
+        match s {
+            Stmt::Set(d, e) => {
+                if let Dest::Field(i) = d {
+                    needed[*i] = false;
+                }
+                read(e, needed);
+            }
+            Stmt::If(cond, yes, no) => {
+                let mut alternative = needed.to_vec();
+                prior_reads(yes, needed);
+                prior_reads(no, &mut alternative);
+                for (n, other) in needed.iter_mut().zip(alternative) {
+                    *n |= other;
+                }
+                read(&cond.0, needed);
+                read(&cond.2, needed);
+            }
+            Stmt::Require(cond) => {
+                read(&cond.0, needed);
+                read(&cond.2, needed);
+            }
+        }
+    }
+}
+
 pub(super) fn runtime(contract: &Contract) -> Result<Vec<u8>> {
     if !contract.signer {
         return Err("EVM state requires a public account out mut owned signer".into());
@@ -247,18 +289,35 @@ pub(super) fn runtime(contract: &Contract) -> Result<Vec<u8>> {
     e.push((contract.inputs.len() * 32) as u64);
     e.code.extend([CALLDATASIZE, EQ, ISZERO]);
     e.reject_if();
+    // OR cannot cancel a high bit. Separate input and storage checks
+    // preserve cheap rejection of malformed calldata before any field read.
     for i in 0..contract.inputs.len() {
         e.push((i * 32) as u64);
-        e.code.extend([CALLDATALOAD, PUSH1, 64, SHR]);
+        e.code.push(CALLDATALOAD);
+        if i != 0 {
+            e.code.push(OR);
+        }
+    }
+    if !contract.inputs.is_empty() {
+        e.code.extend([PUSH1, 64, SHR]);
         e.reject_if();
     }
-    for i in 0..e.fields {
+    let mut needed = vec![true; e.fields];
+    prior_reads(&contract.body, &mut needed);
+    for (i, copy) in needed.into_iter().enumerate() {
         e.push(i as u64);
         e.code.push(SLOAD);
-        e.check_word();
-        e.offset(Dest::Field(i));
-        e.code.push(MSTORE);
+        if copy {
+            e.code.push(DUP1);
+            e.offset(Dest::Field(i));
+            e.code.push(MSTORE);
+        }
+        if i != 0 {
+            e.code.push(OR);
+        }
     }
+    e.code.extend([PUSH1, 64, SHR]);
+    e.reject_if();
     e.block(&contract.body)?;
 
     // Only the checked public fields are committed. Locals occupy the memory

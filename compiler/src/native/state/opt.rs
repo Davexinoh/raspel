@@ -17,7 +17,7 @@ impl Ins {
         let s = 1 << self.s;
         match self.op {
             0 | 0x05 | 0x18 | 0xb7 => 0,
-            0x85 => 0b1110,
+            0x85 => 0b1111, // ratio_tail takes a zero accumulator in r0
             0x95 => 1,
             0xbf | 0x79 | 0x71 => s,
             0x7a => d,
@@ -97,18 +97,54 @@ fn promote(code: &mut [Ins], targets: &[usize]) {
     }
 }
 
-// Identities in a straight-line region. Prefer a stable register over
-// a fresh reload when the next instruction can consume the old value.
-fn propagate(code: &mut [Ins], labels: &[bool]) {
-    let mut regs = [0usize; 11];
-    let mut mem = BTreeMap::new();
-    let mut constants = BTreeMap::new();
-    for (pc, i) in code.iter_mut().enumerate() {
-        if labels[pc] {
-            regs = [0; 11];
-            mem.clear();
-            constants.clear();
+#[derive(Clone, Default)]
+struct State {
+    regs: [usize; 11],
+    mem: BTreeMap<(usize, i16), usize>,
+    constants: BTreeMap<i32, usize>,
+}
+impl State {
+    fn intersect(&mut self, other: &Self) {
+        for (a, b) in self.regs.iter_mut().zip(other.regs) {
+            if *a != b {
+                *a = 0;
+            }
         }
+        self.mem.retain(|k, v| other.mem.get(k) == Some(v));
+        self.constants
+            .retain(|k, v| other.constants.get(k) == Some(v));
+    }
+}
+
+// Compute forward must-alias sets. At merges only facts true on every
+// incoming edge survive. A call invalidates its argument and result registers.
+fn propagate(code: &mut [Ins], targets: &[usize]) {
+    let mut at: BTreeMap<usize, State> = BTreeMap::new();
+    let mut state = State::default();
+    // Agave and Firedancer both initialize r0 to zero on program entry.
+    // This does not apply at the entry of an internal function.
+    state.constants.insert(0, usize::MAX);
+    state.regs[0] = usize::MAX;
+    let high = code.iter().map(|i| i.k).collect::<Vec<_>>();
+    let mut wide = BTreeMap::new();
+    let mut flow = true;
+    for (pc, i) in code.iter_mut().enumerate() {
+        if let Some(edge) = at.remove(&pc) {
+            if flow {
+                state.intersect(&edge);
+            } else {
+                state = edge;
+            }
+            flow = true;
+        }
+        if !flow {
+            continue;
+        }
+        let State {
+            regs,
+            mem,
+            constants,
+        } = &mut state;
         let id = pc + 1;
         let d = usize::from(i.d);
         let s = usize::from(i.s);
@@ -129,6 +165,17 @@ fn propagate(code: &mut [Ins], labels: &[bool]) {
             i.s = same(s);
         }
         match i.op {
+            0x18 => {
+                let val = *wide.entry((i.k, high[pc + 1])).or_insert(id);
+                if regs[d] == val {
+                    i.op = 0;
+                } else if let Some(a) = regs.iter().position(|r| *r == val) {
+                    i.op = 0xbf;
+                    i.s = a as u8;
+                    i.k = 0;
+                }
+                regs[d] = val;
+            }
             0x79 if matches!(s, 6 | 10) => {
                 let value = *mem.entry((s, i.off)).or_insert(id);
                 if regs[d] == value {
@@ -169,7 +216,78 @@ fn propagate(code: &mut [Ins], labels: &[bool]) {
             _ if i.writes() != 0 => regs[d] = id,
             _ => {}
         }
+        if targets[pc] != 0 {
+            at.entry(targets[pc])
+                .and_modify(|edge| edge.intersect(&state))
+                .or_insert_with(|| state.clone());
+        }
+        flow = !matches!(i.op, 0x05 | 0x95);
     }
+}
+
+// Coalesce a copy into a register that dies at that copy. Stop at a
+// control-flow join or a taken edge which needs the destination. No
+// values may be live across a helper via caller-saved registers.
+fn forward(
+    code: &mut [Ins],
+    pc: usize,
+    live: &[u16],
+    first: &[usize],
+    targets: &[usize],
+) -> Option<usize> {
+    let Ins { d, s, .. } = code[pc];
+    if d == s {
+        code[pc].op = 0;
+        return Some(pc + 1);
+    }
+    if live[pc + 1] & (1 << s) != 0 || s == 6 || s == 10 || d == 6 || d == 10 {
+        return None;
+    }
+    let mut end = pc + 1;
+    let mut reach = pc;
+    // Include both sides of a diamond, even if one side overwrites d.
+    // No predecessor outside this interval may enter the renamed region.
+    while end < code.len() && (end <= reach || live[end] & (1 << d) != 0) {
+        if first[end] <= pc {
+            return None;
+        }
+        let ins = code[end];
+        if reach <= end
+            && ins.op == 0xbf
+            && ins.d == s
+            && ins.s == d
+            && live[end + 1] & (1 << d) == 0
+        {
+            code[end].op = 0;
+            break;
+        }
+        if matches!(ins.op, 0x95 | 0x85)
+            || ins.writes() & (1 << s) != 0
+            || ins.reads() & (1 << s) != 0
+        {
+            return None;
+        }
+        if targets[end] != 0 && live[targets[end]] & (1 << d) != 0 {
+            reach = reach.max(targets[end]);
+        }
+        end += 1;
+    }
+    for ins in &mut code[pc + 1..end] {
+        if ins.op == 0 {
+            continue;
+        }
+        if ins.d == d && !matches!(ins.op, 0x05) {
+            ins.d = s;
+        }
+        if ins.s == d
+            && (matches!(ins.op, 0x79 | 0x7b | 0x71)
+                || (ins.op & 8 != 0 && matches!(ins.op & 7, 5 | 7)))
+        {
+            ins.s = s;
+        }
+    }
+    code[pc].op = 0;
+    Some(end)
 }
 
 fn liveness(code: &[Ins], targets: &[usize]) -> Vec<u16> {
@@ -186,7 +304,7 @@ fn liveness(code: &[Ins], targets: &[usize]) -> Vec<u16> {
     live
 }
 
-pub(super) fn compact(c: &mut Code) {
+pub(super) fn compact(c: &mut Code, call_regions: &[(usize, usize)]) {
     let mut code: Vec<Ins> = c
         .text
         .chunks_exact(8)
@@ -199,16 +317,18 @@ pub(super) fn compact(c: &mut Code) {
         })
         .collect();
     let mut labels = vec![false; code.len() + 1];
+    let mut first = vec![usize::MAX; code.len() + 1];
     let mut targets = vec![0; code.len()];
     for (pc, target) in &c.fixups {
         if code[pc / 8].op != 0x85 {
             let at = c.labels[target] / 8;
             labels[at] = true;
+            first[at] = first[at].min(pc / 8);
             targets[pc / 8] = at;
         }
     }
     promote(&mut code, &targets);
-    propagate(&mut code, &labels);
+    propagate(&mut code, &targets);
     for _ in 0..4 {
         let live = liveness(&code, &targets);
         let mut changed = false;
@@ -232,17 +352,57 @@ pub(super) fn compact(c: &mut Code) {
             break;
         }
     }
+    for _ in 0..6 {
+        let live = liveness(&code, &targets);
+        let mut pc = 0;
+        let mut changed = false;
+        while pc < code.len() {
+            if code[pc].op == 0xbf {
+                if let Some(next) = forward(&mut code, pc, &live, &first, &targets) {
+                    changed = true;
+                    pc = next;
+                    continue;
+                }
+            }
+            pc += 1;
+        }
+        if !changed {
+            break;
+        }
+    }
+    // Non-calling leaves may exchange the pointer and first scratch
+    // register. Only leaves with calls need the callee-saved base.
+    let mut save = vec![false; code.len()];
+    let mut usual = vec![false; code.len()];
+    for &(lo, hi) in call_regions {
+        save[lo] = true;
+        usual[lo..hi].fill(true);
+    }
+    let swap = |r| match r {
+        1 => 6,
+        6 => 1,
+        _ => r,
+    };
+    code[0].op = 0; // delayed mov r6,r1
     let mut offsets = Vec::with_capacity(code.len() + 1);
     c.text.clear();
     for (pc, i) in code.iter().enumerate() {
         offsets.push(c.text.len());
+        if save[pc] {
+            c.mov(6, 1);
+        }
         if i.op != 0 || (pc > 0 && code[pc - 1].op == 0x18) {
-            c.emit(i.op, i.d, i.s, i.off, i.k);
+            let (d, s) = if usual[pc] || i.op == 0 {
+                (i.d, i.s)
+            } else {
+                (swap(i.d), swap(i.s))
+            };
+            c.emit(i.op, d, s, i.off, i.k);
         }
     }
     offsets.push(c.text.len());
     for (pc, _) in &mut c.fixups {
-        *pc = offsets[*pc / 8];
+        *pc = offsets[*pc / 8] + usize::from(save[*pc / 8]) * 8;
     }
     for pc in c.labels.values_mut() {
         *pc = offsets[*pc / 8];

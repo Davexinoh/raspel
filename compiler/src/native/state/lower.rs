@@ -103,6 +103,7 @@ struct Builder {
     stack: usize,
     ranges: Vec<Range>,
     helpers: bool,
+    call_regions: Vec<(usize, usize)>,
     pinned: Option<usize>,
     // Relations only involve immutable inputs, never mutable slots.
     ratios: Vec<(usize, usize)>,
@@ -211,7 +212,8 @@ impl Builder {
         if let (Expr::Input(x), Expr::Input(y)) = (&args[0], &args[2]) {
             if op == "muldiv" && d.0 > 0 && self.ratios.contains(&(*x, *y)) {
                 self.helpers = true;
-                bounded::ratio(&mut self.c);
+                self.c.call("bounded_ratio");
+                self.c.mov(1, 0);
                 return Ok(Range(0, b.1));
             }
         }
@@ -356,20 +358,28 @@ impl Builder {
                 return Ok(());
             }
         }
+        // Keep immutable operands of successive guards in distinct
+        // scratch registers when possible, including argument registers.
+        let home = |i: usize| [1, 5, 3, 4, 0][i % 5];
+        let pair = matches!((&test.0, &test.2), (Expr::Input(_), Expr::Input(_)));
         let lhs = if matches!(test.0,Expr::Input(i) if self.pinned==Some(i)) {
             9
-        } else if matches!(test.0, Expr::Input(_)) && matches!(test.2, Expr::Literal(_)) {
+        } else if matches!(test.0, Expr::Input(_)) && (pair || matches!(test.2, Expr::Literal(_))) {
             let Expr::Input(i) = test.0 else {
                 unreachable!()
             };
-            let r = [1, 5, 4, 3, 0][i % 5];
+            let r = if pair && home(i) == 5 { 1 } else { home(i) };
             self.expr(&test.0, r)?;
             r
         } else {
             self.expr(&test.0, 1)?;
             1
         };
-        let (mode, src, k, _) = self.operand(&test.2, 2)?;
+        let rhs = match test.2 {
+            Expr::Input(i) if pair && home(i) != lhs => home(i),
+            _ => 2,
+        };
+        let (mode, src, k, _) = self.operand(&test.2, rhs)?;
         let op = match test.1.as_str() {
             "==" => NE,
             "!=" => EQ,
@@ -383,9 +393,196 @@ impl Builder {
         Ok(())
     }
 
-    fn block(&mut self, body: &[Stmt], continuation: &str) -> Result<()> {
+    // Recognize explicit policies for overflow, never a bare checked sum.
+    // x > MAX-y iff the machine sum wraps. On that edge x-(MAX-y)-1
+    // is exactly the wrapped sum. Both branches must write the same slot.
+    fn conditional_sum(&mut self, test: &Cond, yes: &[Stmt], no: &[Stmt]) -> Result<bool> {
+        let (
+            Cond(x, cmp, Expr::Call(sub, args)),
+            [Stmt::Set(dst, over)],
+            [Stmt::Set(other, Expr::Call(add, sum))],
+        ) = (test, yes, no)
+        else {
+            return Ok(false);
+        };
+        if cmp != ">"
+            || dst != other
+            || sub != "-"
+            || args[0] != Expr::Literal(u64::MAX)
+            || add != "+"
+            || sum[0] != *x
+            || sum[1] != args[1]
+        {
+            return Ok(false);
+        }
+        let sat = matches!(over, Expr::Literal(u64::MAX));
+        if !sat {
+            let Expr::Call(one, last) = over else {
+                return Ok(false);
+            };
+            let Expr::Call(minus, first) = &last[0] else {
+                return Ok(false);
+            };
+            if one != "-"
+                || last[1] != Expr::Literal(1)
+                || minus != "-"
+                || first[0] != *x
+                || first[1] != test.2
+            {
+                return Ok(false);
+            }
+        }
+        self.expr(x, 1)?;
+        let (mode, src, k, _) = self.operand(&args[1], 2)?;
+        self.c.emit(0x07 | mode, 1, src, 0, k);
+        if sat {
+            let done = self.c.fresh();
+            self.c.jump(GE | mode, 1, src, k, &done);
+            self.c.imm(1, u64::MAX);
+            self.c.label(&done);
+        }
+        let (base, off) = location(*dst);
+        self.c.emit(ST, base, 1, off, 0);
+        let idx = self.index(*dst);
+        self.ranges[idx] = ANY;
+        Ok(true)
+    }
+
+    // In "if x < y { z = y - x; }", the comparison proves safety and
+    // the loaded operands already hold the two values we need.
+    fn conditional_difference(&mut self, test: &Cond, yes: &[Stmt], no: &[Stmt]) -> Result<bool> {
+        let [Stmt::Set(dst, Expr::Call(op, args))] = yes else {
+            return Ok(false);
+        };
+        if !no.is_empty()
+            || !matches!(test.1.as_str(), "<" | "<=")
+            || op != "-"
+            || args[0] != test.2
+            || args[1] != test.0
+        {
+            return Ok(false);
+        }
+        let a = self.expr(&test.2, 1)?;
+        let (mode, src, k, b) = self.operand(&test.0, 2)?;
+        let done = self.c.fresh();
+        self.c
+            .jump(if test.1 == "<" { LE } else { LT } | mode, 1, src, k, &done);
+        self.c.emit(0x17 | mode, 1, src, 0, k);
+        let (base, off) = location(*dst);
+        self.c.emit(ST, base, 1, off, 0);
+        self.c.label(&done);
+        let idx = self.index(*dst);
+        let old = self.ranges[idx];
+        self.ranges[idx] = Range(0, old.1.max(a.1.saturating_sub(b.0)));
+        Ok(true)
+    }
+
+    // Two adjacent floor ratios with the same proven unit fraction.
+    // Materialize and normalize x/d once. A second numerator d-z under
+    // z <= d already fits [0,d] and can skip the whole-part division.
+    fn pair(&mut self, stmts: &[Stmt]) -> Result<bool> {
+        let [Stmt::Set(first, Expr::Call(op, a)), Stmt::Set(second, Expr::Call(op2, b)), ..] =
+            stmts
+        else {
+            return Ok(false);
+        };
+        if op != "muldiv" || op2 != op || a[0] != b[0] || a[2] != b[2] {
+            return Ok(false);
+        }
+        let (Expr::Input(x), Expr::Input(_), Expr::Input(d)) = (&a[0], &a[1], &a[2]) else {
+            return Ok(false);
+        };
+        if self.ranges[self.input_index + d].0 == 0 || !self.ratios.contains(&(*x, *d)) {
+            return Ok(false);
+        }
+        let complement = match &b[1] {
+            Expr::Input(_) => false,
+            Expr::Call(minus, parts)
+                if minus == "-"
+                    && parts[0] == a[2]
+                    && matches!(parts[1],Expr::Input(z) if self.ratios.contains(&(z,*d))) =>
+            {
+                true
+            }
+            _ => return Ok(false),
+        };
+        self.helpers = true;
+        self.expr(&a[0], 1)?;
+        self.expr(&a[1], 2)?;
+        self.expr(&a[2], 3)?;
+        if let Expr::Call(_, parts) = &b[1] {
+            self.expr(&parts[1], 4)?;
+            self.c.mov(8, 3);
+            self.c.emit(0x1f, 8, 4, 0, 0);
+        } else {
+            self.expr(&b[1], 8)?;
+        }
+        let (f, fo) = location(*first);
+        let (s, so) = location(*second);
+        let c = &mut self.c;
+        let large = c.fresh();
+        let done = c.fresh();
+        c.imm(5, 1 << 42);
+        c.jump(GE | REG, 3, 5, 0, &large);
+        // Both helpers preserve the denominator in r3. The VM preserves
+        // r7 (the multiplier) and r8 (the next input) across local calls.
+        c.mov(7, 1);
+        c.call("small_ratio");
+        c.emit(ST, f, 0, fo, 0);
+        if complement {
+            let nonzero = c.fresh();
+            c.jump(NE, 8, 0, 0, &nonzero);
+            c.emit(ST, s, 8, so, 0);
+            c.jump(0x05, 0, 0, 0, &done);
+            c.label(&nonzero);
+        }
+        c.mov(1, 7);
+        c.mov(2, 8);
+        if complement {
+            c.imm(0, 0);
+            c.call("ratio_tail");
+        } else {
+            c.call("small_ratio");
+        }
+        c.jump(0x05, 0, 0, 0, &format!("{done}_store"));
+        c.label(&large);
+        c.imm(5, u64::MAX);
+        c.emit(0x3f, 5, 3, 0, 0);
+        c.emit(0x2f, 1, 5, 0, 0);
+        c.emit(0x2f, 3, 5, 0, 0);
+        c.mov(7, 1);
+        c.call("normalized");
+        c.emit(ST, f, 0, fo, 0);
+        c.mov(1, 7);
+        c.mov(2, 8);
+        c.call("normalized");
+        c.label(&format!("{done}_store"));
+        c.emit(ST, s, 0, so, 0);
+        c.label(&done);
+        for dst in [*first, *second] {
+            let idx = self.index(dst);
+            self.ranges[idx] = ANY;
+        }
+        Ok(true)
+    }
+    fn block(&mut self, body: &[Stmt], continuation: &str, root: bool) -> Result<()> {
+        // Defer preserving the input pointer through tail dispatch.
+        // Outside a call region we can use r1 as the base throughout.
+        let start = self.c.text.len() / 8;
+        let dispatch=root && body.split_last().is_some_and(|(last,init)| {
+            matches!(last,Stmt::If(Cond(Expr::Input(i),_,Expr::Literal(n)),_,_) if self.pinned==Some(*i) && short(*n))
+                && init.iter().all(|s|matches!(s,Stmt::Set(Dest::Field(_),Expr::Literal(n)) if short(*n)))
+        });
         let mark = self.ratios.len();
+        let mut consumed = 0;
         for (i, s) in body.iter().enumerate() {
+            if i < consumed {
+                continue;
+            }
+            if self.pair(&body[i..])? {
+                consumed = i + 2;
+                continue;
+            }
             match s {
                 Stmt::Set(dest, e) => {
                     let (base, off) = location(*dest);
@@ -415,6 +612,11 @@ impl Builder {
                     }
                 }
                 Stmt::If(test, yes, no) => {
+                    if self.conditional_sum(test, yes, no)?
+                        || self.conditional_difference(test, yes, no)?
+                    {
+                        continue;
+                    }
                     let end = self.c.fresh();
                     let other = self.c.fresh();
                     let tail = i + 1 == body.len();
@@ -422,7 +624,7 @@ impl Builder {
                     self.unless(test, if no.is_empty() { join } else { &other })?;
                     let before = self.ranges.clone();
                     self.fact(test, true);
-                    self.block(yes, join)?;
+                    self.block(yes, join, dispatch)?;
                     let after = std::mem::replace(&mut self.ranges, before);
                     self.fact(test, false);
                     if !no.is_empty() {
@@ -433,7 +635,7 @@ impl Builder {
                             self.c.jump(0x05, 0, 0, 0, join);
                         }
                         self.c.label(&other);
-                        self.block(no, join)?;
+                        self.block(no, join, dispatch)?;
                     }
                     if !tail {
                         self.c.label(&end);
@@ -444,6 +646,14 @@ impl Builder {
                     }
                 }
             }
+        }
+        if root
+            && !dispatch
+            && self.c.text[start * 8..]
+                .chunks_exact(8)
+                .any(|i| i[0] == 0x85)
+        {
+            self.call_regions.push((start, self.c.text.len() / 8));
         }
         self.ratios.truncate(mark);
         Ok(())
@@ -495,9 +705,10 @@ pub(super) fn generate(contract: &Contract) -> Result<Vec<u8>> {
         input_index,
         stack: contract.locals,
         helpers: false,
+        call_regions: Vec::new(),
         ranges: vec![ANY; input_index + contract.inputs.len()],
     };
-    b.block(&contract.body, "accept")?;
+    b.block(&contract.body, "accept", true)?;
     let mut c = b.c;
     c.label("accept");
     c.imm(0, 0);
@@ -505,8 +716,14 @@ pub(super) fn generate(contract: &Contract) -> Result<Vec<u8>> {
     c.label(FAIL);
     c.imm(0, 1);
     c.emit(0x95, 0, 0, 0, 0);
-    super::opt::compact(&mut c);
+    super::opt::compact(&mut c, &b.call_regions);
     if b.helpers {
+        if c.fixups
+            .iter()
+            .any(|(_, name)| matches!(name.as_str(), "bounded_ratio" | "small_ratio"))
+        {
+            bounded::ratio(&mut c);
+        }
         wide::helpers(&mut c)?;
     }
     c.finish()

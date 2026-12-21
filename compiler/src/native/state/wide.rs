@@ -47,6 +47,7 @@ fn unit(c: &mut Code) {
     c.emit(DIV, 4, 3, 0, 0);
     c.emit(MUL, 1, 4, 0, 0);
     c.emit(MUL, 3, 4, 0, 0);
+    c.label("normalized");
     c.imm(4, RADIX);
     limbs(c, true);
     c.jump(JA, 0, 0, 0, "wide_digits");

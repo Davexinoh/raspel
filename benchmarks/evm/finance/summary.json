@@ -1,0 +1,838 @@
+{
+  "node": "v24.11.1",
+  "ethereumjsEVM": "10.1.2",
+  "hardfork": "cancun",
+  "casesPerOperation": 10000,
+  "workers": 8,
+  "measurement": "Local runCall execution gas only, cold slots, no intrinsic gas or refund deduction",
+  "prestate": "slots 0..5 = U64::MAX, slot 6 = constructor owner",
+  "corpus": {
+    "full.csv": "12f6deb263de36b2832c680dd93c91c6ef630eb840701dd64e9e162fc0191c0a",
+    "bad.csv": "f9fd103abda75faf08f4ba6de2e7fb02e1c1033acec9e239581b7ce272df98a4"
+  },
+  "builds": {
+    "raspel": {
+      "creationBytes": 5087,
+      "runtimeBytes": 5060,
+      "creationSHA256": "2a0d6bb015f93323c5d3acc97d4caf26867d25476d6f958caf4471ac3cd5aa9c",
+      "runtimeSHA256": "3881ee77e74bf6a7dc4fb723dd5f6e6b689a8586b40125b7040bb14ccb64ccd4",
+      "deploymentExecutionGas": 1035145,
+      "fixtures": {
+        "sequentialSuccesses": 3,
+        "emptyReverts": 24
+      }
+    },
+    "solidity": {
+      "creationBytes": 3413,
+      "runtimeBytes": 3383,
+      "creationSHA256": "951cb23934f449b02be52891f087f542087aa52390db78a624438d865c019095",
+      "runtimeSHA256": "6172b801d095ed5af345c30c5e2a9a4eba476c4a4210e3c109e65303755ec8e1",
+      "deploymentExecutionGas": 699421,
+      "fixtures": {
+        "sequentialSuccesses": 3,
+        "emptyReverts": 24
+      }
+    },
+    "vyper": {
+      "creationBytes": 5811,
+      "runtimeBytes": 5781,
+      "creationSHA256": "2e30bc4c34b1a201ebe6b44fe983741c51192fe92f238a1b5ba5017733db559d",
+      "runtimeSHA256": "02b65502dfb919d5285cd919593c444e58f457cabaaafcbb3b6b53bcd9ab1592",
+      "deploymentExecutionGas": 1179487,
+      "fixtures": {
+        "sequentialSuccesses": 3,
+        "emptyReverts": 24
+      }
+    }
+  },
+  "accepted": {
+    "rawSHA256": "7665bbb888a642260b3be0d8f48970d796409473087f687d0703e26f51fd7076",
+    "aggregate": {
+      "raspel": {
+        "count": 140000,
+        "total": 4655897609,
+        "mean": 33256.41149285714,
+        "minimum": 27650,
+        "p95": 34409,
+        "maximum": 35482
+      },
+      "solidity": {
+        "count": 140000,
+        "total": 4658112064,
+        "mean": 33272.229028571426,
+        "minimum": 27844,
+        "p95": 33781,
+        "maximum": 35865
+      },
+      "vyper": {
+        "count": 140000,
+        "total": 4792366699,
+        "mean": 34231.19070714286,
+        "minimum": 28418,
+        "p95": 35705,
+        "maximum": 37625
+      }
+    },
+    "operations": {
+      "1": {
+        "raspel": {
+          "count": 10000,
+          "total": 329104757,
+          "mean": 32910.4757,
+          "minimum": 32873,
+          "p95": 32937,
+          "maximum": 32937
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 330462570,
+          "mean": 33046.257,
+          "minimum": 33026,
+          "p95": 33067,
+          "maximum": 33067
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 335765064,
+          "mean": 33576.5064,
+          "minimum": 33537,
+          "p95": 33596,
+          "maximum": 33596
+        }
+      },
+      "2": {
+        "raspel": {
+          "count": 10000,
+          "total": 328590000,
+          "mean": 32859,
+          "minimum": 32859,
+          "p95": 32859,
+          "maximum": 32859
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 330970000,
+          "mean": 33097,
+          "minimum": 33097,
+          "p95": 33097,
+          "maximum": 33097
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 336980000,
+          "mean": 33698,
+          "minimum": 33698,
+          "p95": 33698,
+          "maximum": 33698
+        }
+      },
+      "3": {
+        "raspel": {
+          "count": 10000,
+          "total": 338132486,
+          "mean": 33813.2486,
+          "minimum": 33738,
+          "p95": 33845,
+          "maximum": 33845
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 336136253,
+          "mean": 33613.6253,
+          "minimum": 33586,
+          "p95": 33623,
+          "maximum": 33623
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 352465668,
+          "mean": 35246.5668,
+          "minimum": 35169,
+          "p95": 35280,
+          "maximum": 35280
+        }
+      },
+      "4": {
+        "raspel": {
+          "count": 10000,
+          "total": 337709239,
+          "mean": 33770.9239,
+          "minimum": 33697,
+          "p95": 33804,
+          "maximum": 33804
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 335972999,
+          "mean": 33597.2999,
+          "minimum": 33570,
+          "p95": 33607,
+          "maximum": 33607
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 352191571,
+          "mean": 35219.1571,
+          "minimum": 35143,
+          "p95": 35254,
+          "maximum": 35254
+        }
+      },
+      "5": {
+        "raspel": {
+          "count": 10000,
+          "total": 333081207,
+          "mean": 33308.1207,
+          "minimum": 33199,
+          "p95": 33318,
+          "maximum": 33318
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 335494136,
+          "mean": 33549.4136,
+          "minimum": 33483,
+          "p95": 33560,
+          "maximum": 33560
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 344912675,
+          "mean": 34491.2675,
+          "minimum": 34276,
+          "p95": 34501,
+          "maximum": 34501
+        }
+      },
+      "6": {
+        "raspel": {
+          "count": 10000,
+          "total": 329640000,
+          "mean": 32964,
+          "minimum": 32964,
+          "p95": 32964,
+          "maximum": 32964
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 331760000,
+          "mean": 33176,
+          "minimum": 33176,
+          "p95": 33176,
+          "maximum": 33176
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 337870000,
+          "mean": 33787,
+          "minimum": 33787,
+          "p95": 33787,
+          "maximum": 33787
+        }
+      },
+      "7": {
+        "raspel": {
+          "count": 10000,
+          "total": 344022613,
+          "mean": 34402.2613,
+          "minimum": 34369,
+          "p95": 34430,
+          "maximum": 34433
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 337305408,
+          "mean": 33730.5408,
+          "minimum": 33645,
+          "p95": 33795,
+          "maximum": 33795
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 355108832,
+          "mean": 35510.8832,
+          "minimum": 35261,
+          "p95": 35705,
+          "maximum": 35705
+        }
+      },
+      "8": {
+        "raspel": {
+          "count": 10000,
+          "total": 339064030,
+          "mean": 33906.403,
+          "minimum": 33362,
+          "p95": 35293,
+          "maximum": 35482
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 338600855,
+          "mean": 33860.0855,
+          "minimum": 33352,
+          "p95": 35566,
+          "maximum": 35865
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 350614166,
+          "mean": 35061.4166,
+          "minimum": 34333,
+          "p95": 37284,
+          "maximum": 37625
+        }
+      },
+      "9": {
+        "raspel": {
+          "count": 10000,
+          "total": 328991716,
+          "mean": 32899.1716,
+          "minimum": 32647,
+          "p95": 33002,
+          "maximum": 33002
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 330361800,
+          "mean": 33036.18,
+          "minimum": 32920,
+          "p95": 33083,
+          "maximum": 33083
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 336176716,
+          "mean": 33617.6716,
+          "minimum": 33397,
+          "p95": 33704,
+          "maximum": 33704
+        }
+      },
+      "10": {
+        "raspel": {
+          "count": 10000,
+          "total": 326850000,
+          "mean": 32685,
+          "minimum": 32685,
+          "p95": 32685,
+          "maximum": 32685
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 330470000,
+          "mean": 33047,
+          "minimum": 33047,
+          "p95": 33047,
+          "maximum": 33047
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 337120000,
+          "mean": 33712,
+          "minimum": 33712,
+          "p95": 33712,
+          "maximum": 33712
+        }
+      },
+      "11": {
+        "raspel": {
+          "count": 10000,
+          "total": 331433832,
+          "mean": 33143.3832,
+          "minimum": 33108,
+          "p95": 33212,
+          "maximum": 33221
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 332471266,
+          "mean": 33247.1266,
+          "minimum": 33204,
+          "p95": 33348,
+          "maximum": 33368
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 339467340,
+          "mean": 33946.734,
+          "minimum": 33915,
+          "p95": 34019,
+          "maximum": 34019
+        }
+      },
+      "12": {
+        "raspel": {
+          "count": 10000,
+          "total": 318529310,
+          "mean": 31852.931,
+          "minimum": 27650,
+          "p95": 33397,
+          "maximum": 33406
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 320078745,
+          "mean": 32007.8745,
+          "minimum": 27844,
+          "p95": 33498,
+          "maximum": 33510
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 326508167,
+          "mean": 32650.8167,
+          "minimum": 28418,
+          "p95": 34221,
+          "maximum": 34221
+        }
+      },
+      "13": {
+        "raspel": {
+          "count": 10000,
+          "total": 339970000,
+          "mean": 33997,
+          "minimum": 33988,
+          "p95": 34006,
+          "maximum": 34006
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 335725000,
+          "mean": 33572.5,
+          "minimum": 33557,
+          "p95": 33588,
+          "maximum": 33588
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 348170000,
+          "mean": 34817,
+          "minimum": 34817,
+          "p95": 34817,
+          "maximum": 34817
+        }
+      },
+      "14": {
+        "raspel": {
+          "count": 10000,
+          "total": 330778419,
+          "mean": 33077.8419,
+          "minimum": 33049,
+          "p95": 33110,
+          "maximum": 33110
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 332303032,
+          "mean": 33230.3032,
+          "minimum": 33200,
+          "p95": 33264,
+          "maximum": 33264
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 339016500,
+          "mean": 33901.65,
+          "minimum": 33886,
+          "p95": 33918,
+          "maximum": 33918
+        }
+      }
+    }
+  },
+  "rejected": {
+    "rawSHA256": "1b54021d64fa07729f6e49a10a2c919defddf37256149cdeb4b7c144bb68501a",
+    "aggregate": {
+      "raspel": {
+        "count": 140000,
+        "total": 2137021346,
+        "mean": 15264.438185714285,
+        "minimum": 15059,
+        "p95": 15604,
+        "maximum": 16293
+      },
+      "solidity": {
+        "count": 140000,
+        "total": 2172546467,
+        "mean": 15518.18905,
+        "minimum": 15336,
+        "p95": 15753,
+        "maximum": 16200
+      },
+      "vyper": {
+        "count": 140000,
+        "total": 2248969081,
+        "mean": 16064.064864285714,
+        "minimum": 15729,
+        "p95": 16386,
+        "maximum": 17707
+      }
+    },
+    "operations": {
+      "1": {
+        "raspel": {
+          "count": 10000,
+          "total": 151473475,
+          "mean": 15147.3475,
+          "minimum": 15114,
+          "p95": 15164,
+          "maximum": 15164
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 153706814,
+          "mean": 15370.6814,
+          "minimum": 15336,
+          "p95": 15388,
+          "maximum": 15388
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 157520727,
+          "mean": 15752.0727,
+          "minimum": 15729,
+          "p95": 15761,
+          "maximum": 15761
+        }
+      },
+      "2": {
+        "raspel": {
+          "count": 10000,
+          "total": 151766196,
+          "mean": 15176.6196,
+          "minimum": 15143,
+          "p95": 15199,
+          "maximum": 15199
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 154142182,
+          "mean": 15414.2182,
+          "minimum": 15383,
+          "p95": 15435,
+          "maximum": 15435
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 157851934,
+          "mean": 15785.1934,
+          "minimum": 15755,
+          "p95": 15793,
+          "maximum": 15793
+        }
+      },
+      "3": {
+        "raspel": {
+          "count": 10000,
+          "total": 154643234,
+          "mean": 15464.3234,
+          "minimum": 15095,
+          "p95": 16213,
+          "maximum": 16293
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 156144059,
+          "mean": 15614.4059,
+          "minimum": 15357,
+          "p95": 16078,
+          "maximum": 16200
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 163820296,
+          "mean": 16382.0296,
+          "minimum": 15810,
+          "p95": 17617,
+          "maximum": 17707
+        }
+      },
+      "4": {
+        "raspel": {
+          "count": 10000,
+          "total": 153569378,
+          "mean": 15356.9378,
+          "minimum": 15095,
+          "p95": 15818,
+          "maximum": 15916
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 155415962,
+          "mean": 15541.5962,
+          "minimum": 15357,
+          "p95": 15774,
+          "maximum": 15774
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 160804125,
+          "mean": 16080.4125,
+          "minimum": 15812,
+          "p95": 17064,
+          "maximum": 17175
+        }
+      },
+      "5": {
+        "raspel": {
+          "count": 10000,
+          "total": 154558766,
+          "mean": 15455.8766,
+          "minimum": 15160,
+          "p95": 15548,
+          "maximum": 15548
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 156999663,
+          "mean": 15699.9663,
+          "minimum": 15394,
+          "p95": 15781,
+          "maximum": 15781
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 162639271,
+          "mean": 16263.9271,
+          "minimum": 15836,
+          "p95": 16386,
+          "maximum": 16386
+        }
+      },
+      "6": {
+        "raspel": {
+          "count": 10000,
+          "total": 153416931,
+          "mean": 15341.6931,
+          "minimum": 15170,
+          "p95": 15459,
+          "maximum": 15459
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 155526095,
+          "mean": 15552.6095,
+          "minimum": 15410,
+          "p95": 15651,
+          "maximum": 15651
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 161145851,
+          "mean": 16114.5851,
+          "minimum": 15862,
+          "p95": 16289,
+          "maximum": 16289
+        }
+      },
+      "7": {
+        "raspel": {
+          "count": 10000,
+          "total": 151319450,
+          "mean": 15131.945,
+          "minimum": 15099,
+          "p95": 15149,
+          "maximum": 15149
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 154402628,
+          "mean": 15440.2628,
+          "minimum": 15406,
+          "p95": 15458,
+          "maximum": 15458
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 159128392,
+          "mean": 15912.8392,
+          "minimum": 15888,
+          "p95": 15920,
+          "maximum": 15920
+        }
+      },
+      "8": {
+        "raspel": {
+          "count": 10000,
+          "total": 152135953,
+          "mean": 15213.5953,
+          "minimum": 15124,
+          "p95": 15426,
+          "maximum": 15433
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 154417495,
+          "mean": 15441.7495,
+          "minimum": 15352,
+          "p95": 15545,
+          "maximum": 15560
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 159970270,
+          "mean": 15997.027,
+          "minimum": 15914,
+          "p95": 16124,
+          "maximum": 16150
+        }
+      },
+      "9": {
+        "raspel": {
+          "count": 10000,
+          "total": 154593505,
+          "mean": 15459.3505,
+          "minimum": 15353,
+          "p95": 15504,
+          "maximum": 15504
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 156444560,
+          "mean": 15644.456,
+          "minimum": 15560,
+          "p95": 15660,
+          "maximum": 15660
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 161366689,
+          "mean": 16136.6689,
+          "minimum": 15999,
+          "p95": 16190,
+          "maximum": 16190
+        }
+      },
+      "10": {
+        "raspel": {
+          "count": 10000,
+          "total": 151336390,
+          "mean": 15133.639,
+          "minimum": 15059,
+          "p95": 15214,
+          "maximum": 15214
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 154614217,
+          "mean": 15461.4217,
+          "minimum": 15447,
+          "p95": 15476,
+          "maximum": 15476
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 160692412,
+          "mean": 16069.2412,
+          "minimum": 15951,
+          "p95": 16198,
+          "maximum": 16198
+        }
+      },
+      "11": {
+        "raspel": {
+          "count": 10000,
+          "total": 151897775,
+          "mean": 15189.7775,
+          "minimum": 15145,
+          "p95": 15245,
+          "maximum": 15245
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 154571950,
+          "mean": 15457.195,
+          "minimum": 15392,
+          "p95": 15532,
+          "maximum": 15532
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 160326359,
+          "mean": 16032.6359,
+          "minimum": 15992,
+          "p95": 16085,
+          "maximum": 16085
+        }
+      },
+      "12": {
+        "raspel": {
+          "count": 10000,
+          "total": 151837635,
+          "mean": 15183.7635,
+          "minimum": 15097,
+          "p95": 15302,
+          "maximum": 15581
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 155040124,
+          "mean": 15504.0124,
+          "minimum": 15411,
+          "p95": 15635,
+          "maximum": 15767
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 161019541,
+          "mean": 16101.9541,
+          "minimum": 16018,
+          "p95": 16209,
+          "maximum": 16357
+        }
+      },
+      "13": {
+        "raspel": {
+          "count": 10000,
+          "total": 152613008,
+          "mean": 15261.3008,
+          "minimum": 15116,
+          "p95": 15654,
+          "maximum": 15654
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 155855874,
+          "mean": 15585.5874,
+          "minimum": 15470,
+          "p95": 15691,
+          "maximum": 15691
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 161496925,
+          "mean": 16149.6925,
+          "minimum": 16044,
+          "p95": 16224,
+          "maximum": 16224
+        }
+      },
+      "14": {
+        "raspel": {
+          "count": 10000,
+          "total": 151859650,
+          "mean": 15185.965,
+          "minimum": 15136,
+          "p95": 15236,
+          "maximum": 15236
+        },
+        "solidity": {
+          "count": 10000,
+          "total": 155264844,
+          "mean": 15526.4844,
+          "minimum": 15479,
+          "p95": 15559,
+          "maximum": 15559
+        },
+        "vyper": {
+          "count": 10000,
+          "total": 161186289,
+          "mean": 16118.6289,
+          "minimum": 16070,
+          "p95": 16163,
+          "maximum": 16163
+        }
+      }
+    }
+  }
+}

@@ -59,6 +59,10 @@ The [Rust lowering](../compiler/src/native/state/lower.rs) propagates conservati
 
 For example, when 0 ≤ a ≤ d and d > 0, floor(ay/d) ≤ y. For k = floor(M/d), scaling a and d by k preserves the ratio and both fit in a word. The scaled divisor is at least 2⁶³. The compiler can now divide using the [normalized wide arithmetic routine](../compiler/src/native/state/wide.rs). For smaller denominators, [a separate split](../compiler/src/native/state/bounded.rs) computes the same quotient with 21-bit pieces. The compiler uses only public operands and proven bounds. These derivations justify specific optimizations. Differential tests check the emitters, which have no end-to-end correctness proof.
 
+When two adjacent assignments share an immutable fraction a/d with these bounds, the sBPF backend can reuse its normalization. The [register optimizer](../compiler/src/native/state/opt.rs) keeps aliases only when incoming paths agree. The state entry relies on the VM initializing r0 to zero, so paths that preserve this register already carry the success code. See the [sBPF VM initialization](https://github.com/anza-xyz/sbpf/blob/main/src/vm.rs).
+
+The [EVM emitter](../compiler/src/native/state/evm.rs) tests high bits of a group of words with one right shift of their bitwise OR. A high bit in any word survives the OR. Every prior field is validated, even when every path overwrites it before any read. In that case the compiler can omit the copy to temporary memory.
+
 ### Where privacy applies
 
 All inputs, state, branch effects and outcomes here should be treated as public. Marking a secret `public` publishes it. This language fragment has no private input or cross-execution disclosure ledger. The [Gloam preflight example](../examples/gloam/README.md) checks a private quote-derived field on the host. Its policy and the public relay quota solve separate problems. No amount or proof witness needs to enter the quota.
@@ -140,7 +144,9 @@ The Solana generator checks the loader's account count and payload size before r
 
 We ran [five matched public predicates](../benchmarks/sbpf/README.md) in LiteSVM against a pinned Rootbit 3.5.0 checkout. The successful-call means, weighted equally across predicates, were **11.2 CU for Raspel and 17.2 CU for Rootbit**. This measures five account-free checks selected and tuned here. The [results](../benchmarks/sbpf/paired.json) include ELF hashes and separate failure measurements.
 
-For the separate [14-operation finance suite](../benchmarks/finance/README.md), one Raspel ELF averaged **136.505 CU** for accepted calls against **139.963 CU** for Rootbit 3.5 range. Raspel had lower means on six operations. Rootbit had lower means on eight and a smaller ELF. A [second seed](../benchmarks/finance/holdout.json) preserved that ordering. The [EVM state replay](../benchmarks/evm/README.md) checks correctness only. Neither replay measures private computation.
+In a separate [14-operation finance replay](../benchmarks/finance/README.md), Raspel averaged **130.698 CU** against **139.963 CU** for Rootbit 3.5 range on 140,000 accepted calls. Raspel used less compute on average for all 14 operations on both the published inputs and a [second draw](../benchmarks/finance/holdout.json). The binaries measured 8,256 and 8,392 bytes respectively.
+
+The [EVM comparison](../benchmarks/evm/finance/README.md) uses the same published inputs and a controller check. Mean cold execution gas was **33,256** for Raspel, **33,272** for Solidity and **34,231** for Vyper. Solidity had the lowest P95 and smallest deployed runtime. These local simulations measure public state transitions only.
 
 Run the [LiteSVM harness](../benchmarks/sbpf/README.md) and [EthereumJS test](../benchmarks/evm/README.md) to execute the artifacts locally. The [admission tests](../tests/test_chain.py) check rejection before code generation. The proof covers the typed model and substitutions. The emitters have execution tests and no end-to-end machine-code proof.
 
