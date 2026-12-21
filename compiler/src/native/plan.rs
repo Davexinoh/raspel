@@ -132,6 +132,7 @@ impl Plan {
                 groups[group].1.push(idx);
             }
         }
+        let mut fact_indexes = HashMap::new();
         let mut searches = Vec::new();
         let mut needed = 0;
         for (key, members) in &groups {
@@ -145,12 +146,35 @@ impl Plan {
             if inst.args.is_empty() {
                 continue;
             }
-            let candidates = scope
-                .allowed
-                .iter()
-                .chain(&scope.known)
-                .copied()
+            // A useful permission can occur anywhere in a wide policy.
+            // Index each recipient once, then look up bounded local matches
+            // before truncating. The solver still checks every substitution.
+            let facts = scope.allowed.iter().chain(&scope.known).copied();
+            let mut preferred = Vec::new();
+            if scope.allowed.len() + scope.known.len() > MAX_CANDIDATES {
+                let index = fact_indexes.entry(receiver).or_insert_with(|| {
+                    let mut index = HashMap::new();
+                    for (rank, id) in facts.clone().enumerate() {
+                        index.entry(values.number(id)).or_insert((rank, id));
+                    }
+                    index
+                });
+                for number in nearby(program, &values, original) {
+                    if let Some(&(rank, id)) = index.get(&number) {
+                        if inst.ty == program.code[id].ty {
+                            preferred.push((rank, id));
+                        }
+                    }
+                }
+                preferred.sort_unstable();
+            }
+            let fallback = facts
                 .chain(earlier.iter().rev().copied())
+                .take(MAX_CANDIDATES);
+            let candidates = preferred
+                .iter()
+                .map(|&(_, id)| id)
+                .chain(fallback.filter(|&id| !preferred.iter().any(|&(_, p)| p == id)))
                 .take(MAX_CANDIDATES)
                 .chain(literals..literals + 2)
                 .filter(|&id| original != id && inst.ty == program.code[id].ty)

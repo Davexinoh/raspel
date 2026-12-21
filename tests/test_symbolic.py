@@ -1023,6 +1023,33 @@ class Symbolic(unittest.TestCase):
             self.assertEqual(text.count("store i64"), 32)
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_search_prioritizes_matching_facts_before_truncating(self):
+        prefix = "input x: Int; input pivot: Int; "
+        rules = prefix + "observer r budget 6; "
+        facts = [f"allow r x >= {i}; " for i in range(1, 33)]
+        src = prefix + "".join(
+            f"reveal if x >= pivot {{ pivot >= {i} || x >= {i} }} "
+            f"else {{ pivot >= {i} && x >= {i} }} to r; " for i in range(1, 33))
+        for index, order in enumerate((facts, reversed(facts))):
+            policy = rules + "".join(order)
+            ir, log = self.native_artifact(policy, src, f"wide{index}.ll", mode="llvm")
+            self.assertIn("queries=1 rewrites=32", log)
+            self.assertNotIn("%r1 = load", ir.read_text())
+            f, _ = self.kernel(policy, src, f"wide{index}")
+            for x in range(34):
+                expected = [v for i in range(1, 33) for v in (1, x >= i)]
+                for pivot in (0, x, 34):
+                    self.assertEqual(f([x, pivot], 32, alias=True), expected)
+
+        # A late local permission is still only a candidate. These answers
+        # have opposite polarity, even though they partition inputs alike.
+        reverse = prefix + "reveal !(x >= 32) to r;"
+        f, log = self.kernel(rules + "".join(facts), reverse, "late-opposite")
+        self.assertIn("rewrites=0", log)
+        for x in (31, 32):
+            self.assertEqual(f([x, 0], 1), [1, x < 32])
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_native_search_never_substitutes_an_opposite_predicate(self):
         # The only nearby permitted comparison has the opposite truth
         # value. Its presence is a search hint and cannot prove equality.
