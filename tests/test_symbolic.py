@@ -272,6 +272,23 @@ class Symbolic(unittest.TestCase):
             self.assertIn("PASS " + scope, proof)
         self.assertEqual(counter.read_text().splitlines(), ["start"])
 
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_exact_width_slice_preserves_baseline_and_complete_witness_inputs(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Int; input y: Int; input z: Int; "
+        rules = prefix + ("assume x >= 0 && x < 6; observer r budget 2; "
+                          "knows r x >= 3; allow r x;")
+        src = prefix + "let unused = z > 999; reveal x to r;"
+        self.assertIn("5-copy budget proof", self.invoke(rules, src, env=env))
+        script = capture.read_text()
+        self.assertIn("case4_z", script)
+        self.assertNotIn(" 999)", script)
+        denial = self.invoke(rules.replace("knows r x >= 3;", ""), src, 1, env=env)
+        self.assertIn("5 distinct transcripts", denial)
+        for name in ("x", "y", "z"):
+            self.assertIn("case4_" + name, denial)
+        self.assertNotIn(" 999)", capture.read_text())
+
     def test_ordered_exact_width_at_copy_limit(self):
         prefix = "input x: Int; "
         rules = prefix + "observer r budget 4; allow r x;"

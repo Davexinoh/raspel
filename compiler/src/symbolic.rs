@@ -303,11 +303,16 @@ impl Problem<'_> {
             .collect()
     }
 
-    fn query_script(&self, copies: usize, conditions: Vec<String>) -> (String, Vec<String>) {
+    fn query_script(
+        &self,
+        copies: usize,
+        conditions: Vec<String>,
+        live: Option<&[bool]>,
+    ) -> (String, Vec<String>) {
         let mut smt = String::from("(set-option :timeout 5000)\n");
         let mut names = vec![];
         for w in 0..copies {
-            let (defs, domain) = self.world(w, false);
+            let (defs, domain) = self.world_slice(w, false, live);
             smt.push_str(&defs);
             writeln!(smt, "(assert {})", and(domain)).unwrap();
             for &r in &self.policy.inputs {
@@ -344,8 +349,9 @@ impl Problem<'_> {
         copies: usize,
         conditions: Vec<String>,
         witness: bool,
+        live: Option<&[bool]>,
     ) -> Result<Option<String>> {
-        let (smt, names) = self.query_script(copies, conditions);
+        let (smt, names) = self.query_script(copies, conditions, live);
         match solve(&smt)?.as_str() {
             "unsat" => Ok(None),
             "sat" if witness => self.witness(smt, names).map(Some),
@@ -398,7 +404,14 @@ impl Problem<'_> {
                 }
             }
         }
-        self.query(n, clauses, witness)
+        // All witness copies need the same literal numbering and input
+        // names. The only additional roots are the two compared tuples.
+        let mut live = vec![false; self.program.code.len()];
+        for &r in base.iter().chain(trace) {
+            live[r] = true;
+        }
+        self.include_domain_and_dependencies(&mut live);
+        self.query(n, clauses, witness, Some(&live))
     }
 
     // Return min(actual width, MAX_COPIES). The caller supplies established
@@ -523,7 +536,7 @@ impl Problem<'_> {
                     equal(&s.allowed, 0, 1),
                     format!("(not {})", equal(&[tag], 0, 1)),
                 ];
-                if let Some(pair) = self.query(2, presence, true)? {
+                if let Some(pair) = self.query(2, presence, true, None)? {
                     report!(self,
                         "DENY {} | authority at line {}: presence versus silence reveals a forbidden distinction\n{pair}",
                         s.name, gate.line
@@ -532,7 +545,7 @@ impl Problem<'_> {
                 }
             }
             let bad = separation(&s.known, &s.allowed, &s.trace);
-            let (smt, names) = self.query_script(2, vec![bad]);
+            let (smt, names) = self.query_script(2, vec![bad], None);
             let w = self.witness(smt, names)?;
             report!(
                 self,
@@ -590,7 +603,7 @@ impl Problem<'_> {
                 equal(&[target], 1, 2),
             ]);
             let missing = format!("(forall ({vars}) (not {}))", and(constraints));
-            if let Some(w) = self.query(2, vec![baseline.clone(), missing], true)? {
+            if let Some(w) = self.query(2, vec![baseline.clone(), missing], true, None)? {
                 report!(self,
                     "DENY {} | preserve: case0's transcript excludes case1's target (policy line {policy_line})\n{w}",
                     s.name

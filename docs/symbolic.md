@@ -144,6 +144,8 @@ Each pair starts with agreement on its own baseline and given facts. If every ob
 
 A separate batch tests history refinement. It uses each scope’s own baseline, retained prefix and proposed observations. The compiler keeps a proposal whenever any scope gains a distinction. Both batches require exactly one conclusive response for the domain and one per submitted scope. Missing, unexpected, extra or unknown responses stop the operation. Request strategy, exact width, preservation and diagnostic witness queries retain their separate obligations. No solver process or answers survive the operation.
 
+Queries for distinct transcripts use the dependencies of the baseline and observation tuples, along with every input and assumption. All copies use the same slice so literal labels agree and witnesses still report even unused inputs. Preservation keeps the full graph across both existential worlds and the universally quantified world.
+
 ## 7. Mathematical integers and real execution
 
 Default proofs and builds restrict Int inputs to the signed 64-bit range. `prove --math-int` removes these input bounds. Literals still use the source language's range. The native backend always repeats its own machine-domain analysis. For example, `x > 9223372036854775807` is constant for machine integers and informative over mathematical integers.
