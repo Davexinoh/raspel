@@ -12,8 +12,8 @@ root = Path(__file__).resolve().parents[1]
 output = root / "output/pdf/foundations.pdf"
 output.parent.mkdir(parents=True, exist_ok=True)
 doc = Canvas(str(output), pagesize=(612, 792), invariant=True)
-doc.setTitle("Disclosure as a computational resource")
-doc.setAuthor("Disclosure language research draft")
+doc.setTitle("Raspel 0.2 | Disclosure as a computational resource")
+doc.setAuthor("Raspel research draft")
 ink, teal, grey = "#142940", "#006D66", "#526478"
 
 
@@ -33,13 +33,15 @@ def paragraph(y, content, face, size, leading, color):
 
 def page(number, section):
     title, *blocks = section.strip().split("\n\n")
-    label(56, 746, "LANGUAGE RESEARCH    /    FOUNDATIONS", "Helvetica-Bold", 9, teal)
-    label(487, 746, "DRAFT   0.1", "Helvetica-Bold", 9, grey)
+    doc.bookmarkPage(str(number))
+    doc.addOutlineEntry(title, str(number))
+    label(56, 746, "RASPEL     /     FOUNDATIONS     /     " + ("CORE" if number <= 6 else "HISTORY AND OBSERVERS"), "Helvetica-Bold", 9, teal)
+    label(487, 746, "DRAFT   0.2", "Helvetica-Bold", 9, grey)
     doc.setStrokeColor(HexColor("#BCCDCB"))
     doc.line(56, 732, 556, 732)
     doc.line(56, 55, 556, 55)
     label(56, 35, "Disclosure as a computational resource", size=9, color=grey)
-    label(523, 35, f"{number:02d} / 06", "Helvetica-Bold", 9, teal)
+    label(523, 35, f"{number:02d} / {len(sections):02d}", "Helvetica-Bold", 9, teal)
     y = paragraph(711, title, "Times-Bold", 29, 32, ink) - 17
     for index, block in enumerate(blocks):
         if block.startswith("    "):
@@ -69,6 +71,7 @@ def page(number, section):
 
 
 source = (root / "paper/foundations.md").read_text(encoding="utf-8")
-for i, part in enumerate(re.split(r"^# ", source, flags=re.M)[1:], 1):
+sections = re.split(r"^# ", source, flags=re.M)[1:]
+for i, part in enumerate(sections, 1):
     page(i, part)
 doc.save()

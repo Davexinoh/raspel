@@ -1,0 +1,13 @@
+# Both apps publish explicit booleans linked to the same person on the same date.
+worlds             under18  18to20  21plus
+view adult         no       yes     yes
+view at_least_21   no       no      yes
+
+observer app_a budget 1
+  allow adult
+observer app_b budget 1
+  allow at_least_21
+
+# Model a reader who sees both apps' published answers.
+coalition public app_a app_b budget 1
+  allow adult at_least_21

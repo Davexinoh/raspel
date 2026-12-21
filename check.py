@@ -59,19 +59,35 @@ class Observer:
     reveal: list = field(default_factory=list)
 
 
-def parse(source):
-    worlds, views, observers = (), {}, {}
+def declarations(source):
+    """Read a common finite domain, then return the policy lines."""
+    worlds, views, policies = (), {}, []
     for line, raw in enumerate(source.splitlines(), 1):
         words = raw.partition("#")[0].split()
         if not words:
             continue
         op, *args = words
+        if policies:
+            policies.append((line, words))
+            continue
         if op == "worlds" and not worlds and args and len(set(args)) == len(args):
             worlds = tuple(args)
-        elif (op == "view" and worlds and not observers and len(args) == len(worlds)+1
+        elif (op == "view" and worlds and len(args) == len(worlds)+1
               and args[0] not in views):
             views[args[0]] = tuple(args[1:])
-        elif (op == "observer" and views and len(args) == 3 and args[1] == "budget"
+        elif op in ("observer", "coalition") and views:
+            policies.append((line, words))
+        else:
+            raise ValueError(f"line {line} invalid domain declaration: {raw.strip()}")
+    return worlds, views, policies
+
+
+def parse(source):
+    worlds, views, policies = declarations(source)
+    observers = {}
+    for line, words in policies:
+        op, *args = words
+        if (op == "observer" and len(args) == 3 and args[1] == "budget"
               and args[2].isascii() and args[2].isdigit() and args[0] not in observers):
             current = Observer(args[0], int(args[2]))
             observers[current.name] = current
@@ -79,7 +95,7 @@ def parse(source):
               and all(a in views for a in args) and (op == "reveal" or not current.reveal)):
             getattr(current, op).extend(args)
         else:
-            raise ValueError(f"line {line} invalid declaration or reference: {raw.strip()}")
+            raise ValueError(f"line {line} invalid declaration or reference: {' '.join(words)}")
     if not observers or any(not o.reveal for o in observers.values()):
         raise ValueError("expected observers with at least one reveal each")
     return worlds, views, list(observers.values())

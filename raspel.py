@@ -1,0 +1,188 @@
+"""Raspel 0.2. A local model checker for persistent, deterministic observations."""
+import argparse
+from contextlib import closing
+from dataclasses import dataclass, field
+import json
+from math import log2
+from pathlib import Path
+import sqlite3
+import sys
+
+from check import branches, declarations, join, split
+
+
+@dataclass
+class Scope:
+    name: str
+    budget: int
+    members: tuple = ()
+    knows: list = field(default_factory=list)
+    allow: list = field(default_factory=list)
+    preserve: list = field(default_factory=list)
+
+
+def parse_model(source):
+    worlds, views, lines = declarations(source)
+    scopes = {}
+    current = None
+    for line, words in lines:
+        op, *args = words
+        if op in ("observer", "coalition") and len(args) >= 3:
+            name, *members, keyword, budget = args
+            if (keyword == "budget" and budget.isascii() and budget.isdigit()
+                    and name not in scopes and
+                    ((op == "observer" and not members) or
+                     (op == "coalition" and len(members) >= 2
+                      and len(set(members)) == len(members)
+                      and all(m in scopes and not scopes[m].members for m in members)))):
+                current = Scope(name, int(budget), tuple(members))
+                scopes[name] = current
+                continue
+        if (current and op in ("knows", "allow", "preserve") and args
+                and not (current.members and op == "knows")
+                and all(v in views for v in args)):
+            getattr(current, op).extend(args)
+            continue
+        raise ValueError(f"line {line} invalid scope or view: {' '.join(words)}")
+    if not scopes:
+        raise ValueError("expected at least one observer")
+    return worlds, views, scopes
+
+
+def pool(initial, views):
+    for view in views:
+        initial = join(initial, view)
+    return initial
+
+
+def eliminated(base, history, target):
+    """Find an initially possible target label eliminated in some history cell."""
+    expected, remaining = {}, {}
+    for b, h, label in zip(base, history, target):
+        expected.setdefault(b, set()).add(label)
+        remaining.setdefault(h, set()).add(label)
+    for i, (b, h) in enumerate(zip(base, history)):
+        if len(expected[b]) != len(remaining[h]):  # history refines base
+            return i, min(expected[b] - remaining[h])
+    return None
+
+
+class Model:
+    def __init__(self, source):
+        self.worlds, self.views, self.scopes = parse_model(source)
+        self.initial = {
+            s.name: pool((0,) * len(self.worlds), (self.views[v] for v in s.knows))
+            for s in self.scopes.values() if not s.members
+        }
+
+    def pooled(self, scope, state):
+        if not scope.members:
+            return state[scope.name]
+        return pool((0,) * len(self.worlds), (state[m] for m in scope.members))
+
+    def evaluate(self, state, event=None):
+        """Return the proposed partition map or the original on any denial."""
+        after = state.copy()
+        if event is not None:
+            view, recipients = event
+            if view not in self.views or not recipients or not set(recipients) <= state.keys():
+                raise ValueError("expected a declared view and individual recipient(s)")
+            for name in recipients:
+                after[name] = join(state[name], self.views[view])
+        lines, ok = [], True
+        for scope in self.scopes.values():
+            base = self.pooled(scope, self.initial)
+            old = self.pooled(scope, state)
+            new = self.pooled(scope, after)
+            allowed = pool(base, (self.views[v] for v in scope.allow))
+            count = len(branches(base, new))
+            previous = len(branches(base, old))
+            step = len(branches(old, new))
+            errors = []
+            pair = split(allowed, new)
+            if pair:
+                i, j = pair
+                errors.append(f"policy forbids separating {self.worlds[i]} and {self.worlds[j]}")
+            if (count - 1).bit_length() > scope.budget:
+                errors.append(f"budget exceeded ({count} transcripts)")
+            for v in scope.preserve:
+                loss = eliminated(base, new, self.views[v])
+                if loss:
+                    i, label = loss
+                    errors.append(f"preserve {v} failed: at {self.worlds[i]}, "
+                                  f"{label} is ruled out")
+            decision = "DENY " + " | ".join(errors) if errors else "PASS"
+            lines.append(f"{scope.name} | step {log2(step):.3f} | "
+                         f"total {log2(count):.3f}/{scope.budget} bits | "
+                         f"delta {log2(count / previous):.3f} | {decision}")
+            ok = ok and not errors
+        return (after if ok else state), ok, "\n".join(lines)
+
+
+def initialize(path, source):
+    model = Model(source)
+    # Exclusive creation prevents accidentally resetting an existing history.
+    with path.open("xb"):
+        pass
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE session (id INTEGER PRIMARY KEY CHECK(id=1), "
+                   "model TEXT NOT NULL, histories TEXT NOT NULL)")
+        db.execute("INSERT INTO session VALUES (1, ?, ?)", (source, json.dumps(model.initial)))
+
+
+def run(path, event=None):
+    # Serialize the read, coalition check and write, including across processes.
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT model, histories FROM session WHERE id=1").fetchone()
+        if row is None:
+            raise ValueError("missing session")
+        model = Model(row[0])
+        saved = json.loads(row[1])
+        if not isinstance(saved, dict) or saved.keys() != model.initial.keys():
+            raise ValueError("invalid observers in saved state")
+        state = {}
+        for name, base in model.initial.items():
+            history = saved[name]
+            if (not isinstance(history, list) or len(history) != len(base)
+                    or any(type(v) is not int for v in history)
+                    or tuple(history) != join(base, history)):
+                raise ValueError(f"invalid saved partition for {name}")
+            state[name] = tuple(history)
+        after, ok, report = model.evaluate(state, event)
+        if ok and event is not None and after != state:
+            db.execute("UPDATE session SET histories=? WHERE id=1", (json.dumps(after),))
+        return ok, report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    create = sub.add_parser("init", help="create a session from a model")
+    create.add_argument("model", type=Path)
+    create.add_argument("database", type=Path)
+    status = sub.add_parser("status", help="show the committed disclosure costs")
+    status.add_argument("database", type=Path)
+    step = sub.add_parser("step", help="simulate an observation and commit only if allowed")
+    step.add_argument("database", type=Path)
+    step.add_argument("view")
+    step.add_argument("recipients", nargs="+")
+    args = parser.parse_args()
+    try:
+        if args.command == "init":
+            initialize(args.database, args.model.read_text(encoding="utf-8"))
+            print(f"Created {args.database}")
+            return 0
+        event = (args.view, args.recipients) if args.command == "step" else None
+        ok, report = run(args.database, event)
+        print(report)
+        if event is not None:
+            print("ACCEPTED" if ok else "REJECTED | state unchanged")
+        return int(not ok)
+    except (ValueError, OSError, sqlite3.Error) as error:
+        print(f"raspel: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

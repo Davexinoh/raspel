@@ -1,10 +1,92 @@
-# Disclosure as a computational resource
+# Raspel
 
-What can someone tell apart after your program runs?
+**What can someone tell apart after your program runs?**
 
-This is an early language design experiment. The [six-page paper](output/pdf/foundations.pdf) and [editable draft](paper/foundations.md) define a model of what a recipient can learn. The [reference checker](check.py) evaluates explicit tables of possible observations. The long-term goal is to infer and compose those observations across functions in a general-purpose language.
+Raspel is a general-purpose language research project. Its first prototype checks which distinctions an output reveals, how those distinctions accumulate over time and what recipients can infer by pooling their records.
 
-## Try the checker
+Read the [12-page foundations paper](output/pdf/foundations.pdf) or the [editable draft](paper/foundations.md). Pages 7–12 develop persistence, observer composition and the conditions for committing a release. The checker uses explicit tables today. Inferring these views from ordinary code is the next compiler problem.
+
+## Run two processes against one history
+
+Python 3.9+ and its standard library are enough. Run the following from the repository root in a POSIX shell. Each command starts a new process. Use a fresh directory each time you want to start a new experiment.
+
+```sh
+session=$(mktemp -d)
+python3 raspel.py init examples/schedule.rsp "$session/schedule.sqlite"
+python3 raspel.py step "$session/schedule.sqlite" building facilities
+python3 raspel.py step "$session/schedule.sqlite" shift scheduler
+python3 raspel.py status "$session/schedule.sqlite"
+```
+
+Facilities learns the building. The scheduler proposes learning the shift. Both individual policies allow the proposal. A reader who combines the records would learn the team, so the second step returns status 1. The status command confirms that only the first observation was recorded.
+
+```text
+shared | step 1.000 | total 2.000/2 bits | delta 1.000 | DENY preserve team failed: at a, support is ruled out
+REJECTED | state unchanged
+```
+
+## Write a model
+
+```text
+worlds        a       b       c       d
+view building north   north   south   south
+view shift    day     night   day     night
+view team     design  support support design
+
+observer facilities budget 1
+  allow building
+  preserve team
+observer scheduler budget 1
+  allow shift
+  preserve team
+coalition shared facilities scheduler budget 2
+  allow building shift
+  preserve team
+```
+
+Each world is a feasible case. The columns must refer to the same cases for every recipient. An observer may start with one or more `knows` views. The default is a single undivided group of worlds. A `coalition` pools the baselines and histories of at least two distinct, previously declared observers. Declare every group you want checked. Only individual observers can receive a step.
+
+Each release must pass three independent checks for everyone affected.
+
+| Rule | Requirement |
+| --- | --- |
+| `allow` | Worlds agreeing on baseline and permitted views must stay indistinguishable. Without an allowance only already known distinctions can pass. |
+| `budget` | In each initial cell, the number of possible transcripts must stay at or below two raised to the integer budget. |
+| `preserve` | Every originally possible value of each listed target must remain possible. To preserve pairs, declare one view of the pairs. This rule does not bound changes in probabilities. |
+
+The report gives the worst split of a current cell as `step`, the worst cumulative cost from the original baseline as `total`, and the increase in that total as `delta`. All three are measured in bits. A step can have positive cost with zero delta. Logs are for display. The budget decision uses integer counts.
+
+## More experiments
+
+Using the same temporary directory, run each group separately. The last step in each group is intentionally denied.
+
+```sh
+python3 raspel.py init examples/wallet.rsp "$session/wallet.sqlite"
+python3 raspel.py step "$session/wallet.sqlite" adult app_a
+python3 raspel.py step "$session/wallet.sqlite" adult app_a
+python3 raspel.py step "$session/wallet.sqlite" at_least_21 app_b
+```
+
+The duplicate is free. Two linked age thresholds produce three possible answer pairs. The public reader has a one-bit budget.
+
+```sh
+python3 raspel.py init examples/sensor.rsp "$session/sensor.sqlite"
+python3 raspel.py step "$session/sensor.sqlite" yesterday dashboard
+python3 raspel.py step "$session/sensor.sqlite" yesterday dashboard
+python3 raspel.py step "$session/sensor.sqlite" today dashboard
+```
+
+The same sensor at different times can reveal different facts. Each world here is a two-day trace. The model must include all feasible traces.
+
+## State and limits
+
+The session checker simulates proposals. It never sends data. It stores the original model and current partition labels for each individual in one local SQLite file. Group histories are derived. `init` refuses to overwrite a file. `step DATABASE VIEW RECIPIENT [RECIPIENT ...]` checks all scopes within a single write transaction. The process returns 0 on acceptance, 1 on rejection and 2 on an input or storage error. Denial leaves all participants unchanged.
+
+Protect the database and diagnostics. They may contain sensitive labels. This experiment assumes a trusted database, complete observer lists and no observable side effects of rejections. Copies, restored snapshots, unmodeled communications and external sends are outside its guarantee. There is no automatic account linking, chain integration or distributed enforcement.
+
+## Original one-shot checker
+
+The earlier `.flow` format keeps the full proposal inside a file and can suggest local repairs for an authority violation. The session format uses `.rsp` files and supplies events on the command line. These formats are experimental.
 
 Use Python 3.9 or newer. The checker and tests need only the standard library.
 
@@ -49,7 +131,7 @@ This example assumes explicit results and a known link. It holds other observati
 - `worlds` lists distinct possible inputs. Each `view` supplies one label per world in that order. Identical labels inside a view mean indistinguishable observations.
 - `observer NAME budget B` starts an independent check with a nonnegative integer limit in bits.
 - `knows` declares the initial view. `allow` declares the additional distinctions permitted. Both default to no distinctions. Place them before the first release.
-- `reveal` lists proposed observations in order. The checker tests each prefix and stops at the first denial for that observer. Combine recipients explicitly to test pooling. Comments begin with `#`.
+- `reveal` lists proposed observations in order. The checker tests each prefix and stops at the first denial for that observer. For this original format, supply the pooled observations explicitly. Comments begin with `#`.
 
 The step cost measures the largest number of new branches in any current cell, in log base two. The joint cost measures the whole transcript relative to the initial view. Decisions use integer counts. If two worlds agree on everything known and allowed, a release must also keep them together, even when the budget has room.
 

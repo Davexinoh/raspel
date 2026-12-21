@@ -1,0 +1,18 @@
+# Four feasible assignments. A shift and a building each leave both teams
+# possible. Together they reveal the team. The labels are synthetic.
+worlds        a       b       c       d
+view building north   north   south   south
+view shift    day     night   day     night
+view team     design  support support design
+
+observer facilities budget 1
+  allow building
+  preserve team
+
+observer scheduler budget 1
+  allow shift
+  preserve team
+
+coalition shared facilities scheduler budget 2
+  allow building shift
+  preserve team

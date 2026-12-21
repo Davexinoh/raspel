@@ -1,0 +1,6 @@
+# Every world is a possible two-day activity trace.
+worlds         quiet     arrived    left      stayed
+view yesterday no        no         yes       yes
+view today     no        yes        no        yes
+observer dashboard budget 1
+  allow yesterday today

@@ -1,6 +1,6 @@
 # Disclosure as a computational resource
 
-A program answers a question. What can its recipient now tell apart? Our proposal for a general-purpose language starts with this question at every observable effect. The compiler should remember what each recipient has seen, check which distinctions the program may reveal, and bound how many new distinctions it makes.
+A program answers a question. What can its recipient now tell apart? Raspel, a proposed general-purpose language, starts with this question at every observable effect. The compiler should remember what each recipient has seen, check which distinctions the program may reveal, and bound how many new distinctions it makes.
 
 ## The one-bit mistake
 
@@ -120,9 +120,9 @@ A function should summarize what different callers can observe, so that callers 
 
 ## The boundary of a proof
 
-A declaration must account for return values, logs, errors, recipients, silence, timing and any other observable behavior in scope. The checker sees only supplied columns. Pooling recipients requires a separate observer with their combined baseline and outputs. History spans a single declared scenario. Across requests it must be carried forward explicitly.
+A declaration must account for return values, logs, errors, recipients, silence, timing and any other observable behavior in scope. The checker sees only supplied columns. The original checker evaluates a single declared scenario. The session checker on pages 7-12 persists histories and pools declared groups across invocations.
 
-Randomness, unbounded loops, changing secrets, concurrency and persistent histories need further semantics. A first compiler experiment should handle finite expressions and conditionals, then compare every inferred view with exhaustive execution on small inputs. The test of soundness is whether a supposedly safe program has a forbidden pair or too many transcripts.
+Randomness, unbounded loops, unbounded changes to secrets and distributed execution need further semantics. A first compiler experiment should handle finite expressions and conditionals, then compare every inferred view with exhaustive execution on small inputs. The test of soundness is whether a supposedly safe program has a forbidden pair or too many transcripts.
 
 ## Where this fits
 
@@ -137,3 +137,147 @@ The algebra is established work [1, 2]. Knowledge tracking across queries [3] an
 [4] [Anosy. Approximated knowledge synthesis with refinement types for declassification.](https://arxiv.org/abs/2203.12069)
 
 [5] [Duet. A language and linear type system for enforcing differential privacy.](https://arxiv.org/abs/1909.02481)
+
+# What must survive a restart?
+
+Consider a scheduling service. Yesterday it revealed a building. Today it might reveal a shift. Even if both answers cost one bit in isolation, a second copy of the building and the first copy of the shift can have different consequences. A saved bit count cannot distinguish those cases.
+
+## State for one observer
+
+Fix the world set W, a starting partition B, a policy and deterministic views. H is the partition induced by everything the observer has seen, including B. Assume perfect recall and the same feasible worlds throughout a session. The model treats the occurrence and choice of each proposed query as fixed across worlds.
+
+    H(0) = B
+    H(t+1) = H(t) join E(t+1)       for an accepted event
+    H(t+1) = H(t)                   for a private rejection
+
+Proposition 1. Resuming with the same B and H gives the same future decisions as replaying the accepted prefix. This holds for fixed policies that depend on the observations only through their partitions.
+
+Proof. At restart, both executions have the same H. A common next view produces the same joined partition and hence the same policy verdict. Acceptance installs that partition in both runs. Private rejection changes neither. Induct over the remaining proposals.
+
+## How much can we discard?
+
+Proposition 2. An exact summary that answers every possible question of the form "does this next view add zero distinctions?" must distinguish all distinct reachable H partitions.
+
+Proof. Take distinct partitions H and K. At least one order comparison fails. If H is not below K, propose a view labeling the cells of H. It costs zero at H and strictly more at K. Otherwise use K. Merging these states would force one wrong answer. With a shared baseline and repeatable queries, if H is not below K, some past query forming H must itself fail to be below K. Otherwise their join with the baseline would be below K. Repeating that query suffices. The reverse case is symmetric.
+
+# Two meanings of incremental cost
+
+A service may want to report how much the next answer splits the current possibilities, and how much it increases the cumulative budget used. These quantities need separate names. Let H be the history, B its original baseline, and J = H join E.
+
+    step(E)   = log2 m(E | H)
+    total(H)  = log2 m(H | B)
+    delta(E)  = total(J) - total(H)
+    0 <= delta(E) <= step(E)
+
+Proof. J refines H, so no baseline cell loses children. The sequential bound on page 3 gives m(J | B) <= m(H | B) times m(E | H). Take logarithms and subtract total(H). The deltas telescope from zero. The step costs need not telescope.
+
+## A new distinction at zero delta
+
+    world               a    b    c    d    e
+    baseline            L    L    L    R    R
+    current label       1    2    3    4    4
+    next answer         0    0    0    0    1
+
+The left cell already contains three histories. The right cell grows from one to two. The largest cell count stays at three. The step is one bit and the delta is zero. An observer in the right cell can now distinguish d from e. A permission forbidding that distinction must still reject the event.
+
+## A cumulative limit
+
+For an integer budget k, require m(J | B) <= 2^k on every proposed update. Replacing B with H changes the question to a local one. Keeping B while discarding H loses the ability to recognize repeated disclosures. Both are necessary for this accounting rule. The checker stores B through the fixed model and H through its cell labels.
+
+# What observers learn together
+
+A coalition C is a declared set of recipients that can pool their observations on the same world. This models distributed knowledge [6]. For each member i, let B_i be its own baseline and H_i its current history. The pooled observer starts with the members' combined background information.
+
+    B_C = join over i in C of B_i
+    H_C = join over i in C of H_i
+    cell(H_C,w) = intersection over i in C of cell(H_i,w)
+
+The last identity follows by equality of tuples. A world remains possible after pooling exactly when every member's observation agrees with that world. Seeing the same public answer through three members adds the same distinction once.
+
+## An upper bound for a group
+
+    m(H_C | B_C) <= product over i in C of m(H_i | B_i)
+
+Proof. Fix one B_C cell. It lies inside one B_i cell for each i. Member i therefore contributes at most m(H_i | B_i) different labels. The possible tuples are a subset of the Cartesian product of these label sets. Count them and maximize over B_C cells. Taking logarithms gives an additive upper bound.
+
+This bound can be tight for independent coordinates. For duplicate releases the actual count can be far smaller. Even when H_C is more informative than H_i, the measured group cost can be smaller if B_C is already more informative than B_i.
+
+## Each group needs its own contract
+
+A coalition has its own budget, allowed view and protected attributes. Pooling individual permissions by default would authorize exactly the combinations we want to examine. For a public feed, include everything a reader can actually observe. If recipients also have private records, create separate public observers to avoid silently assuming those records are public.
+
+# Preserving possible answers
+
+A team assignment may be sensitive even when the building and shift are accepted facts. The preserve rule requires every target value possible in an initial cell to remain possible in each resulting cell. This is a possibilistic secrecy condition [7].
+
+    Values(S,H,w) = { S(u) : H(u) = H(w) }
+    preserve S  iff  for every w,
+        Values(S,H,w) = Values(S,B,w)
+
+Because H refines B, the left set can only shrink. A missing label witnesses failure. Equivalently, every resulting cell must intersect every initially feasible target class in its baseline cell. If a label is lost, further observations cannot restore it under perfect recall.
+
+## A counterexample to checking people separately
+
+    assignment        a          b          c          d
+    building          north      north      south      south
+    shift             day        night      day        night
+    team              design     support    support    design
+
+In examples/schedule.rsp the baseline is constant. Each building and each shift contains both teams. Each individual observation satisfies preserve team. For the north and day pair, only assignment a remains, eliminating support. Every pair identifies the team. The coalition fits its two-bit budget and explicitly permits both columns. Only the preserve rule rejects this release.
+
+## What is protected?
+
+Preservation does not bound changes in probability. A label can remain possible while becoming very unlikely. A target already determined at baseline passes vacuously. Two separate preserve rules check each target individually. To protect their joint possibilities, declare a single view labeling the target pairs.
+
+An exact group test uses intersections of member cells before computing target values. Intersecting the members' lists of possible teams would incorrectly leave both teams in this example.
+
+# A wallet across two applications
+
+In examples/wallet.rsp two applications disclose explicit yes or no answers about a single person at a fixed date. The public reader can link the results. We hold timing, sender information and all other observations constant to isolate the effect of composing the two answers.
+
+    age band              under 18      18 to 20      21 plus
+    at least 18             no            yes           yes
+    at least 21             no            no            yes
+
+Each application sees two labels. The public group sees three possible pairs. The first publication costs one bit. Repeating it adds zero. For the second threshold the step is one bit, the cumulative cost is log2(3) and the delta is log2(3/2). A one-bit group budget rejects the second threshold. Checking only that step against a fresh budget would admit it.
+
+## Time belongs in the world
+
+In examples/sensor.rsp each world describes a possible two-day activity trace. A repeated question can have a different answer. Knowing today's state can also reveal yesterday's state through the constraints defining feasible trajectories.
+
+    trajectory              a       b       c       d
+    active yesterday        no      no      yes     yes
+    active today            no      yes     no      yes
+
+Repeating yesterday's recorded answer costs zero. Asking about today can add a full bit. Four trajectories are assumed possible here. A different transition model changes the result. Dynamic secrets have a broader literature [8]. This implementation requires the complete finite trajectories in advance.
+
+## The observation boundary matters
+
+In a protocol that publishes successes only, silence is observable only under the right conditions. A known request and a deadline might make it informative. An observer unaware of the request might see nothing distinguishable. An unknown link across accounts likewise requires modeling possible matchings. No chain data or proof verification enters this experiment.
+
+# A rule for committing observations
+
+A proposal specifies a fixed recipient set and an observable view. For each recipient compute its joined history. Leave all other histories untouched. Pool the proposed individual histories for every declared group. Let Q range over individuals and declared groups, with allowed view A_Q and integer limit k_Q.
+
+    For every Q, check the proposed history J_Q
+      J_Q <= B_Q join A_Q
+      m(J_Q | B_Q) <= 2^k_Q
+      preserve each declared target relative to B_Q
+
+## Safety across sessions
+
+Proposition 3. Every committed prefix obeys all declared policies under the finite model, assuming the same trusted state, serialized updates, and no unmodeled observations.
+
+Proof. At initialization every history equals its baseline. The width is one, all permissions hold and no target label is lost. Every accepted step checks all three conditions for every scope before a single commit. A rejected proposal preserves the previous valid state. Induct on serialized steps. Proposition 1 covers restarts. A check on two stale snapshots could approve both halves of the scheduling example, so serialization matters.
+
+## Limits of the prototype
+
+The SQLite transaction orders simulations on one local database. It cannot order a real network send. A copied or restored database can omit past observations. An externally visible rejection or diagnostic may itself disclose information. A deployment must model such signals, prevent rollback and handle crashes between recording and sending. The current checker sends nothing.
+
+## Further reading
+
+[6] [Stanford Encyclopedia of Philosophy. Epistemic Logic, group knowledge.](https://plato.stanford.edu/archives/win2025/entries/logic-epistemic/index.html)
+
+[7] [Halpern and O'Neill. Secrecy in Multiagent Systems.](https://www.cs.cornell.edu/people/oneill/papers/oneillk_secrecy.pdf)
+
+[8] [Mardziel et al. Quantifying Information Flow for Dynamic Secrets.](https://www.cs.umd.edu/~mwh/papers/qif-dynamic-secrets-tr.pdf)
