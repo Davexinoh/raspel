@@ -87,6 +87,8 @@ Boolean tests have at most two patterns. Testing a string against 31 labels and 
 
 The [level indicator](../examples/native/bands.ras) emits sixteen flags. The [policy](../examples/native/bands.rpl) allows sixteen ordered thresholds. Only seventeen bands are possible, so the allowed tuple fits in five bits. The authority proof connects this bound to the routed program. An exact budget query alone would need 33 executions, beyond the solver copy limit.
 
+The same bound applies to the observed flags when the policy allows the full reading instead of enumerating thresholds. For a recognized ordered choice, the selected comparison has exactly the same truth value in every world. When that comparison uses a literal, the width calculation counts its cut alongside direct comparisons of the same source. This applies both to bare flags and to the tests inside masked releases. Presence still has its own accounting. Authority checks and exact witness queries retain the original observations.
+
 **Comparisons behind a shared guard.** A conditional release of a Boolean test produces a presence flag $g$ and a payload that equals the test when $g$ is true and a fixed constant otherwise. Group paid payloads with the same guard value number. For each source $s$ in a group, let $P_s$ count its possible literal comparison patterns as above. The group, including its presence flag, has at most
 
 $$

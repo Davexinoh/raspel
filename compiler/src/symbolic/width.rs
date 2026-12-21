@@ -171,6 +171,14 @@ impl Values {
         Some((self.number(source), test))
     }
 
+    // An ordered choice has exactly the truth value of one comparison.
+    // Use that comparison for counting only. Keep the original registers
+    // for presence, baseline knowledge and exact witness queries.
+    fn counted_test(&self, program: &Program, id: usize) -> Option<(usize, LiteralTest)> {
+        let selected = self.ordered_choice(program, id).unwrap_or(id);
+        self.literal_test(program, selected)
+    }
+
     pub(super) fn cut(&self, program: &Program, id: usize) -> Option<(usize, i128)> {
         match self.literal_test(program, id)? {
             (source, LiteralTest::Cut(k)) => Some((source, k)),
@@ -296,7 +304,7 @@ impl Values {
             if inst.op != "select" || !program.code[pad].op.starts_with("const ") {
                 continue;
             }
-            if let Some(test) = self.literal_test(program, value) {
+            if let Some(test) = self.counted_test(program, value) {
                 let key = self.number(guard);
                 let known = fixed.get_or_insert_with(|| self.fixed_by(program, baseline));
                 if known[key] {
@@ -324,7 +332,7 @@ impl Values {
                 if skip.contains(&id) {
                     continue;
                 }
-                if let Some(test) = self.literal_test(program, id) {
+                if let Some(test) = self.counted_test(program, id) {
                     tests.insert(test);
                 } else {
                     bound.scale = bound.scale.saturating_add(1);

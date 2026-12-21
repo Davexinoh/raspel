@@ -140,6 +140,26 @@ class Symbolic(unittest.TestCase):
         src += "".join(f"reveal x < {i} to r; " for i in range(20, 31))
         self.assertIn("static bound <= 5 bits", self.invoke(rules, src))
 
+    def test_routed_cuts_share_width_without_granting_the_pivot(self):
+        prefix = "input x: Int; input p: Int; input g: Bool; "
+        rules = prefix + "observer r budget 6; allow r x; knows r g;"
+        parts = [f"reveal if x >= p {{ {i} <= p || x >= {i} }} "
+                 f"else {{ x >= {i} && p >= {i} }} to r" for i in range(63)]
+        bare = prefix + "".join(part + "; " for part in parts)
+        masked = prefix + "".join(part + (" when g; " if i < 32 else " when !g; ")
+                                  for i, part in enumerate(parts))
+        for math in (False, True):
+            for src in (bare, masked):
+                self.assertIn("static bound <= 6 bits", self.invoke(rules, src, math=math))
+            # One additional independent flag can double the width.
+            both = rules.replace("budget 6", "budget 4") + " allow r p;"
+            extra = prefix + "".join(part + "; " for part in parts[:15]) + "reveal p >= 0 to r;"
+            self.assertIn("17 distinct transcripts", self.invoke(both, extra, 1, math=math))
+            self.assertIn("DENY r | authority", self.invoke(rules, extra, 1, math=math))
+            unknown = both.replace("knows r g;", "allow r g;")
+            guarded = prefix + "".join(part + " when g; " for part in parts[:15])
+            self.assertIn("17 distinct transcripts", self.invoke(unknown, guarded, 1, math=math))
+
     def test_fixed_guard_accounting_keeps_unknown_presence(self):
         prefix = "input x: Int; input g: Bool; input h: Bool; "
         # An extra permission prevents the permission tuple alone from
