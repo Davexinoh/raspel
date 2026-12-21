@@ -110,6 +110,50 @@ publish:"
     Ok(ir)
 }
 
+// Emit a counted loop for complete blocks of identical, already masked
+// slots. Its trip count and every address depend only on the public layout.
+// Return the first slot left over for straight-line stores.
+fn store_blocks(ir: &mut String, start: usize, end: usize) -> usize {
+    const BLOCK: usize = 16;
+    const LOOP_AT: usize = 512;
+    let len = end - start;
+    if len < LOOP_AT {
+        return start;
+    }
+    let tail = end - len % BLOCK;
+    let first = 2 * start;
+    let limit = 2 * tail;
+    let stride = 2 * BLOCK;
+    // Give each loop its own incoming block, even after another loop.
+    writeln!(
+        ir,
+        "  br label %begin{start}
+begin{start}:
+  br label %fill{start}
+fill{start}:
+  %pos{start} = phi i64 [ {first}, %begin{start} ], [ %next{start}, %fill{start} ]
+  %base{start} = getelementptr i64, ptr %outputs, i64 %pos{start}"
+    )
+    .unwrap();
+    for offset in (0..stride).step_by(2) {
+        writeln!(
+            ir,
+            "  %dst{start}_{offset} = getelementptr i64, ptr %base{start}, i64 {offset}
+  store <2 x i64> %slot{start}, ptr %dst{start}_{offset}, align 1"
+        )
+        .unwrap();
+    }
+    writeln!(
+        ir,
+        "  %next{start} = add i64 %pos{start}, {stride}
+  %done{start} = icmp eq i64 %next{start}, {limit}
+  br i1 %done{start}, label %tail{start}, label %fill{start}
+tail{start}:"
+    )
+    .unwrap();
+    tail
+}
+
 // Packing pays off for long runs on the measured ARM64 host. Keep the
 // scalar ABI, exact output length and conservative alignment in both paths.
 fn store_run(ir: &mut String, start: usize, end: usize, presence: &str, payload: &str) {
@@ -121,7 +165,8 @@ fn store_run(ir: &mut String, start: usize, end: usize, presence: &str, payload:
   %slot{start} = insertelement <2 x i64> %tag{start}, i64 {payload}, i32 1"
         )
         .unwrap();
-        for pos in (2 * start..2 * end).step_by(2) {
+        let tail = store_blocks(ir, start, end);
+        for pos in (2 * tail..2 * end).step_by(2) {
             writeln!(
                 ir,
                 "  %out{pos} = getelementptr i64, ptr %outputs, i64 {pos}

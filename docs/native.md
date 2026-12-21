@@ -106,6 +106,8 @@ The LLVM emitter assigns domain checks to stage zero and each output slot to its
 
 For a run of at least 48 consecutive slots with the same presence, payload and masking rule, the emitter constructs a single two-word LLVM vector after masking. It stores one copy at each slot’s original offset. Shorter runs use scalar stores. The threshold is a tuning choice based on measurements on ARM64. Both paths allow the same buffer alignment and write exactly two words per slot.
 
+At 512 identical slots or more, the emitter uses a counted loop for the complete blocks of 16 slots. For a run starting at slot $s$ of length $n$, iteration $i$ writes slots $s+16i$ through $s+16i+15$. After $\lfloor n/16 \rfloor$ iterations, straight-line stores write the remaining $n \bmod 16$ pairs. All bounds and addresses come from the fixed output layout. Changing a secret input can change a pair’s contents but cannot change the number of iterations.
+
 All required input loads and every domain check precede the first output write. This preserves the original input values even if the caller reuses the same buffer for inputs and outputs. The later stages contain only total scalar operations on validated inputs. Nothing in this scheduling rule authorizes external delivery.
 
 ## 5. Scalar ABI and trust boundary

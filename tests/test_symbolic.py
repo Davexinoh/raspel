@@ -819,6 +819,29 @@ class Symbolic(unittest.TestCase):
             f([1, 0, 0], 145, code=2, capacity=289)
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_store_loops_preserve_exact_tails_and_later_inputs(self):
+        prefix = "input x: Int; input y: Int; input b: Bool; "
+        rules = prefix + "assume x >= 0; observer r budget 129; allow r x; allow r y; allow r b;"
+        src = (prefix + "reveal x to r when b; " * 512 + "reveal y to r when !b; " * 527 +
+               "reveal x == y to r; " + "reveal y to r; " * 513 + "reveal b to r; " * 511)
+        count = 512 + 527 + 1 + 513 + 511
+        for opt in (True, False):
+            path, _ = self.native_artifact(rules, src, f"blocks{opt}.ll", mode="llvm", rewrite=opt)
+            text = path.read_text()
+            self.assertEqual(text.count("phi i64"), 3)
+            # Three 16-slot loop bodies, tails of 0, 15 and 1, one shorter run.
+            self.assertEqual(text.count("store <2 x i64>"), 3*16 + 15 + 1 + 511)
+            f, _ = self.kernel(rules, src, f"blocks{opt}", opt)
+            for x, y in [(0, -2**63), (2**63-1, 2**63-1), (7, 4)]:
+                for b in (0, 1):
+                    expected = ([b, x*b] * 512 + [1-b, y*(1-b)] * 527 +
+                                [1, x == y] + [1, y] * 513 + [1, b] * 511)
+                    self.assertEqual(f([x, y, b], count, alias=True, offset=3), expected)
+            f([-1, 8, 1], count, code=2, alias=True)
+            f([0, 8, 2], count, code=2, alias=True)
+            f([0, 8, 1], count, code=2, capacity=2*count-1)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_native_shared_presence_preserves_distinct_payloads(self):
         prefix = "input x: Bool; input y: Bool; "
         rules = prefix + "observer r budget 2; allow r x; allow r y;"
