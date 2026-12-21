@@ -83,10 +83,10 @@ def eliminated(base, history, target):
     expected, remaining = {}, {}
     for b, h, label in zip(base, history, target):
         expected.setdefault(b, set()).add(label)
-        remaining.setdefault(h, set()).add(label)
+        remaining.setdefault((b, h), set()).add(label)  # key by (base, history)
     for i, (b, h) in enumerate(zip(base, history)):
-        if len(expected[b]) != len(remaining[h]):  # history refines base
-            return i, min(expected[b] - remaining[h])
+        if len(expected[b]) != len(remaining[(b, h)]):  # history refines base
+            return i, min(expected[b] - remaining[(b, h)])
     return None
 
 
