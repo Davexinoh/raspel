@@ -51,9 +51,13 @@ pub(super) fn generate(program: &Program, policy: &Policy, plan: &Plan) -> Resul
             valid = format!("%valid{r}");
         }
     }
-    let schedule = schedule(program, policy, plan);
-    emit(&mut ir, program, &schedule[0])?;
-    for (i, r) in policy.assumptions.iter().enumerate() {
+    // Eliminate exact duplicates only within the already approved live
+    // slice. Do not let a policy-only expression become an output root.
+    let numbers = program.value_numbers(|id| plan.live[id]);
+    let schedule = schedule(program, policy, plan, &numbers);
+    emit(&mut ir, program, &numbers, &schedule[0])?;
+    for (i, &root) in policy.assumptions.iter().enumerate() {
+        let r = numbers[root];
         writeln!(
             ir,
             "  %check{i} = icmp eq i64 %r{r}, 1
@@ -71,17 +75,17 @@ publish:"
     )
     .unwrap();
     for (index, slot) in plan.slots.iter().enumerate() {
-        emit(&mut ir, program, &schedule[index + 1])?;
-        let (presence, payload) = match slot.tag {
-            None => ("1".into(), format!("%r{}", slot.value)),
-            Some(tag) if !slot.remask => (format!("%r{tag}"), format!("%r{}", slot.value)),
+        emit(&mut ir, program, &numbers, &schedule[index + 1])?;
+        let value = numbers[slot.value];
+        let (presence, payload) = match slot.tag.map(|r| numbers[r]) {
+            None => ("1".into(), format!("%r{value}")),
+            Some(tag) if !slot.remask => (format!("%r{tag}"), format!("%r{value}")),
             Some(tag) => {
                 // Re-mask even when a rewrite is only equal on enabled worlds.
                 writeln!(
                     ir,
                     "  %present{index} = icmp eq i64 %r{tag}, 1
-  %masked{index} = select i1 %present{index}, i64 %r{}, i64 0",
-                    slot.value
+  %masked{index} = select i1 %present{index}, i64 %r{value}, i64 0"
                 )
                 .unwrap();
                 (format!("%r{tag}"), format!("%masked{index}"))
@@ -104,24 +108,26 @@ publish:"
 // Stage zero must complete before publishing anything. Later stages compute
 // values just before the first slot that needs them. Reverse SSA order
 // propagates the earliest deadline to every dependency in one pass.
-fn schedule(program: &Program, policy: &Policy, plan: &Plan) -> Vec<Vec<usize>> {
+fn schedule(program: &Program, policy: &Policy, plan: &Plan, numbers: &[usize]) -> Vec<Vec<usize>> {
     let mut first = vec![usize::MAX; program.code.len()];
     for &root in &policy.assumptions {
-        first[root] = 0;
+        first[numbers[root]] = 0;
     }
     for (i, slot) in plan.slots.iter().enumerate() {
         for root in slot.tag.into_iter().chain([slot.value]) {
-            first[root] = first[root].min(i + 1);
+            let r = numbers[root];
+            first[r] = first[r].min(i + 1);
         }
     }
     for (id, inst) in program.code.iter().enumerate().rev() {
         for &arg in &inst.args {
-            first[arg] = first[arg].min(first[id]);
+            let r = numbers[arg];
+            first[r] = first[r].min(first[id]);
         }
     }
     let mut stages = vec![Vec::new(); plan.slots.len() + 1];
     for (id, stage) in first.into_iter().enumerate() {
-        debug_assert_eq!(stage != usize::MAX, plan.live[id]);
+        debug_assert_eq!(stage != usize::MAX, plan.live[id] && numbers[id] == id);
         // Load all inputs before any stores, even for overlapping buffers.
         if stage != usize::MAX && !program.code[id].op.starts_with("input ") {
             stages[stage].push(id);
@@ -130,7 +136,7 @@ fn schedule(program: &Program, policy: &Policy, plan: &Plan) -> Vec<Vec<usize>> 
     stages
 }
 
-fn emit(ir: &mut String, program: &Program, stage: &[usize]) -> Result<()> {
+fn emit(ir: &mut String, program: &Program, numbers: &[usize], stage: &[usize]) -> Result<()> {
     for &r in stage {
         let inst = &program.code[r];
         if let Some(literal) = inst.op.strip_prefix("const ") {
@@ -144,7 +150,7 @@ fn emit(ir: &mut String, program: &Program, stage: &[usize]) -> Result<()> {
             writeln!(ir, "  %r{r} = add i64 0, {value}").unwrap();
             continue;
         }
-        let arg = |i: usize| inst.args[i];
+        let arg = |i: usize| numbers[inst.args[i]];
         let a = arg(0);
         match inst.op.as_str() {
             "!" => writeln!(ir, "  %r{r} = xor i64 %r{a}, 1").unwrap(),

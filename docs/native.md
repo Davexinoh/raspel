@@ -98,6 +98,8 @@ The compiler reports `verify_us` for original admission, `plan_us` for slicing a
 
 ### Scheduling by first use
 
+After planning, the LLVM emitter assigns a common value number to identical typed expressions within the live graph. This also applies with `--no-rewrite`. It preserves operand order and uses no facts about the input domain to merge values. The reported live register counts describe the plan before this step. Sharing the computation leaves every output slot and its masking obligation intact.
+
 The LLVM emitter assigns domain checks to stage zero and each output slot to its own later stage. A reverse pass over the register graph assigns each dependency the earliest stage of any consumer. Within a stage the original register order puts operands before users. Shared expressions are computed once. Independent results can be computed immediately before their stores, reducing the number of values that must remain live at once.
 
 All required input loads and every domain check precede the first output write. This preserves the original input values even if the caller reuses the same buffer for inputs and outputs. The later stages contain only total scalar operations on validated inputs. Nothing in this scheduling rule authorizes external delivery.

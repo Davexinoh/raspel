@@ -837,6 +837,28 @@ class Symbolic(unittest.TestCase):
         self.assertLess(text.index("store i64"), text.index("add i64 0, 5"))
         self.assertEqual(text.count("add i64 0, 5"), 1)
 
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_exact_sharing_schedules_guards_and_domain_before_first_use(self):
+        prefix = "input x: Int; input y: Int; "
+        rules = prefix + ("assume x >= 0; assume x >= 0; observer r budget 2; "
+                          "allow r x; allow r y;")
+        src = prefix + ("let later = x < y; reveal x >= 0 to r; "
+                        "reveal x < y to r; reveal later to r; "
+                        "reveal y < x to r when x < y; reveal y < x to r;")
+        ir, _ = self.native_artifact(rules, src, "common.ll", mode="llvm", rewrite=False)
+        text = ir.read_text()
+        self.assertEqual(text.count("icmp sge i64"), 1)
+        self.assertEqual(text.count("icmp slt i64"), 2)
+        self.assertEqual(text.count("store i64"), 10)
+        self.assertLess(text.index("icmp sge i64"), text.index("br i1 %domain"))
+        self.assertLess(text.index("store i64"), text.index("icmp slt i64"))
+        for opt in (True, False):
+            f, _ = self.kernel(rules, src, "common" + str(opt), opt)
+            for x, y in [(1, 3), (3, 1), (1, 1)]:
+                a, b = x < y, y < x
+                self.assertEqual(f([x, y], 5, alias=True), [1, 1, 1, a, 1, a, a, 0, 1, b])
+            f([-1, 8], 5, code=2, alias=True)
+
     def test_native_search_reaches_late_thresholds_in_either_policy_order(self):
         example = ROOT / "examples/native"
         policy = (example / "bands.rpl").read_text()
