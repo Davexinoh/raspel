@@ -193,6 +193,10 @@ Use `--guarded-routed` instead of `--guarded` to exercise the ordered choice pro
 
 Under `--guarded-routed`, `raspel/optimized` and `raspel/plain` compile the same routed program with and without optional rewrites. The harness checks that at 64 or more slots the optimized build uses one optional query and replaces all $n$ choices. It also builds `raspel/direct` under the identical policy, with one direct comparison per slot. The Rust and C baselines each include the routed expression and its simplified equivalent. The JSON records `guarded` for the presence condition and `guarded_routed` for this particular workload.
 
+**Controlling guard frequency.** With either guarded mode, `--guard-percent N` sets how often the guard is true in the timed input. Choose an integer from 0 through 100. The driver rounds $8192N/100$ to the nearest row and shuffles the labels deterministically with seed 1138. It sets the pivot equal to the reading for present rows and one greater for absent rows. Since no pivot exceeds the signed maximum, every controlled run reduces readings at that maximum by one, including at 100%. This keeps the readings identical across percentage settings.
+
+Before applying the requested mix, every implementation must pass the original domain, buffer, signed boundary and per-threshold checks. The driver then checks every output on the new rows before starting the clock. Omitting the option preserves the original input distribution. The JSON records the requested `guard_percent` in the environment and the observed `present_rows` per pass for each guarded implementation. Compare the same distribution across languages. A kernel that handles all absent rows with a separate branch can have different costs as guard frequency changes.
+
 Use `--tables` with `--kernel bands` to include four more baselines for unconditional or guarded routed releases, or two for direct guarded releases. Each applicable C and Rust kernel then runs both with its original threshold formula and with precomputed arrays. This matters for periods such as 17, where evaluating a remainder in the hot loop can dominate the comparison. A compiler can also optimize a formula or a table away. Measure both versions and include the faster one when comparing languages.
 
 Each array stores the thresholds in output order using the narrowest unsigned 8, 16, 32 or 64-bit element type that fits the largest value. The harness generates these arrays alongside the Raspel source before starting the compiler timers. The compiler still reads and emits the constants during the timed build. The JSON identifies the additional variants as `table-direct` and `table-routed` and records `table_bits` on each build. The same independent driver checks every variant before timing.
@@ -215,6 +219,7 @@ python3 benchmarks/native.py --kernel bands --slots 1024 --stride 20 --period 17
 python3 benchmarks/native.py --kernel bands --slots 1024 --stride 41 --period 17 --guarded --tables --translated --passes 24 --json "$d/guarded.json"
 python3 benchmarks/native.py --kernel bands --slots 119 --stride 41 --period 17 --guarded-routed --tables --translated --passes 24 --json "$d/routed.json"
 python3 benchmarks/native.py --kernel bands --slots 191 --stride 48 --period 48 --descending --guarded-routed --tables --translated --passes 16 --json "$d/blocked.json"
+python3 benchmarks/native.py --kernel bands --slots 191 --stride 48 --period 48 --descending --guarded-routed --guard-percent 50 --tables --translated --passes 16 --json "$d/half.json"
 python3 benchmarks/native.py --kernel fanout --slots 4096 --passes 8 --json "$d/fanout4096.json"
 ```
 

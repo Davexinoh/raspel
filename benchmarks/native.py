@@ -183,6 +183,8 @@ def main():
     guards.add_argument("--guarded", action="store_true", help="release bands only when reading >= pivot")
     guards.add_argument("--guarded-routed", action="store_true",
                         help="route bands through a pivot when the observer knows the guard")
+    parser.add_argument("--guard-percent", type=int, metavar="N",
+                        help="target percent of timed rows with a true guard (0–100)")
     parser.add_argument("--translated", action="store_true",
                         help="add Rust and C block loops and a hinted C loop, also for --tables")
     parser.add_argument("--descending", action="store_true", help="emit bands in descending threshold order")
@@ -200,6 +202,11 @@ def main():
         if getattr(args, option.replace("-", "_")) and args.kernel != "bands":
             parser.error(f"--{option} requires --kernel bands")
     args.guarded = args.guarded or args.guarded_routed
+    if args.guard_percent is not None:
+        if not args.guarded:
+            parser.error("--guard-percent requires --guarded or --guarded-routed")
+        if not 0 <= args.guard_percent <= 100:
+            parser.error("--guard-percent must be between 0 and 100")
     if args.slots is not None:
         limit = {"bands": 1024, "fanout": 8192}.get(args.kernel)
         if limit is None:
@@ -240,12 +247,13 @@ def main():
                "rows": 8192, "passes": args.passes, "slots": sizes,
                "descending": args.descending, "stride": args.stride, "period": args.period,
                "tables": args.tables, "guarded": args.guarded, "guarded_routed": args.guarded_routed,
-               "translated": args.translated,
+               "guard_percent": args.guard_percent, "translated": args.translated,
                "warmups": 1, "shuffle_seed": 1138}
         args.json.write_text(json.dumps({"environment": env, "results": data}, indent=2) + "\n")
 
 
 def measure(args, names, kernel, slots):
+    guard_percent = getattr(args, "guard_percent", None)
     direction = " descending" if args.descending else ""
     if args.stride != 1:
         direction += f" stride={args.stride}"
@@ -253,6 +261,8 @@ def measure(args, names, kernel, slots):
         direction += f" period={args.period}"
     if args.guarded:
         direction += " guarded-routed" if args.guarded_routed else " guarded"
+        if guard_percent is not None:
+            direction += f" guard-percent={guard_percent}"
     print(f"{kernel}{direction} (slots={slots}, passes={args.passes})")
     data = {name: {"compile": [], "ns_per_call": []} for name in names}
     rng = Random(1138)
@@ -265,7 +275,9 @@ def measure(args, names, kernel, slots):
         if kernel == "bands":
             flags.extend([f"-DSTRIDE={args.stride}LL", f"-DPERIOD={args.period}"])
         if args.guarded:
-            flags.append("-DGUARDED")
+            flags.extend(["-DGUARDED", "-DREPORT_GUARD"])
+            if guard_percent is not None:
+                flags.append(f"-DGUARD_PERCENT={guard_percent}")
         if args.descending:
             flags.append("-DDESCENDING")
         call("clang", "-std=c11", "-O3", *flags, "-I", INCLUDES, "-c", SOURCES / "driver.c", "-o", driver)
@@ -284,12 +296,22 @@ def measure(args, names, kernel, slots):
                 if rep == args.builds - 1:
                     call("clang", driver, obj, "-o", binary)
                     bins[name] = binary
+        present_rows = None
         for rep in range(-1, args.samples):
             for name in rng.sample(names, len(names)):
-                value = float(call(bins[name]))
+                result = call(bins[name])
+                if args.guarded:
+                    count, result = result.split()
+                    if present_rows is not None and int(count) != present_rows:
+                        raise RuntimeError(f"inconsistent guard counts for {name}")
+                    present_rows = int(count)
+                    data[name]["present_rows"] = present_rows
+                value = float(result)
                 if rep >= 0:
                     data[name]["ns_per_call"].append(value)
 
+    if args.guarded:
+        print(f"Guard true on {present_rows} of 8192 timed rows per pass")
     print("implementation       median ns/call    p95 ns/call    object build ms")
     for name in names:
         times = sorted(data[name]["ns_per_call"])

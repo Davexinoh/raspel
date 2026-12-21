@@ -147,11 +147,43 @@ int main(void) {
     for (int i = 0; i < ROWS; ++i) {
         if (!correct(rows[i])) return 4;
     }
+#ifdef GUARD_PERCENT
+    // The original edge cases above must pass even for a 0% or 100% run.
+    // Shuffle a fixed number of labels with a seed independent of the inputs.
+    const int target = (ROWS * GUARD_PERCENT + 50) / 100;
+    unsigned char active[ROWS];
+    for (int i = 0; i < ROWS; ++i) active[i] = i < target;
+    uint64_t state = 1138;
+    for (int i = ROWS - 1; i > 0; --i) {
+        state = state * UINT64_C(6364136223846793005) + 1;
+        const int j = (state >> 32) % (i + 1);
+        const unsigned char tmp = active[i];
+        active[i] = active[j];
+        active[j] = tmp;
+    }
+    for (int i = 0; i < ROWS; ++i) {
+        // INT64_MAX cannot be below any legal pivot. Use the same
+        // readings across controlled runs, including the 100% case.
+        if (rows[i][0] == INT64_MAX) --rows[i][0];
+        rows[i][1] = rows[i][0] + !active[i];
+        if (!correct(rows[i])) return 4;
+    }
+#endif
+#ifdef REPORT_GUARD
+    int present_rows = 0;
+    for (int i = 0; i < ROWS; ++i) present_rows += rows[i][0] >= rows[i][1];
+#ifdef GUARD_PERCENT
+    if (present_rows != target) return 5;
+#endif
+#endif
     const uint64_t start = clock_ns();
     for (int pass = 0; pass < PASSES; ++pass)
         for (int i = 0; i < ROWS; ++i)
             raspel_eval(rows[i], 3, out, WORDS);
     const uint64_t elapsed = clock_ns() - start;
+#ifdef REPORT_GUARD
+    printf("%d ", present_rows);
+#endif
     printf("%.6f\n", (double)elapsed / (ROWS * PASSES));
     return 0;
 }

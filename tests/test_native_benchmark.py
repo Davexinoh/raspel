@@ -107,6 +107,32 @@ class BandInputs(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("not allowed with argument", result.stderr)
 
+    def test_guard_percent_requires_a_guard_and_valid_percentage(self):
+        for flags, value, reason in (
+            ([], "0", "requires --guarded or --guarded-routed"),
+            (["--guarded"], "-1", "between 0 and 100"),
+            (["--guarded-routed"], "101", "between 0 and 100"),
+        ):
+            result = subprocess.run([sys.executable, str(SCRIPT), "--kernel", "bands",
+                                     *flags, "--guard-percent", value],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(reason, result.stderr)
+
+    @unittest.skipUnless(shutil.which("clang"), "requires clang")
+    def test_guard_percent_checks_exact_counts_including_signed_maximum(self):
+        measure = runpy.run_path(str(SCRIPT))["measure"]
+        # The last threshold equals INT64_MAX. A false guard is impossible
+        # at that reading, even if the pivot is also the signed maximum.
+        for percent, expected in ((0, 0), (33, 2703), (67, 5489), (100, 8192)):
+            args = SimpleNamespace(guarded=True, guarded_routed=True, descending=True,
+                                   tables=False, passes=1, samples=1, builds=1,
+                                   stride=((1 << 63) - 1) // 7, period=1, guard_percent=percent)
+            with self.subTest(percent=percent), redirect_stdout(None):
+                results = measure(args, ["c/direct", "c/routed"], "bands", 7)
+                for name in ("c/direct", "c/routed"):
+                    self.assertEqual(results[name]["present_rows"], expected)
+
     def test_translation_width_repeats_offsets_without_overrunning_slots(self):
         width = runpy.run_path(str(SCRIPT))["block_width"]
         for n in (1, 7, 16, 31, 32, 65, 129, 1024):
@@ -147,6 +173,10 @@ class BandInputs(unittest.TestCase):
             with self.subTest(n=n, descending=descending), redirect_stdout(None):
                 results = bench["measure"](args, names, "bands", n)
                 for name in names:
+                    if guarded:
+                        self.assertTrue(0 < results[name]["present_rows"] < 8192)
+                    else:
+                        self.assertNotIn("present_rows", results[name])
                     stats = results[name]["compile"][0]
                     self.assertEqual((stats["block_width"], stats["table_bits"]), (width, bits))
 
