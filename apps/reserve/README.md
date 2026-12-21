@@ -13,7 +13,7 @@ node apps/reserve/server.mjs
 
 Open the printed loopback address. Use one tab. Set `RASPELC` to the full path to an alternative compiler or `RASPEL_Z3` to the solver path if necessary. Ctrl+C shuts down the demo and removes its temporary history.
 
-The initial example uses a synthetic $215 spending limit. Click **Store**, **Partner** at $240, then **Match the store**. Open **View code** to inspect the exact sources used by the runtime.
+The initial example uses a synthetic $215 spending limit. The browser enables [an extra preservation rule](protect.rpl) by default. Click **Store**, **Partner** at $240, then **Match the store**. Open **View code** to inspect the exact sources used by the runtime.
 
 | Action | Recipient receives | What the pair can infer |
 | --- | --- | --- |
@@ -36,6 +36,21 @@ On the domain of whole-dollar limits from $0 to $500, each question by itself di
 
 [The policy](rules.rpl) allows both facts for the pair, but its one-bit lifetime budget permits at most two joint transcripts. The proof ranges over all inputs. The decision to deny the second price is the same even for someone whose first answer was no. The matching price can go through because it creates no new distinction for the pair. A first match can still teach the partner something, so the solver checks that recipient separately.
 
+## Protect the smallest group
+
+A one-bit budget by itself could still reveal an exact spending limit. Imagine that the partner offers $500. The answer yes singles out the one buyer limit of $500. The browser therefore appends this rule by default.
+
+```raspel
+let near_edge = limit < 50 || limit > 450;
+preserve network near_edge;
+```
+
+Both values of `near_edge` must remain possible after every joint answer. For a single threshold $t$ from 1 to 500, the lower group must contain 50 and the upper group must contain 450 to include an interior value. This requires $51 \le t \le 450$. Both groups also include an edge value, either 0 or 500. Their sizes are $t$ and $501-t$, each at least 51. The one-bit budget excludes any later distinct threshold.
+
+This argument depends on a contiguous whole-dollar domain, no prior knowledge and these threshold-only programs. It counts possible values, not people. It is not a general anonymity guarantee. The compiler checks the preservation constraint symbolically. The browser only explains its consequences.
+
+Try a synthetic limit and store price of $500. The protected policy blocks the first question regardless of the actual limit. Start a fresh synthetic demonstration with the checkbox cleared to compare the one-bit policy alone. A yes now identifies the exact limit.
+
 ## Write the decision once
 
 ```raspel
@@ -50,7 +65,7 @@ reveal fits(limit, 180) to store;
 
 This is the complete [store program](store.ras). The function computes. The last line names the only observation. The policy gives names to facts with `let`, and grants them independently of the program. A guest cannot change its authority by renaming a variable.
 
-Use the compiler to preview the conversation without starting a server or providing a spending limit.
+Use the compiler to preview the base one-bit policy without starting a server or providing a spending limit. The default offers also satisfy the optional preservation rule.
 
 ```sh
 cd apps/reserve
@@ -69,6 +84,6 @@ Look for `REFINES network | widths before=2 step=2 proposed=3`, followed by a de
 
 This is a single-user local prototype with simulated recipients. No payment, merchant connection, external AI model or remote delivery is involved. The host and buyer's browser are trusted. Local processes can reach the loopback port. The storage is plaintext and a reset starts a new budget. Repeated resets must never be treated as protection for a real buyer.
 
-A bit bound limits the number of outcomes. It makes no promise about how many people or possible limits remain in **each** outcome. Try a private limit of $500 and an offer of $500. Yes identifies that exact limit. Real deployment would need a policy on allowed price ranges or a minimum remaining group size, authenticated principals and durable history across negotiations. Program choices and prices are assumed public. Timing and inference from outside information are outside this example.
+Real deployment would require authenticated principals, durable history across negotiations and policies reviewed against the actual domain and prior knowledge. Program choices and prices are assumed public. Timing and inference from outside information are outside this example.
 
 Run `node --test apps/reserve/server.test.mjs` from the repository root after building the compiler.

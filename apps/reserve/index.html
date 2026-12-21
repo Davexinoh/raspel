@@ -28,7 +28,7 @@
       <div id="range">$0 – $500</div>
       <div id="count">501 possible spending limits</div>
       <svg id="chart" role="img" viewBox="0 0 600 120" aria-label="Possible limits from $0 to $500"></svg>
-      <div class="key"><span>Still possible</span><span>Ruled out</span></div>
+      <div class="key"><span>Still possible</span><span>Ruled out</span><small id="floor"></small></div>
     </section>
     <section class="offers">
       <div class="row"><h2>Test an offer</h2><small>USD</small></div>
@@ -63,6 +63,7 @@
     <label>Private spending limit<input type="number" min="0" max="500" name="limit" required placeholder="0–500"></label>
     <label>Store price<input type="number" min="1" max="500" name="first" required></label>
     <label>Partner price<input type="number" min="1" max="500" name="second" required></label>
+    <label class="protection"><input type="checkbox" name="protect" checked>Keep at least 51 limits possible after either answer</label>
     <p>Whole US dollars up to $500. The local host stores inputs in plaintext until reset or normal exit.</p>
     <button type="submit" class="primary">Start new negotiation →</button>
   </form>

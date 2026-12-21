@@ -30,7 +30,7 @@ function runtime(args, input) {
   return result;
 }
 
-function start({ first, second, limit }) {
+function start({ first, second, limit, protect = true }) {
   const root = mkdtempSync(join(tmpdir(), 'raspel-reserve-'));
   const dir = join(root, 'runtime');
   const sources = {};
@@ -38,10 +38,11 @@ function start({ first, second, limit }) {
     for (const [name, file] of Object.entries(files)) {
       const text = readFileSync(join(here, file), 'utf8');
       sources[name] = text.replace(/\b(?:180|240)\b/g, n => String(n === '180' ? first : second));
+      if (name === 'rules' && protect) sources.rules += readFileSync(join(here, 'protect.rpl'), 'utf8');
       writeFileSync(join(root, file), sources[name], { mode: 0o600 });
     }
     runtime(['init', join(root, files.rules), dir], `${limit}\n`);
-    return { root, dir, next: 0, view: { first, second, history: [], sources } };
+    return { root, dir, next: 0, view: { first, second, protect, history: [], sources } };
   } catch (error) {
     rmSync(root, { recursive: true, force: true });
     throw error;
@@ -71,7 +72,8 @@ function valid(body) {
     return count === 1 && ['store', 'partner', 'match'].includes(body.action);
   }
   const dollars = (value, min) => Number.isInteger(value) && value >= min && value <= 500;
-  return count === 4 && dollars(body.limit, 0) && dollars(body.first, 1) && dollars(body.second, 1);
+  const shape = Object.hasOwn(body, 'protect') ? count === 5 && typeof body.protect === 'boolean' : count === 4;
+  return shape && dollars(body.limit, 0) && dollars(body.first, 1) && dollars(body.second, 1);
 }
 
 function json(res, code, data) {

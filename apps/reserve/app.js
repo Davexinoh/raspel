@@ -51,6 +51,13 @@ function explain(last, used, lo, hi) {
   notice.classList.toggle('blocked', Boolean(last && !last.allowed));
   if (!last) {
     notice.textContent = 'Start with the store, then try the partner’s alternative. Watch what the two shops could learn together.';
+  } else if (!last.allowed && session.protect && Math.min(last.price, 501-last.price) < 51) {
+    // This explanation follows from the two public bin sizes, regardless
+    // of which one would have contained the actual buyer.
+    const smallest = Math.min(last.price, 501-last.price);
+    notice.textContent = 'Blocked. One possible answer to this offer would leave ' +
+      (smallest === 1 ? 'just one exact limit' : 'only ' + smallest + ' possible limits') +
+      '. The policy protects both outcomes, so the shops get no answer.';
   } else if (!last.allowed) {
     const [a,b] = [session.first, session.second].sort((x,y) => x-y);
     const band = (start, end) => start === end ? '$' + start : '$' + start + '–$' + end;
@@ -79,6 +86,7 @@ function render() {
     else hi = Math.min(hi, price - 1);
   }
   draw(lo, hi);
+  $('#floor').textContent = session.protect ? '51-value minimum' : 'Bit budget only';
   $('#usage').textContent = (used.length ? 1 : 0) + ' / 1 bit used';
   for (const button of all('[data-action]')) {
     button.querySelector('strong').textContent = '$' + (button.dataset.action === 'partner' ? second : first);
@@ -141,6 +149,7 @@ for (const button of all('[data-action]')) {
   button.onclick = () => update({action:button.dataset.action});
 }
 $('#configure').onclick = () => {
+  settings.elements.protect.checked = session.protect;
   settings.elements.first.value = session.first;
   settings.elements.second.value = session.second;
   $('#setup').showModal();
@@ -149,6 +158,7 @@ $('#configure').onclick = () => {
 settings.onsubmit = event => {
   event.preventDefault();
   const values = Object.fromEntries([...new FormData(settings)].map(([k,v]) => [k, Number(v)]));
+  values.protect = settings.elements.protect.checked;
   $('#setup').close();
   update({action:'start', ...values});
 };
@@ -159,7 +169,7 @@ function showFile(key) {
   for (const b of all('[data-file]')) b.setAttribute('aria-pressed', String(b.dataset.file === key));
   const code = $('#listing');
   code.replaceChildren();
-  session.sources[key].split(/\b(input|fn|assume|let|allow|observer|coalition|budget|reveal|to|Int|Bool)\b/)
+  session.sources[key].split(/\b(input|fn|assume|let|allow|preserve|observer|coalition|budget|reveal|to|Int|Bool)\b/)
     .forEach((text, i) => code.append(i % 2 ? element('b', text) : document.createTextNode(text)));
 }
 $('#source').onclick = () => {

@@ -40,7 +40,7 @@ async function open(t) {
         assert.deepEqual(Object.keys(data), ['error']);
         assert.equal(typeof data.error, 'string');
       } else if (data !== null) {
-        assert.deepEqual(Object.keys(data).sort(), ['first', 'history', 'second', 'sources']);
+        assert.deepEqual(Object.keys(data).sort(), ['first', 'history', 'protect', 'second', 'sources']);
         assert.deepEqual(Object.keys(data.sources).sort(), ['match', 'partner', 'rules', 'store']);
       }
       return data;
@@ -95,7 +95,7 @@ test('one-pass substitution handles swapped prices and equal offers', async t =>
   assert.match(sources.partner, /fits\(limit, 180\)/);
   assert.equal((await call({ action: 'store' })).history[0].answer, false);
   for (const [limit, price, answer] of [[0, 1, false], [500, 500, true]]) {
-    await call({ action: 'start', limit, first: price, second: price });
+    await call({ action: 'start', limit, first: price, second: price, protect: false });
     for (const action of ['store', 'partner', 'match']) {
       const row = (await call({ action })).history.at(-1);
       assert.equal(row.allowed, true);
@@ -115,8 +115,27 @@ test('invalid origins, types, actions and prices leave the original state intact
   await call(start, { headers: { 'Content-Type': 'text/plain' }, status: 415 });
   await call('x'.repeat(1025), { status: 413 });
   for (const bad of ['{', null, [], {}, { action: 'rules' }, { action: 'store', limit: 10 },
-    { ...start, limit: -1 }, { ...start, limit: 501 }, { ...start, first: 0 },
+    { ...start, protect: 'false' }, { ...start, limit: -1 }, { ...start, limit: 501 }, { ...start, first: 0 },
     { ...start, first: 1.5 }, { ...start, second: 501 }, { ...start, second: '180' },
   ]) await call(bad, { status: 400 });
   assert.deepEqual(await call(), session);
+});
+
+test('the protected policy covers both possible answers, including the two boundary cuts', async t => {
+  const call = await open(t);
+  for (const price of [1, 50, 51, 450, 451, 500]) {
+    for (const limit of [0, 500]) {
+      const view = await call({ ...start, first: price, limit });
+      assert.equal(view.protect, true);
+      assert.match(view.sources.rules, /preserve network near_edge/);
+      const result = (await call({ action: 'store' })).history[0];
+      // Independent oracle for the number of legal limits on either side.
+      const sizes = [0, 0];
+      for (let x = 0; x <= 500; x++) sizes[Number(x >= price)]++;
+      const safe = Math.min(...sizes) >= 51;
+      assert.equal(result.allowed, safe);
+      assert.equal(result.answer, safe ? limit >= price : null);
+      if (!safe) assert.equal((await call({ action: 'partner' })).history[1].allowed, true);
+    }
+  }
 });
