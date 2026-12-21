@@ -438,6 +438,42 @@ class Symbolic(unittest.TestCase):
             self.assertIn("DENY r | preserve", denied)
             self.assertIn("case1_secret", denied)
 
+    def test_regular_cuts_preserve_every_point_in_a_band(self):
+        prefix = "input x: Int; input secret: Bool; "
+        rules = prefix + "observer r budget 11; allow r x; preserve r secret;"
+        src = prefix + "".join(f"reveal {5*k} <= x to r; " for k in range(1024, 0, -1))
+        # Only x=4 admits secret=false in the first band. Moving the
+        # assumption to the first cut removes this last possibility.
+        for math in (False, True):
+            self.invoke(rules + " assume x >= 4 || secret;", src, math=math)
+            denied = self.invoke(rules + " assume x >= 5 || secret;", src, 1, math=math)
+            self.assertIn("DENY r | preserve", denied)
+            self.assertIn("case1_secret", denied)
+
+    def test_fragmented_runs_keep_preservation_tractable(self):
+        prefix = "input x: Int; input secret: Bool; "
+        rules = prefix + ("assume x >= 4 || secret; observer r budget 8; "
+                          "allow r x; preserve r secret;")
+        cuts = [5 + 18 * i + offset for i in range(64) for offset in (0, 5, 10)]
+        src = prefix + "".join(f"reveal x >= {k} to r; " for k in cuts)
+        self.invoke(rules, src)
+
+    def test_regular_cuts_count_bands_across_duplicates_and_complements(self):
+        prefix = "input x: Int; "
+        rules = prefix + "assume x >= 0 && x < 80; observer r budget 4; allow r x;"
+        src = prefix + "".join(
+            f"reveal x >= {k} to r; reveal {k} > x to r; " for k in range(315, -1, -5))
+        self.new_session(rules)
+        self.assertIn("step=16 proposed=16", self.propose(src, measure=True))
+
+    def test_regular_cuts_can_extend_one_beyond_machine_range(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 2; allow r x;"
+        limit = (1 << 63) - 1
+        src = prefix + "".join(f"reveal x > {limit - k} to r; " for k in (15, 10, 5, 0))
+        self.invoke(rules, src)
+        self.assertIn("5 distinct transcripts", self.invoke(rules, src, 1, math=True))
+
     def test_exact_bands_keep_gaps_separate_sources_and_baselines(self):
         prefix = "input x: Int; input y: Int; "
         rules = prefix + ("assume x >= 0 && x <= 6 && y >= 0 && y <= 2; "

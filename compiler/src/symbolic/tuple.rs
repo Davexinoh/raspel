@@ -9,6 +9,7 @@ enum Column {
         source: usize,
         low: i128,
         high: i128,
+        step: i128,
     },
 }
 
@@ -23,10 +24,20 @@ impl Column {
         let x = reg(world, *self.root());
         match self {
             Self::Register(_) => x,
-            Self::Band { low, high, .. } => {
-                // Arithmetic on bounds happens in i128, and the result
-                // lives in SMT Int even when inputs are signed 64-bit.
-                format!("(ite (< {x} {low}) {low} (ite (> {x} {high}) {high} {x}))")
+            Self::Band {
+                low, high, step, ..
+            } => {
+                // Clamp to [first - 1, last]. For unit spacing this is
+                // already one label per band. Otherwise ceil((v-low)/step)
+                // counts the passed cuts. Both arguments to div are
+                // nonnegative SMT integers and the divisor is positive.
+                let v = format!("(ite (< {x} {low}) {low} (ite (> {x} {high}) {high} {x}))");
+                if *step == 1 {
+                    v
+                } else {
+                    let pad = step - 1;
+                    format!("(div (+ (- {v} {low}) {pad}) {step})")
+                }
             }
         }
     }
@@ -50,22 +61,53 @@ impl Tuple {
             }
         }
         cuts.sort_unstable();
-        // Every predicate at a given cut has the same equality relation,
-        // even with reversed operands or opposite polarity. Consecutive
-        // cuts a..=b separate each integer in [a,b) and just the two
-        // tails. Clamping to [a-1,b] gives exactly one label per class.
-        for run in cuts.chunk_by(|(x, a, _), (y, b, _)| x == y && *b <= a + 1) {
-            let (source, first, r) = run[0];
-            let last = run[run.len() - 1].1;
-            key.push(if first == last {
-                Column::Register(r)
-            } else {
-                Column::Band {
-                    source,
-                    low: first - 1,
-                    high: last,
+        // Complements and reversed comparisons at one cut induce the
+        // same equality. Only combine distinct cuts at verified spacing.
+        cuts.dedup_by_key(|&mut (source, k, _)| (source, k));
+        let start = key.len();
+        let mut divisions = 0;
+        for mut group in cuts.chunk_by(|a, b| a.0 == b.0) {
+            while let Some(&(source, first, r)) = group.first() {
+                let step = group.get(1).map_or(1, |next| next.1 - first);
+                let count = 1 + group
+                    .windows(2)
+                    .take_while(|pair| pair[1].1 - pair[0].1 == step)
+                    .count();
+                if count == 1 || (step > 1 && count == 2) {
+                    // Keep isolated cuts and let the next cut start a run.
+                    key.push(Column::Register(r));
+                    group = &group[1..];
+                } else {
+                    if step > 1 {
+                        divisions += 1;
+                    }
+                    key.push(Column::Band {
+                        source,
+                        low: first - 1,
+                        high: group[count - 1].1,
+                        step,
+                    });
+                    group = &group[count..];
                 }
-            });
+            }
+        }
+        // Many divisions can make quantified preservation much harder.
+        // Retain the division-free encoding for fragmented tuples.
+        if divisions > 2 {
+            key.truncate(start);
+            for run in cuts.chunk_by(|(x, a, _), (y, b, _)| x == y && *b == a + 1) {
+                let (source, first, r) = run[0];
+                key.push(if run.len() == 1 {
+                    Column::Register(r)
+                } else {
+                    Column::Band {
+                        source,
+                        low: first - 1,
+                        high: run[run.len() - 1].1,
+                        step: 1,
+                    }
+                });
+            }
         }
         Self(key)
     }
@@ -153,7 +195,12 @@ mod tests {
                             let i = ids.iter().position(|&id| id == r).unwrap();
                             answers(x)[i] == answers(y)[i]
                         }
-                        Column::Band { low, high, .. } => x.clamp(low, high) == y.clamp(low, high),
+                        Column::Band {
+                            low, high, step, ..
+                        } => {
+                            let label = |v: i128| (v.clamp(low, high) - low + step - 1) / step;
+                            label(x) == label(y)
+                        }
                     });
                     assert_eq!(same, keyed, "mask={mask} x={x} y={y}");
                 }
