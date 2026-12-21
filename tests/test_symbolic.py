@@ -737,6 +737,27 @@ class Symbolic(unittest.TestCase):
                 self.assertEqual(f([reading, pivot, 20], 16), expected + [1, reading < 16])
         f([21, 0, 20], 16, code=2)
 
+    def test_finite_branch_results_over_unbounded_inputs(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 5; allow r x;"
+        for labels in [('1', '2', '3'), ('"low"', '"mid"', '"high"')]:
+            a, b, c = labels
+            src = prefix + (f"reveal if x < 10 {{ {a} }} else {{ "
+                            f"if x < 20 {{ {b} }} else {{ {c} }} }} to r;")
+            for math in (True, False):
+                self.assertIn("static bound <= 2 bits", self.invoke(rules, src, math=math))
+            self.assertIn("DENY r | budget", self.invoke(rules.replace("budget 5", "budget 1"),
+                                                         src, 1))
+        # Two constant labels still communicate the guard. The actual
+        # integer in even one branch prevents the three-label shortcut.
+        zero = rules.replace("budget 5", "budget 0")
+        src = prefix + 'reveal if x < 0 { "yes" } else { "no" } to r;'
+        self.assertIn("DENY r | budget", self.invoke(zero, src, 1))
+        self.assertIn("static bound <= 0 bits", self.invoke(zero, src.replace('"no"', '"yes"')))
+        raw = prefix + "reveal if x < 0 { 0 } else { x } to r;"
+        self.assertIn("INCONCLUSIVE", self.invoke(rules, raw, 2, math=True))
+        self.assertIn("DENY r | authority", self.invoke(prefix + "observer r budget 5;", src, 1))
+
     def test_threshold_width_respects_sources_and_literal_cut_points(self):
         example = ROOT / "examples/native"
         policy = (example / "bands.rpl").read_text()
