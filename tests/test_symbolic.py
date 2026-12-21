@@ -1376,6 +1376,48 @@ class Symbolic(unittest.TestCase):
                 expected = [w for k in cuts for w in (1, x >= k)]
                 self.assertEqual(f([x], len(cuts), alias=True), expected)
 
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_irregular_tables_keep_cut_values_and_masked_reuse(self):
+        prefix = "input x: Int; input ok: Bool; "
+        rules = prefix + "assume ok; observer r budget 64; allow r x;"
+        top = (1 << 63) - 1
+        limits = [255, 256, 65535, 65536, (1 << 32) - 1, 1 << 32, top]
+        groups = [[(i * 97) % 251 for i in range(127)] + [k] for k in limits]
+        # One outlying literal in the last lane determines each table's
+        # width. The last comparison is also needed as a later guard.
+        src = prefix
+        for cuts in groups:
+            src += "".join(f"reveal {k} <= x to r; " for k in cuts)
+            src += f"reveal x to r when x >= {cuts[-1]}; "
+        ir, _ = self.native_artifact(rules, src, "tables.ll", mode="llvm", rewrite=False)
+        text = ir.read_text()
+        for i, bits in enumerate((8, 16, 16, 32, 32, 64, 64)):
+            self.assertIn(f"@cuts{129*i} = private unnamed_addr constant [128 x i{bits}]", text)
+        for optimized in (False, True):
+            f, _ = self.kernel(rules, src, f"tables{optimized}", rewrite=optimized)
+            n = 129 * len(groups)
+            f([top, 0], n, code=2, alias=True)
+            for x in [-(1 << 63), -1, 0, 97, 250, *limits, *(k - 1 for k in limits)]:
+                words = []
+                for cuts in groups:
+                    words.extend(w for k in cuts for w in (1, x >= k))
+                    words.extend((x >= cuts[-1], x if x >= cuts[-1] else 0))
+                self.assertEqual(f([x, 1], n, alias=True), words)
+
+    def test_native_irregular_tables_share_a_source_with_translated_blocks(self):
+        prefix = "input x: Int; "
+        policy = prefix + "observer r budget 10; allow r x;"
+        a = [i * 7 + i % 3 for i in range(129)]
+        b = list(range(2000, 2064))
+        c = [3000 + i * 7 + i % 5 for i in range(130)]
+        src = prefix + "".join(f"reveal x < {k} to r; " for k in a + b + c)
+        ir, _ = self.native_artifact(policy, src, "mixed.ll", mode="llvm", rewrite=False)
+        text = ir.read_text()
+        self.assertIn("@cuts0 = private", text)
+        self.assertIn("bands129:", text)
+        self.assertIn("@cuts193 = private", text)
+        self.assertEqual(text.count("!llvm.loop !"), 3)
+
     def test_threshold_run_does_not_infer_a_missing_cut(self):
         prefix = "input x: Int; "
         rules = prefix + "observer r budget 7; allow r x;"

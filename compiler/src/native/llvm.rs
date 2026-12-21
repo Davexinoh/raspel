@@ -121,7 +121,7 @@ publish:"
         index = end;
     }
     ir.push_str("  ret i32 0\n}\n");
-    thresholds::metadata(&mut ir, &runs);
+    thresholds::definitions(&mut ir, &runs);
     Ok(ir)
 }
 

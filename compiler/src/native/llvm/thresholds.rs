@@ -5,13 +5,21 @@ use std::fmt::Write;
 
 const BLOCK: usize = 32;
 
+#[derive(Clone, Copy)]
+enum Pattern {
+    Translated { delta: i64 },
+    Table { bits: usize },
+}
+
 pub(super) struct Run {
     pub start: usize,
     pub end: usize,
     pub source: usize,
     predicate: &'static str,
-    cuts: [i64; BLOCK],
-    delta: i64,
+    // A translated loop stores just its first block. A literal
+    // loop stores the complete sequence in output order.
+    cuts: Vec<i64>,
+    pattern: Pattern,
 }
 
 fn threshold(
@@ -38,56 +46,94 @@ fn threshold(
     Some((numbers[source], pred, value))
 }
 
+// Count complete blocks that translate the first block by a common
+// signed delta. A rejected start compares fewer than two blocks.
+fn translated(cuts: &[i64]) -> Option<(usize, i64)> {
+    let delta = cuts[BLOCK].checked_sub(cuts[0])?;
+    if delta == 0 {
+        return None;
+    }
+    let first = &cuts[..BLOCK];
+    let mut len = BLOCK;
+    for block in cuts[BLOCK..].chunks_exact(BLOCK) {
+        let offset = i128::from(delta) * (len / BLOCK) as i128;
+        if block
+            .iter()
+            .zip(first)
+            .any(|(&x, &k)| i128::from(x) != i128::from(k) + offset)
+        {
+            break;
+        }
+        len += BLOCK;
+    }
+    (len >= 2 * BLOCK).then_some((len, delta))
+}
+
+fn table_bits(cuts: &[i64]) -> usize {
+    // Nonnegative constants can be stored in unsigned lanes.
+    // Casting a negative literal to u64 forces a full-width lane.
+    match cuts.iter().map(|&k| k as u64).max().unwrap_or(0) {
+        0..=255 => 8,
+        256..=65_535 => 16,
+        65_536..=4_294_967_295 => 32,
+        _ => 64,
+    }
+}
+
 pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<Run> {
     let mut runs = Vec::new();
-    let mut start = 0;
-    while slots.len() - start >= 2 * BLOCK {
-        let Some((source, predicate, first)) = threshold(program, numbers, slots[start]) else {
-            start += 1;
+    let mut base = 0;
+    let mut cuts = Vec::new();
+    while slots.len() - base >= 2 * BLOCK {
+        let Some((source, predicate, first)) = threshold(program, numbers, slots[base]) else {
+            base += 1;
             continue;
         };
-        // Each lane has a fixed starting value. Only the change
-        // between corresponding lanes in successive blocks is shared.
-        let literal = |slot| {
-            let (r, p, k) = threshold(program, numbers, slot)?;
-            (r == source && p == predicate).then_some(k)
-        };
-        let Some(delta) = literal(slots[start + BLOCK])
-            .and_then(|next| next.checked_sub(first))
-            .filter(|&d| d != 0)
-        else {
-            start += 1;
-            continue;
-        };
-        let mut cuts = [0; BLOCK];
-        let mut end = start;
-        'blocks: for chunk in slots[start..].chunks_exact(BLOCK) {
-            let offset = i128::from(delta) * ((end - start) / BLOCK) as i128;
-            for (k, slot) in cuts.iter_mut().zip(chunk) {
-                let Some(value) = literal(*slot) else {
-                    break 'blocks;
-                };
-                if end == start {
-                    *k = value;
-                } else if i128::from(*k) + offset != i128::from(value) {
-                    break 'blocks;
-                }
+        // Parse a maximal sequence over the same value and predicate.
+        cuts.clear();
+        cuts.push(first);
+        for &slot in &slots[base + 1..] {
+            match threshold(program, numbers, slot) {
+                Some((r, p, k)) if r == source && p == predicate => cuts.push(k),
+                _ => break,
             }
-            end += BLOCK;
         }
-        if end - start >= 2 * BLOCK {
-            runs.push(Run {
-                start,
-                end,
+        // Prefer translated blocks. Fill long gaps with a literal
+        // table, leaving repeats to the identical-store optimization.
+        let table = |a: usize, b: usize| {
+            let end = a + (b - a) / BLOCK * BLOCK;
+            (end - a >= 4 * BLOCK && cuts[a..end].windows(2).all(|w| w[0] != w[1])).then(|| Run {
+                start: base + a,
+                end: base + end,
                 source,
                 predicate,
-                cuts,
-                delta,
-            });
-            start = end;
-        } else {
-            start += 1;
+                cuts: cuts[a..end].to_vec(),
+                pattern: Pattern::Table {
+                    bits: table_bits(&cuts[a..end]),
+                },
+            })
+        };
+        let mut pending = 0;
+        let mut i = 0;
+        while cuts.len() - i >= 2 * BLOCK {
+            if let Some((len, delta)) = translated(&cuts[i..]) {
+                runs.extend(table(pending, i));
+                runs.push(Run {
+                    start: base + i,
+                    end: base + i + len,
+                    source,
+                    predicate,
+                    cuts: cuts[i..i + BLOCK].to_vec(),
+                    pattern: Pattern::Translated { delta },
+                });
+                i += len;
+                pending = i;
+            } else {
+                i += 1;
+            }
         }
+        runs.extend(table(pending, cuts.len()));
+        base += cuts.len();
     }
     runs
 }
@@ -99,8 +145,8 @@ impl Run {
             end,
             source,
             predicate,
-            cuts,
-            delta,
+            ref cuts,
+            pattern,
         } = *self;
         let len = end - start;
         let metadata = start + 3;
@@ -110,17 +156,42 @@ impl Run {
 begin{start}:
   br label %bands{start}
 bands{start}:
-  %i{start} = phi i64 [ 0, %begin{start} ], [ %next{start}, %bands{start} ]
-  %delta{start} = phi i64 [ 0, %begin{start} ], [ %advance{start}, %bands{start} ]
-  %base{start} = shl i64 %i{start}, 1"
+  %i{start} = phi i64 [ 0, %begin{start} ], [ %next{start}, %bands{start} ]"
         )
         .unwrap();
-        // These unflagged additions are modulo 2^64. Every final
-        // signed cut was verified in widened arithmetic during detection.
-        for (k, cut) in cuts.iter().enumerate() {
+        if matches!(pattern, Pattern::Translated { .. }) {
+            writeln!(ir, "  %delta{start} = phi i64 [ 0, %begin{start} ], [ %advance{start}, %bands{start} ]").unwrap();
+        }
+        writeln!(ir, "  %base{start} = shl i64 %i{start}, 1").unwrap();
+        for (k, cut) in cuts[..BLOCK].iter().enumerate() {
             let id = start + k;
             let word = 2 * id;
-            writeln!(ir, "  %cut{id} = add i64 %delta{start}, {cut}").unwrap();
+            match pattern {
+                Pattern::Translated { .. } => {
+                    // The low 64 bits represent the checked signed cut.
+                    writeln!(ir, "  %cut{id} = add i64 %delta{start}, {cut}").unwrap();
+                }
+                Pattern::Table { bits } => {
+                    // Each address depends only on the public slot index.
+                    let align = bits / 8;
+                    writeln!(
+                        ir,
+                        "  %idx{id} = add i64 %i{start}, {k}
+  %literal{id} = getelementptr i{bits}, ptr @cuts{start}, i64 %idx{id}"
+                    )
+                    .unwrap();
+                    if bits == 64 {
+                        writeln!(ir, "  %cut{id} = load i64, ptr %literal{id}, align 8").unwrap();
+                    } else {
+                        writeln!(
+                            ir,
+                            "  %small{id} = load i{bits}, ptr %literal{id}, align {align}
+  %cut{id} = zext i{bits} %small{id} to i64"
+                        )
+                        .unwrap();
+                    }
+                }
+            }
             writeln!(
                 ir,
                 "  %flag{id} = icmp {predicate} i64 %r{source}, %cut{id}
@@ -133,10 +204,12 @@ bands{start}:
             )
             .unwrap();
         }
+        if let Pattern::Translated { delta } = pattern {
+            writeln!(ir, "  %advance{start} = add i64 %delta{start}, {delta}").unwrap();
+        }
         writeln!(
             ir,
-            "  %advance{start} = add i64 %delta{start}, {delta}
-  %next{start} = add i64 %i{start}, {BLOCK}
+            "  %next{start} = add i64 %i{start}, {BLOCK}
   %done{start} = icmp eq i64 %next{start}, {len}
   br i1 %done{start}, label %tail{start}, label %bands{start}, !llvm.loop !{metadata}
 tail{start}:"
@@ -145,7 +218,7 @@ tail{start}:"
     }
 }
 
-pub(super) fn metadata(ir: &mut String, runs: &[Run]) {
+pub(super) fn definitions(ir: &mut String, runs: &[Run]) {
     if runs.is_empty() {
         return;
     }
@@ -158,6 +231,22 @@ pub(super) fn metadata(ir: &mut String, runs: &[Run]) {
 "#,
     );
     for run in runs {
+        if let Pattern::Table { bits } = run.pattern {
+            let len = run.cuts.len();
+            write!(
+                ir,
+                "@cuts{} = private unnamed_addr constant [{len} x i{bits}] [",
+                run.start
+            )
+            .unwrap();
+            for (i, k) in run.cuts.iter().enumerate() {
+                if i != 0 {
+                    ir.push_str(", ");
+                }
+                write!(ir, "i{bits} {k}").unwrap();
+            }
+            ir.push_str("], align 16\n");
+        }
         let id = run.start + 3;
         writeln!(ir, "!{id} = distinct !{{!{id}, !0, !1, !2}}").unwrap();
     }
