@@ -1,0 +1,8 @@
+input reading: Int;
+input lower: Int;
+input upper: Int;
+assume lower <= upper;
+
+observer controller budget 2;
+allow controller reading >= lower;
+allow controller reading > upper;

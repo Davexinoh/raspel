@@ -1,6 +1,6 @@
 # Raspel compiler
 
-[Symbolic disclosure](../docs/symbolic.md) · [Type and effect calculus](../docs/type-effects.md) · [Source grammar](#grammar) · [Examples](../examples/symbolic)
+[Native backend](../docs/native.md) · [Symbolic disclosure](../docs/symbolic.md) · [Type and effect calculus](../docs/type-effects.md) · [Source grammar](#grammar) · [Examples](../examples/symbolic)
 
 The Rust compiler checks what each recipient can learn from a program's outputs. A separate policy defines the inputs, legal values, recipients, permitted facts and budgets. The same `.ras` source can also run against the finite reference model.
 
@@ -8,6 +8,7 @@ The Rust compiler checks what each recipient can learn from a program's outputs.
 | --- | --- | --- | --- |
 | Prove a deterministic policy | `raspelc prove` | `.rpl` predicates | Rust toolchain and Z3 |
 | Build a native executable for new inputs | `raspelc build` | `.rpl` predicates, signed 64-bit integers | Rust toolchain, native linker and Z3 |
+| Emit a C-callable object or inspect LLVM IR | `raspelc object`, `raspelc llvm` | Bool and Int slots | Rust and Z3, plus Clang for objects |
 | Check programs across runs | `raspelc session` | Saved policy and retained programs | Rust 1.89+ and Z3 |
 | Enforce releases locally | `raspelc runtime` | Fixed inputs and recipient mailboxes | Unix, Rust 1.89+ and Z3 for new proofs |
 | Inspect typed registers | `raspelc PROGRAM.ras` | Source only | Rust toolchain |
@@ -50,6 +51,21 @@ reveal if covered { "covered" } else { "short" } to merchant;
 The first proof covers every pair of nonnegative mathematical integers. The build repeats verification on the signed 64-bit domain. The two runs print `merchant` followed by a tab and `"covered"` or `"short"`. Try replacing the last line with `reveal balance to merchant;` to see two inputs with identical permission and different observations.
 
 **Runtime boundary.** Supply one UTF-8 line per policy input, in declaration order, then EOF. Accepted values are `true` or `false`, signed decimal integers and raw text. Invalid inputs fail before any releases. The local executable prints every recipient's records to one console. Use synthetic inputs. The executable has no isolated delivery, cross-run history or timing protection.
+
+## Native objects and optimization
+
+The compiler can lower a checked program directly to LLVM IR. The object target invokes Clang at optimization level 3. Link the result into a trusted host using the [scalar C header](include/raspel.h). Every slot has a presence word and a value word. A rejected input leaves the output buffer untouched.
+
+```sh
+d=$(mktemp -d)
+p=examples/native/clearance
+"$c" llvm "$p.rpl" "$p.ras" -o "$d/auction.ll"
+"$c" object "$p.rpl" "$p.ras" -o "$d/auction.o"
+clang -std=c11 -O3 -I compiler/include benchmarks/native/driver.c "$d/auction.o" -o "$d/check"
+"$d/check"
+```
+
+The [native optimizer](../docs/native.md) proves that a simpler authorized predicate preserves the observed values and guards. In this example the resulting function no longer loads the private routing threshold. Compare against `object --no-rewrite` to disable optional substitutions. The standalone `build` path shares the optimizer and still supports Text through Rust. All native artifacts expose every slot to a trusted caller. They do not authorize external effects or enforce cross-run history.
 
 ## Local runtime
 

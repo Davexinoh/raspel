@@ -1,0 +1,8 @@
+input reading: Int;
+input lower: Int;
+input upper: Int;
+let active = reading >= lower;
+reveal active to controller;
+# Outside the active range the raw expression is true, but the slot is absent.
+let hot = if reading < lower { true } else { reading > upper };
+request hot by controller when active;

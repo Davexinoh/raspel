@@ -1,0 +1,11 @@
+input bid: Int;
+input reserve: Int;
+input pivot: Int;
+
+# A two-stage decision using a private routing threshold.
+let clears = if bid >= pivot {
+    pivot >= reserve || bid >= reserve
+} else {
+    pivot >= reserve && bid >= reserve
+};
+reveal clears to auction;

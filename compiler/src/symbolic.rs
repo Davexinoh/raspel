@@ -439,3 +439,58 @@ pub fn refines_history(
     }
     Ok(changed)
 }
+
+/// Each proposal refers to the original, immutable SSA graph. For a payload
+/// only the worlds in which its slot is present need to agree. A presence
+/// rewrite always has an unconditional equality obligation.
+pub(crate) struct Rewrite {
+    pub original: usize,
+    pub replacement: usize,
+    pub when: Option<usize>,
+}
+
+pub(crate) fn check_rewrites(
+    program: &Program,
+    policy: &Policy,
+    proposals: &[Rewrite],
+) -> Result<Vec<bool>> {
+    if proposals.is_empty() {
+        return Ok(vec![]);
+    }
+    let problem = Problem {
+        program,
+        policy,
+        math_int: false,
+        verbose: false,
+    };
+    let (defs, domain) = problem.world(0, false);
+    let mut smt = format!(
+        "(set-option :timeout 250)\n{defs}(assert {})\n",
+        and(domain)
+    );
+    for p in proposals {
+        if program.code[p.original].ty != program.code[p.replacement].ty {
+            return Err("native rewrite type mismatch".into());
+        }
+        let guard = p.when.map(|id| reg(0, id)).unwrap_or_else(|| "true".into());
+        writeln!(
+            smt,
+            "(push 1)\n(assert (and {guard} (distinct {} {})))\n(check-sat)\n(pop 1)",
+            reg(0, p.original),
+            reg(0, p.replacement)
+        )
+        .unwrap();
+    }
+    let answers = solve(&smt)?;
+    if answers.lines().count() != proposals.len() {
+        return Err("incomplete native rewrite check".into());
+    }
+    answers
+        .lines()
+        .map(|answer| match answer {
+            "unsat" => Ok(true),
+            "sat" | "unknown" => Ok(false),
+            _ => Err("unexpected native rewrite result".into()),
+        })
+        .collect()
+}

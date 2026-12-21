@@ -480,7 +480,9 @@ fn read(path: &str) -> Result<String> {
 }
 
 const USAGE: &str = "usage: raspelc prove [--math-int] POLICY.rpl PROGRAM.ras
-       raspelc build POLICY.rpl PROGRAM.ras -o OUTPUT
+       raspelc build [--no-rewrite] POLICY.rpl PROGRAM.ras -o OUTPUT
+       raspelc object [--no-rewrite] POLICY.rpl PROGRAM.ras -o OUTPUT.o
+       raspelc llvm [--no-rewrite] POLICY.rpl PROGRAM.ras -o OUTPUT.ll
        raspelc session init [--math-int] POLICY.rpl NEW_DIR
        raspelc session step [--measure] DIR PROGRAM.ras
        raspelc session status DIR
@@ -517,7 +519,24 @@ fn driver(args: &[String]) -> Result<bool> {
     let (policy, src, output, unbounded) = match args {
         [cmd, p, s] if cmd == "prove" => (p, s, None, false),
         [cmd, flag, p, s] if cmd == "prove" && flag == "--math-int" => (p, s, None, true),
-        [cmd, p, s, flag, o] if cmd == "build" && flag == "-o" => (p, s, Some(o), false),
+        [cmd, rest @ ..] if matches!(cmd.as_str(), "build" | "object" | "llvm") => {
+            let (optimize, files) = match rest {
+                [flag, files @ ..] if flag == "--no-rewrite" => (false, files),
+                _ => (true, rest),
+            };
+            let [p, s, flag, o] = files else {
+                return Err(USAGE.into());
+            };
+            if flag != "-o" {
+                return Err(USAGE.into());
+            }
+            let target = match cmd.as_str() {
+                "build" => native::Target::Executable,
+                "object" => native::Target::Object,
+                _ => native::Target::Llvm,
+            };
+            (p, s, Some((o, target, optimize)), false)
+        }
         _ => return Err(USAGE.into()),
     };
     let step = parser(&read(src)?)
@@ -531,11 +550,13 @@ fn driver(args: &[String]) -> Result<bool> {
     if output.is_some() && contract.requires_grants() {
         return Err("capability policies require runtime execution, use prove for analysis".into());
     }
+    let proof_start = std::time::Instant::now();
     if !symbolic::prove(&program, &contract, unbounded)? {
         return Ok(false);
     }
-    if let Some(out) = output {
-        native::build(&program, &contract, out)?;
+    if let Some((out, target, optimize)) = output {
+        println!("PROOF | verify_us={}", proof_start.elapsed().as_micros());
+        native::build(&mut program, &contract, out, target, optimize)?;
         println!("BUILT {out}");
     }
     Ok(true)

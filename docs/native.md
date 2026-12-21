@@ -1,0 +1,112 @@
+# Raspel · Native compilation and disclosure-aware optimization
+
+**Design note 10** · [Optimizer](../compiler/src/native/plan.rs) · [LLVM emitter](../compiler/src/native/llvm.rs) · [C header](../compiler/include/raspel.h) · [Benchmarks](../benchmarks/native.py)
+
+A policy says which distinctions an observer may learn. It can also suggest cheaper ways to compute a program's answers. An optimization must preserve the actual answers, including their order and their absence.
+
+## 1. From a policy to a native function
+
+The [auction program](../examples/native/clearance.ras) routes a bid through a private threshold.
+
+```text
+input bid: Int;
+input reserve: Int;
+input pivot: Int;
+
+let clears = if bid >= pivot {
+    pivot >= reserve || bid >= reserve
+} else {
+    pivot >= reserve && bid >= reserve
+};
+reveal clears to auction;
+```
+
+The [policy](../examples/native/clearance.rpl) permits the predicate `bid >= reserve`. Can we use it directly? In the upper branch, if the pivot reaches the reserve, the bid does as well. In the lower branch, if the bid reaches the reserve, the pivot must too. Both branches therefore agree with the cheaper predicate.
+
+The compiler first checks the original program's disclosure contract. It then proves the proposed replacement on legal inputs, slices the graph backward from the new output roots and the original assumptions, and emits a scalar [LLVM module](https://llvm.org/docs/LangRef.html). Clang compiles that module to a native object for the host target. The optimized object keeps three input positions but its IR loads only the bid and reserve. The lowered policy still rejects negative bids and reserves.
+
+Run from the repository root with Rust 1.89+, Z3, and Clang supporting [opaque pointers](https://llvm.org/docs/OpaquePointers.html). Use `RASPEL_Z3` to specify a solver path if needed.
+
+```sh
+cargo fetch --locked --manifest-path compiler/Cargo.toml
+cargo build --release --locked --offline --manifest-path compiler/Cargo.toml
+c=compiler/target/release/raspelc
+d=$(mktemp -d)
+p=examples/native/clearance
+"$c" llvm "$p.rpl" "$p.ras" -o "$d/auction.ll"
+"$c" object "$p.rpl" "$p.ras" -o "$d/auction.o"
+"$c" object --no-rewrite "$p.rpl" "$p.ras" -o "$d/plain.o"
+clang -std=c11 -O3 -I compiler/include benchmarks/native/driver.c "$d/auction.o" -o "$d/check"
+"$d/check"
+```
+
+The driver checks the ABI and 8,192 synthetic inputs before printing mean nanoseconds per call for one timed batch. `build` continues to emit standalone executables through optimized Rust source and supports Text. All three commands share the proof and planning passes. `--no-rewrite` disables optional equality searches while retaining admission, ordinary graph slicing and machine optimization.
+
+## 2. What is a legal rewrite?
+
+Let $D$ denote the original policy assumptions and machine input types. For an observer $q$ with prior knowledge $B_q$, authorized facts $A_q$ and original trace $T_q$, the [symbolic authority check](symbolic.md) requires
+
+$$
+\forall x,y\in D.\quad
+(B_q,A_q)(x)=(B_q,A_q)(y) \Rightarrow T_q(x)=T_q(y).
+$$
+
+This means the trace factors through the authorized view. It does not say which function computes the trace. For example, `x` and `!x` induce the same Boolean partition but give opposite answers. Substituting one for the other changes the program. Raspel uses the view as a source of candidates and checks the concrete values separately.
+
+A potential release has a presence predicate $g_i$ and a typed payload $v_i$. An unconditional release has $g_i=1$. For candidate roots $g_i',v_i'$, ask the solver whether either violation has a legal witness.
+
+$$
+\begin{aligned}
+& D(x) \land g_i(x) \ne g_i'(x) \\
+& D(x) \land g_i(x) \land v_i(x) \ne v_i'(x).
+\end{aligned}
+$$
+
+An unsatisfiable query establishes the corresponding equality. A payload proved equal only when visible must be masked again before writing to the caller. The stronger unconditional equality to the original masked register permits direct storage. Only an unsatisfiable query authorizes a replacement. Satisfiable or inconclusive optional queries cannot supply that proof. Errors from the solver stop compilation.
+
+**Trace preservation.** Assumptions and input validation are unchanged. For each legal input the first equality preserves presence. On an enabled slot the second equality preserves the payload. On a disabled slot the original masked value and the emitted value both have the typed zero encoding. Slot order, recipients and request positions stay fixed. Consequently every observer prefix and each declared coalition's projected transcript agree pointwise. The original authority, width, preservation and adaptive-decision checks transfer to these traces. This argument assumes correct translation of the typed operations, solver and toolchain. It is not a formal verification of generated machine code or timing behavior.
+
+## 3. When can we remove a mask?
+
+The [temperature program](../examples/native/temperature.ras) reveals whether a reading is active, then the controller requests a hot flag only when active. In the example, $g=(x\ge l)$ and the replacement payload is $v'=(x>u)$. The policy requires $l\le u$.
+
+$$
+x<l\le u \Rightarrow x\le u \Rightarrow v'=0.
+$$
+
+The compiler can write $v'$ directly because it already has the correct padding on absent worlds. Remove the assumption and take $x=0,l=1,u=-1$. The slot is absent but $v'=1$. The generated code must then select zero when absent. The [native integration tests](../tests/test_symbolic.py) compile and execute both policies and inspect the different masks.
+
+## 4. Search and cost
+
+The compiler considers up to 16 candidates per root from the recipient's allowed facts, known views and earlier computed roots, plus Boolean constants. It batches at most 64 typed equality queries with a 250 ms solver timeout per optional query. The budget constrains search, so some profitable rewrites can be missed. No assumptions or intermediate graph definitions are rewritten. Each candidate is checked against the original graph.
+
+The planner accepts a proven substitution only if it strictly reduces the total number of reachable SSA registers without introducing another live input. It recomputes reachability across all slots and assumptions so it counts shared dependencies once. The metric is a heuristic. It excludes ABI validation, output packaging and back-end instruction selection. Fewer registers can produce identical native code.
+
+The compiler reports `verify_us` for original admission, `plan_us` for slicing and optional proofs, and `codegen_us` for emission, tool invocation and installation. Compiler startup, parsing and linking the source graph contribute to elapsed build time outside those fields.
+
+## 5. Scalar ABI and trust boundary
+
+The [header](../compiler/include/raspel.h) declares one C-callable function per object.
+
+```c
+int32_t raspel_eval(const int64_t *inputs, uint64_t input_count,
+                    int64_t *outputs, uint64_t output_words);
+```
+
+- Inputs follow policy declaration order. Supply signed 64-bit integers and canonical Boolean words, 0 or 1. Even unused Booleans are checked. Null input is allowed only with zero declared inputs.
+- Supply exactly two output words per scheduled release, in source order. The encoding is `[1, value]` for delivery and `[0, 0]` for absence. The caller must supply valid buffers. The function cannot detect an invalid non-null pointer or an allocation shorter than claimed.
+- Status 0 means success. Status 2 rejects invalid shapes, Boolean encodings or policy assumptions before writing any output. A caller must check the status before using the buffer.
+- The direct backend accepts Bool and Int programs and policies. Use `build` for Text. Grant-bearing policies, including `emit`, require the [runtime](runtime.md) and cannot be compiled into an unchecked delivery path.
+- The trusted caller can see every slot. This function provides no persistent accounting, recipient separation, sandbox or external effects. Incorporating it into a live runtime would require binding the artifact to the checked program and policy, validating its result and retaining host-side authorization and publication.
+
+## 6. Measure execution and compilation separately
+
+```sh
+python3 benchmarks/native.py --samples 30 --builds 5 --json "$d/native.json"
+```
+
+Two kernels run through six implementations each. Raspel uses the same programs with and without the optional solver pass. The [C and Rust baselines](../benchmarks/native) implement both the source decision and a hand-simplified equivalent. They implement the same shape, domain and slot checks. They do not perform Raspel's compile-time policy proof.
+
+Each target is built at optimization level 3. A common separately compiled C driver calls the same exported function without LTO. The driver validates every generated row before timing. One sample measures 512 passes over 8,192 rows, or 4,194,304 calls. The reported rate is the batch duration divided by that count. It is a hot-loop throughput measurement. It excludes process startup, the solver, durable state, sandboxing and I/O. Build measurements include compiler startup and object generation, with linking the driver excluded. The harness shuffles the order with a fixed seed, discards one warm-up per variant, and reports the median and nearest-rank p95.
+
+Compare the optional pass first against `--no-rewrite` on the same toolchain. Compare against direct C and Rust to estimate how close the result is to hand-simplified code. These small fixed-width decisions do not establish general language performance. A broader suite needs larger graphs, memory-bound workloads, multiple architectures and application-level measurements.

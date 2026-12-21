@@ -1,11 +1,15 @@
 //! Native lowering after symbolic checks. No host calls are available to the DSL.
+mod llvm;
+mod plan;
 use super::{policy::Policy, Inst, Program, Result, Ty};
+use plan::Plan;
 use std::{
     fmt::Write as _,
     fs,
     io::Write,
     path::Path,
     process::{Command, Stdio},
+    time::Instant,
 };
 
 fn expr(i: &Inst) -> String {
@@ -24,7 +28,7 @@ fn expr(i: &Inst) -> String {
     }
 }
 
-fn generate(program: &Program, policy: &Policy) -> String {
+fn generate(program: &Program, policy: &Policy, plan: &Plan) -> String {
     let mut code = String::from(
         r#"#![allow(unused_variables)]
 fn fail()->!{eprintln!("Input outside the model"); std::process::exit(2)}
@@ -48,19 +52,24 @@ fn main(){
         writeln!(code, "let r{r}=fields[{idx}]{suffix};").unwrap();
     }
     for (id, i) in program.code.iter().enumerate() {
-        if !i.op.starts_with("input ") {
+        if plan.live[id] && !i.op.starts_with("input ") {
             writeln!(code, "let r{id}={};", expr(i)).unwrap();
         }
     }
     for r in &policy.assumptions {
         writeln!(code, "if !r{r} {{ fail() }}").unwrap();
     }
-    for e in &program.releases {
-        if let Some(tag) = e.enabled {
+    for (e, slot) in program.releases.iter().zip(&plan.slots) {
+        if let Some(tag) = slot.tag {
             writeln!(code, "if r{tag} {{").unwrap();
         }
-        writeln!(code, r#"println!("{}\t{{:?}}",r{});"#, e.receiver, e.reg).unwrap();
-        if e.enabled.is_some() {
+        writeln!(
+            code,
+            r#"println!("{}\t{{:?}}",r{});"#,
+            e.receiver, slot.value
+        )
+        .unwrap();
+        if slot.tag.is_some() {
             code.push('}');
         }
     }
@@ -68,26 +77,65 @@ fn main(){
     code
 }
 
-pub fn build(program: &Program, policy: &Policy, output: &str) -> Result<()> {
+#[derive(Clone, Copy)]
+pub enum Target {
+    Executable,
+    Object,
+    Llvm,
+}
+
+pub fn build(
+    program: &mut Program,
+    policy: &Policy,
+    output: &str,
+    target: Target,
+    optimize: bool,
+) -> Result<()> {
     let path = Path::new(output);
     if path.exists() {
         return Err(format!("output already exists: {output}"));
     }
+    let start = Instant::now();
+    let plan = Plan::make(program, policy, optimize)?;
+    let planning = start.elapsed();
+    let code = match target {
+        Target::Executable => generate(program, policy, &plan),
+        Target::Object | Target::Llvm => llvm::generate(program, policy, &plan)?,
+    };
     let dir = path.with_file_name(format!(".raspel-build-{}", std::process::id()));
     fs::create_dir(&dir).map_err(|e| e.to_string())?;
     let temp = dir.join("program");
     let result = (|| -> Result<()> {
-        let mut child = Command::new("rustc")
-            .args(["--edition=2021", "--crate-name", "raspel_output", "-", "-o"])
+        let mut cmd = match target {
+            Target::Llvm => {
+                fs::write(&temp, code.as_bytes()).map_err(|e| e.to_string())?;
+                return fs::hard_link(&temp, path).map_err(|e| e.to_string());
+            }
+            Target::Executable => {
+                let mut c = Command::new("rustc");
+                c.args([
+                    "--edition=2021",
+                    "-C",
+                    "opt-level=3",
+                    "--crate-name",
+                    "raspel_output",
+                    "-",
+                    "-o",
+                ]);
+                c
+            }
+            Target::Object => {
+                let mut c = Command::new("clang");
+                c.args(["-x", "ir", "-O3", "-Wno-override-module", "-c", "-", "-o"]);
+                c
+            }
+        };
+        let mut child = cmd
             .arg(&temp)
             .stdin(Stdio::piped())
             .spawn()
-            .map_err(|e| e.to_string())?;
-        let written = child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(generate(program, policy).as_bytes());
+            .map_err(|e| format!("cannot start {:?}: {e}", cmd.get_program()))?;
+        let written = child.stdin.take().unwrap().write_all(code.as_bytes());
         let status = child.wait().map_err(|e| e.to_string())?;
         written.map_err(|e| e.to_string())?;
         if !status.success() {
@@ -97,5 +145,9 @@ pub fn build(program: &Program, policy: &Policy, output: &str) -> Result<()> {
     })();
     let _ = fs::remove_file(&temp);
     let _ = fs::remove_dir(&dir);
-    result
+    result?;
+    println!("NATIVE | inputs={} slots={} live_before={} live_after={} queries={} rewrites={} plan_us={} codegen_us={}",
+        policy.inputs.len(), plan.slots.len(), plan.before, plan.live_count(), plan.queries,
+        plan.rewrites, planning.as_micros(), start.elapsed().saturating_sub(planning).as_micros());
+    Ok(())
 }

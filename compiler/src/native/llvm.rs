@@ -1,0 +1,150 @@
+//! Scalar object ABI. Only compiler-generated names and canonical integers
+//! enter LLVM IR. The caller owns typed, readable/writable i64 buffers.
+use super::plan::Plan;
+use crate::{policy::Policy, Program, Result, Ty};
+use std::fmt::Write;
+
+pub(super) fn generate(program: &Program, policy: &Policy, plan: &Plan) -> Result<String> {
+    if program.code.iter().any(|i| i.ty == Ty::Text) {
+        return Err("native objects support only Bool and Int; use build for Text".into());
+    }
+    let mut ir = String::from(
+        "define i32 @raspel_eval(ptr %inputs, i64 %n, ptr %outputs, i64 %words) {\nentry:\n",
+    );
+    let n = policy.inputs.len();
+    let words = plan.slots.len() * 2;
+    writeln!(
+        ir,
+        "  %arity = icmp eq i64 %n, {n}
+  %capacity = icmp eq i64 %words, {words}
+  %shape = and i1 %arity, %capacity
+  %out_ok = icmp ne ptr %outputs, null
+  %size_ok = and i1 %shape, %out_ok"
+    )
+    .unwrap();
+    if n > 0 {
+        ir.push_str("  %in_ok = icmp ne ptr %inputs, null\n  %ok = and i1 %size_ok, %in_ok\n  br i1 %ok, label %compute, label %bad\n");
+    } else {
+        ir.push_str("  br i1 %size_ok, label %compute, label %bad\n");
+    }
+    ir.push_str("compute:\n");
+    let mut valid = "true".to_string();
+    for (offset, &r) in policy.inputs.iter().enumerate() {
+        let boolean = program.code[r].ty == Ty::Bool;
+        // Even a dead Boolean must be checked for canonical encoding.
+        if !boolean && !plan.live[r] {
+            continue;
+        }
+        writeln!(
+            ir,
+            "  %p{r} = getelementptr i64, ptr %inputs, i64 {offset}
+  %r{r} = load i64, ptr %p{r}, align 1"
+        )
+        .unwrap();
+        if boolean {
+            writeln!(
+                ir,
+                "  %bool{r} = icmp ule i64 %r{r}, 1
+  %valid{r} = and i1 {valid}, %bool{r}"
+            )
+            .unwrap();
+            valid = format!("%valid{r}");
+        }
+    }
+    for (r, inst) in program.code.iter().enumerate() {
+        if !plan.live[r] || inst.op.starts_with("input ") {
+            continue;
+        }
+        if let Some(literal) = inst.op.strip_prefix("const ") {
+            let value = match literal {
+                "true" => 1,
+                "false" => 0,
+                _ => literal
+                    .parse::<i64>()
+                    .map_err(|_| "invalid native constant")?,
+            };
+            writeln!(ir, "  %r{r} = add i64 0, {value}").unwrap();
+            continue;
+        }
+        let arg = |i: usize| inst.args[i];
+        let a = arg(0);
+        match inst.op.as_str() {
+            "!" => writeln!(ir, "  %r{r} = xor i64 %r{a}, 1").unwrap(),
+            "&&" | "||" => {
+                let op = if inst.op == "&&" { "and" } else { "or" };
+                writeln!(ir, "  %r{r} = {op} i64 %r{a}, %r{}", arg(1)).unwrap();
+            }
+            "select" => writeln!(
+                ir,
+                "  %test{r} = icmp ne i64 %r{a}, 0
+  %r{r} = select i1 %test{r}, i64 %r{}, i64 %r{}",
+                arg(1),
+                arg(2)
+            )
+            .unwrap(),
+            op => {
+                let pred = match op {
+                    "==" => "eq",
+                    "!=" => "ne",
+                    "<" => "slt",
+                    ">" => "sgt",
+                    "<=" => "sle",
+                    ">=" => "sge",
+                    _ => return Err("unsupported LLVM operation".into()),
+                };
+                writeln!(
+                    ir,
+                    "  %cmp{r} = icmp {pred} i64 %r{a}, %r{}
+  %r{r} = zext i1 %cmp{r} to i64",
+                    arg(1)
+                )
+                .unwrap();
+            }
+        }
+    }
+    for (i, r) in policy.assumptions.iter().enumerate() {
+        writeln!(
+            ir,
+            "  %check{i} = icmp eq i64 %r{r}, 1
+  %domain{i} = and i1 {valid}, %check{i}"
+        )
+        .unwrap();
+        valid = format!("%domain{i}");
+    }
+    writeln!(
+        ir,
+        "  br i1 {valid}, label %publish, label %bad
+bad:
+  ret i32 2
+publish:"
+    )
+    .unwrap();
+    for (index, slot) in plan.slots.iter().enumerate() {
+        let (presence, payload) = match slot.tag {
+            None => ("1".into(), format!("%r{}", slot.value)),
+            Some(tag) if !slot.remask => (format!("%r{tag}"), format!("%r{}", slot.value)),
+            Some(tag) => {
+                // Re-mask even when a rewrite is only equal on enabled worlds.
+                writeln!(
+                    ir,
+                    "  %present{index} = icmp eq i64 %r{tag}, 1
+  %masked{index} = select i1 %present{index}, i64 %r{}, i64 0",
+                    slot.value
+                )
+                .unwrap();
+                (format!("%r{tag}"), format!("%masked{index}"))
+            }
+        };
+        for (j, value) in [presence, payload].iter().enumerate() {
+            let pos = index * 2 + j;
+            writeln!(
+                ir,
+                "  %out{pos} = getelementptr i64, ptr %outputs, i64 {pos}
+  store i64 {value}, ptr %out{pos}, align 1"
+            )
+            .unwrap();
+        }
+    }
+    ir.push_str("  ret i32 0\n}\n");
+    Ok(ir)
+}

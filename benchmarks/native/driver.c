@@ -1,0 +1,84 @@
+#define _POSIX_C_SOURCE 200809L
+#include "raspel.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+enum { ROWS = 8192, PASSES = 512 };
+#ifdef TEMPERATURE
+enum { WORDS = 4 };
+#else
+enum { WORDS = 2 };
+#endif
+static int64_t rows[ROWS][3];
+
+static uint64_t clock_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) exit(2);
+    return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+static int rejects(const int64_t *in, uint64_t n, uint64_t length) {
+    int64_t out[WORDS];
+    for (int j = 0; j < WORDS; ++j) out[j] = 71;
+    if (raspel_eval(in, n, out, length) != 2) return 0;
+    for (int j = 0; j < WORDS; ++j)
+        if (out[j] != 71) return 0;
+    return 1;
+}
+
+static int correct(const int64_t *in) {
+    int64_t out[WORDS];
+    for (int j = 0; j < WORDS; ++j) out[j] = -1;
+    if (raspel_eval(in, 3, out, WORDS) != 0 || out[0] != 1) return 0;
+#ifdef TEMPERATURE
+    const int active = in[0] >= in[1];
+    return out[1] == active && out[2] == active && out[3] == (active && in[0] > in[2]);
+#else
+    return out[1] == (in[0] >= in[1]);
+#endif
+}
+
+int main(void) {
+    int64_t out[WORDS] = {0};
+    uint64_t seed = 227;
+    for (int i = 0; i < ROWS; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            seed = seed * UINT64_C(6364136223846793005) + 1;
+            rows[i][j] = (int64_t)(seed >> 1);
+        }
+    }
+#ifdef TEMPERATURE
+    for (int i = 0; i < ROWS; ++i) {
+        if (rows[i][1] > rows[i][2]) {
+            int64_t t = rows[i][1];
+            rows[i][1] = rows[i][2];
+            rows[i][2] = t;
+        }
+    }
+    rows[0][0] = rows[0][1] = INT64_MIN;
+    rows[0][2] = INT64_MAX;
+    rows[1][0] = rows[1][1] = rows[1][2] = INT64_MAX;
+    const int64_t bad[3] = {1, 5, 3};
+#else
+    rows[0][0] = rows[0][1] = INT64_MAX;
+    rows[0][2] = INT64_MIN;
+    rows[1][0] = rows[1][1] = 0;
+    rows[1][2] = INT64_MAX;
+    const int64_t bad[3] = {-1, 0, 1};
+#endif
+    if (!rejects(bad, 3, WORDS) || !rejects(NULL, 3, WORDS) || !rejects(rows[0], 2, WORDS)
+        || !rejects(rows[0], 3, 1) || raspel_eval(rows[0], 3, NULL, WORDS) != 2) return 3;
+    // Check every row independently before timing. No LTO or inlining
+    // across the object boundary, so every timed call has observable effects.
+    for (int i = 0; i < ROWS; ++i) {
+        if (!correct(rows[i])) return 4;
+    }
+    const uint64_t start = clock_ns();
+    for (int pass = 0; pass < PASSES; ++pass)
+        for (int i = 0; i < ROWS; ++i)
+            raspel_eval(rows[i], 3, out, WORDS);
+    const uint64_t elapsed = clock_ns() - start;
+    printf("%.6f\n", (double)elapsed / (ROWS * PASSES));
+    return 0;
+}

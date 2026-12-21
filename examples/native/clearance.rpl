@@ -1,0 +1,7 @@
+input bid: Int;
+input reserve: Int;
+input pivot: Int;
+assume bid >= 0 && reserve >= 0;
+
+observer auction budget 1;
+allow auction bid >= reserve;

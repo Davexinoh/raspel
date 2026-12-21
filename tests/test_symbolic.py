@@ -426,3 +426,146 @@ class Symbolic(unittest.TestCase):
                   "allow pay balance >= 20; preserve pay balance;")
         source = "input balance: Int; reveal balance >= 20 to merchant via pay;"
         self.assertIn("DENY pay | preserve", self.invoke(policy, source, 1))
+
+    def native_artifact(self, policy, source, name, mode="object", rewrite=True, status=0):
+        path = self.root / name
+        rules = self.root / "native.rpl"
+        code = self.root / "native.ras"
+        rules.write_text(policy)
+        code.write_text(source)
+        flags = [] if rewrite else ["--no-rewrite"]
+        result = subprocess.run([self.compiler, mode, *flags, rules, code, "-o", path],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, status, (result.stdout, result.stderr))
+        if status:
+            self.assertFalse(path.exists())
+        return path, result.stdout
+
+    def kernel(self, policy, source, name, rewrite=True):
+        import ctypes as c
+        import sys
+        path, log = self.native_artifact(policy, source, name + ".o", rewrite=rewrite)
+        lib = self.root / (name + ".so")
+        flag = "-dynamiclib" if sys.platform == "darwin" else "-shared"
+        subprocess.run(["clang", flag, path, "-o", lib], check=True, timeout=30)
+        fn = c.CDLL(str(lib)).raspel_eval
+        ptr = c.POINTER(c.c_int64)
+        fn.argtypes = [ptr, c.c_uint64, ptr, c.c_uint64]
+        fn.restype = c.c_int32
+
+        def execute(inputs, slots, code=0, arity=None, capacity=None, no_out=False):
+            n = len(inputs) if inputs is not None else 0
+            fields = None if inputs is None else (c.c_int64 * n)(*inputs)
+            words = slots * 2
+            values = (c.c_int64 * words)(*([-77] * words))
+            rc = fn(fields, n if arity is None else arity, None if no_out else values,
+                    words if capacity is None else capacity)
+            self.assertEqual(rc, code)
+            if code:
+                self.assertEqual(list(values), [-77] * words)
+            return list(values)
+        return execute, log
+
+    def test_native_policy_predicate_substitution_and_slicing(self):
+        example = ROOT / "examples/native"
+        policy = (example / "clearance.rpl").read_text()
+        src = (example / "clearance.ras").read_text()
+        ir, summary = self.native_artifact(policy, src, "auction.ll", mode="llvm")
+        raw, _ = self.native_artifact(policy, src, "raw.ll", mode="llvm", rewrite=False)
+        self.assertIn("rewrites=1", summary)
+        self.assertIn("live_before=16 live_after=8", summary)
+        self.assertIn("%r2 = load", raw.read_text())
+        self.assertNotIn("%r2 = load", ir.read_text())
+        self.assertIn("icmp sge", ir.read_text())
+        saved = ir.read_bytes()
+        failed = subprocess.run([self.compiler, "llvm", self.root / "native.rpl",
+                                 self.root / "native.ras", "-o", ir], capture_output=True)
+        self.assertEqual(failed.returncode, 2)
+        self.assertEqual(ir.read_bytes(), saved)
+
+    def test_native_policy_checks_precede_any_artifact(self):
+        for mode in ("llvm", "object", "build"):
+            self.native_artifact("input x: Bool; observer r budget 0;",
+                                 "input x: Bool; reveal x to r;", mode + "_deny", mode, status=1)
+            self.native_artifact("observer r budget 0; capability c to r budget 0 datagram 1;",
+                                 "emit true to r via c;", mode + "_cap", mode, status=2)
+        for mode in ("llvm", "object"):
+            self.native_artifact("observer r budget 0;", 'reveal "A" to r;',
+                                 mode + "_text", mode, status=2)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_presence_masking_and_polarity(self):
+        # A value only equal while its slot is enabled must be masked again.
+        # x and !x induce the same partition but opposite observable values.
+        inputs = "input x: Bool; input y: Bool; input unused: Bool; "
+        policy = inputs + "observer r budget 2; allow r x; allow r y;"
+        source = inputs + ("reveal !x to r; reveal y to r when x; "
+                           "stop when y; reveal x to r;")
+        for opt in (True, False):
+            f, log = self.kernel(policy, source, "mask" + str(opt), opt)
+            if opt:
+                self.assertNotIn("rewrites=0", log)
+            for x in (0, 1):
+                for y in (0, 1):
+                    self.assertEqual(f([x, y, 0], 3), [1, 1-x, x, x*y, 1-y, x*(1-y)])
+            for invalid in (-1, 2, 1 << 62):
+                f([1, 0, invalid], 3, code=2)
+            f([0, 0, 0], 3, code=2, arity=2)
+            f([0, 0, 0], 3, code=2, capacity=5)
+            f(None, 3, code=2, arity=3)
+            f([1, 0, 0], 3, code=2, no_out=True)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_domain_rewrite_preserves_rejection_and_signed_values(self):
+        prefix = "input a: Int; input b: Int; "
+        # The first answer is constant only on the assumed domain.
+        policy = prefix + ("assume a <= b; observer r budget 0; knows r a; knows r b;")
+        src = prefix + ("reveal !(b < a) to r; reveal a to r; reveal b to r when b != a; "
+                        "reveal a == b to r; reveal b > a && a <= b to r;")
+        f, summary = self.kernel(policy, src, "signed")
+        self.assertNotIn("rewrites=0", summary)
+        for a in (-2**63, -1, 0, 1, 2**63-1):
+            for b in (-2**63, -1, 0, 1, 2**63-1):
+                if a > b:
+                    f([a, b], 5, code=2)
+                else:
+                    self.assertEqual(f([a, b], 5), [1, 1, 1, a, b != a, b if b != a else 0,
+                                                     1, a == b, 1, b > a])
+        empty, _ = self.kernel("observer r budget 0;", "reveal false to r;", "empty")
+        self.assertEqual(empty(None, 1), [1, 0])
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_all_boolean_functions_with_adaptive_slots(self):
+        prefix = "input x: Bool; input y: Bool; "
+        policy = prefix + "observer o budget 2; allow o x; allow o y;"
+        src = prefix + "reveal x to o; request y by o when x;"
+        for mask in range(16):
+            a, b, c, d = [str(bool(mask & (1 << bit))).lower() for bit in range(4)]
+            src += (f"reveal if x {{ if y {{ {d} }} else {{ {c} }} }} "
+                    f"else {{ if y {{ {b} }} else {{ {a} }} }} to o;")
+        for opt in (True, False):
+            f, _ = self.kernel(policy, src, "truth" + str(opt), opt)
+            for x in (0, 1):
+                for y in (0, 1):
+                    expected = [1, x, x, x*y]
+                    for mask in range(16):
+                        expected.extend([1, (mask >> (2*x+y)) & 1])
+                    self.assertEqual(f([x, y], 18), expected)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_mask_removal_depends_on_the_domain(self):
+        example = ROOT / "examples/native"
+        src = (example / "temperature.ras").read_text()
+        rules = (example / "temperature.rpl").read_text()
+        for ordered in (True, False):
+            policy = rules if ordered else rules.replace("assume lower <= upper;", "")
+            ir, _ = self.native_artifact(policy, src, f"bounds{ordered}.ll", mode="llvm")
+            self.assertEqual("%masked1 =" in ir.read_text(), not ordered)
+            f, _ = self.kernel(policy, src, f"bounds{ordered}")
+            for x in (-2**63, -1, 0, 1, 2**63-1):
+                for lo, hi in [(-1, 1), (1, -1), (0, 0)]:
+                    if ordered and lo > hi:
+                        f([x, lo, hi], 2, code=2)
+                    else:
+                        on = x >= lo
+                        self.assertEqual(f([x, lo, hi], 2), [1, on, on, on and x > hi])
