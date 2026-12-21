@@ -1,11 +1,12 @@
 //! Scalar object ABI. Only compiler-generated names and canonical integers
 //! enter LLVM IR. The caller owns typed, readable/writable i64 buffers.
 mod choices;
+mod known;
 mod outline;
 mod records;
 mod thresholds;
 
-use super::plan::{Plan, Slot};
+use super::plan::{KnownGuard, Plan, Slot};
 use crate::{policy::Policy, Program, Result, Ty};
 use choices::Choices;
 use std::fmt::Write;
@@ -14,7 +15,17 @@ pub(super) fn generate(program: &Program, policy: &Policy, plan: &Plan) -> Resul
     if program.code.iter().any(|i| i.ty == Ty::Text) {
         return Err("native objects support only Bool and Int; use build for Text".into());
     }
-    let mut ir = String::from(
+    // Eliminate exact duplicates only within the already approved live
+    // slice. Do not let a policy-only expression become an output root.
+    let numbers = program.value_numbers(|id| plan.live[id]);
+    let guard = plan.guard.as_ref();
+    let runs = thresholds::find(program, &numbers, &plan.slots);
+    let (schedule, choices) = schedule(program, policy, plan, &numbers, &runs);
+    let mut ir = String::new();
+    if guard.is_some() {
+        ir.push_str("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg)\ndeclare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1 immarg)\n");
+    }
+    ir.push_str(
         "define i32 @raspel_eval(ptr %inputs, i64 %n, ptr %outputs, i64 %words) {\nentry:\n",
     );
     let n = policy.inputs.len();
@@ -34,6 +45,18 @@ pub(super) fn generate(program: &Program, policy: &Policy, plan: &Plan) -> Resul
         ir.push_str("  br i1 %size_ok, label %compute, label %bad\n");
     }
     ir.push_str("compute:\n");
+    // Defer payload-only integer loads until the visible path. Stage
+    // zero contains all computed dependencies of validation and the guard.
+    let early = guard.map(|_| {
+        let mut used = vec![false; program.code.len()];
+        for &id in &schedule[0] {
+            for &a in &program.code[id].args {
+                used[numbers[a]] = true;
+            }
+        }
+        used
+    });
+    let mut deferred = String::new();
     let mut valid = "true".to_string();
     for (offset, &r) in policy.inputs.iter().enumerate() {
         let boolean = program.code[r].ty == Ty::Bool;
@@ -41,8 +64,13 @@ pub(super) fn generate(program: &Program, policy: &Policy, plan: &Plan) -> Resul
         if !boolean && !plan.live[r] {
             continue;
         }
+        let dst = if !boolean && early.as_ref().is_some_and(|used| !used[r]) {
+            &mut deferred
+        } else {
+            &mut ir
+        };
         writeln!(
-            ir,
+            dst,
             "  %p{r} = getelementptr i64, ptr %inputs, i64 {offset}
   %r{r} = load i64, ptr %p{r}, align 1"
         )
@@ -57,11 +85,6 @@ pub(super) fn generate(program: &Program, policy: &Policy, plan: &Plan) -> Resul
             valid = format!("%valid{r}");
         }
     }
-    // Eliminate exact duplicates only within the already approved live
-    // slice. Do not let a policy-only expression become an output root.
-    let numbers = program.value_numbers(|id| plan.live[id]);
-    let runs = thresholds::find(program, &numbers, &plan.slots);
-    let (schedule, choices) = schedule(program, policy, plan, &numbers, &runs);
     emit(&mut ir, program, &numbers, &choices, &schedule[0])?;
     for (i, &root) in policy.assumptions.iter().enumerate() {
         let r = numbers[root];
@@ -81,6 +104,10 @@ bad:
 publish:"
     )
     .unwrap();
+    if let Some(g) = guard {
+        g.split(&mut ir, words);
+        ir.push_str(&deferred);
+    }
     if records::publish(&mut ir, program, policy, plan) {
         ir.push_str("  ret i32 0\n}\n");
         return Ok(ir);
@@ -119,6 +146,7 @@ publish:"
         debug_assert!(schedule[index + 2..end + 1].iter().all(Vec::is_empty));
         let (presence, payload) = match tag {
             None => ("1".into(), format!("%r{value}")),
+            Some(_) if guard.is_some() => ("1".into(), format!("%r{value}")),
             Some(tag) if !remask => (format!("%r{tag}"), format!("%r{value}")),
             Some(tag) => {
                 // Re-mask even when a rewrite is only equal on enabled worlds.
@@ -231,6 +259,10 @@ fn schedule(
     runs: &[thresholds::Run],
 ) -> (Vec<Vec<usize>>, Choices) {
     let mut first = vec![usize::MAX; program.code.len()];
+    let guard = plan.guard.as_ref();
+    if let Some(g) = guard {
+        first[g.root()] = 0;
+    }
     for &root in &policy.assumptions {
         first[numbers[root]] = 0;
     }

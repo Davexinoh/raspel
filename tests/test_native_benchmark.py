@@ -29,6 +29,11 @@ class RecordInputs(unittest.TestCase):
                     self.assertEqual(source.count("reveal "), n)
                     self.assertEqual(source.count("when show"), n if kernel == "redact" else 0)
 
+            prepare(root, "redact", 33, known_guard=True)
+            self.assertIn("knows sink show;", (root / "redact.rpl").read_text())
+            prepare(root, "redact", 33)
+            self.assertNotIn("knows", (root / "redact.rpl").read_text())
+
     @unittest.skipUnless(shutil.which("rustc") and shutil.which("clang"), "requires rustc and clang")
     def test_record_controls_check_overlap_and_visibility(self):
         measure = runpy.run_path(str(SCRIPT))["measure"]
@@ -39,7 +44,9 @@ class RecordInputs(unittest.TestCase):
                                    guard_percent=percent)
             names = ["rust/direct", "c/direct"]
             if args.guarded:
-                names.extend(["rust/mask", "c/mask"])
+                args.known_guard = True
+                names.extend(["rust/mask", "c/mask", "rust/stream", "c/stream",
+                              "rust/unrolled", "c/unrolled"])
             with self.subTest(kernel=kernel, slots=n), redirect_stdout(None):
                 result = measure(args, names, kernel, n)
                 for name in names:

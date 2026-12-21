@@ -151,9 +151,9 @@ impl Pair<'_> {
         true
     }
 
-    fn condition(&self, program: &Program, values: &Values, live: &mut [bool]) -> String {
+    fn condition(&self, program: &Program, values: &Values, live: &mut [bool]) -> Option<String> {
         if self.determined(program, values) {
-            return "false".into();
+            return None;
         }
         // Only exact copies of an equality can be removed.
         let unique = |columns: &[usize]| {
@@ -170,7 +170,7 @@ impl Pair<'_> {
         for &r in baseline.iter().chain(&given).chain(&observed) {
             live[r] = true;
         }
-        separation(&baseline, &given, &observed)
+        Some(separation(&baseline, &given, &observed))
     }
 }
 
@@ -275,7 +275,9 @@ impl Problem<'_> {
         let mut checks = String::new();
         let mut tags = Vec::new();
         for (tag, pair) in cases {
-            let condition = pair.condition(self.program, values, &mut live);
+            let condition = pair
+                .condition(self.program, values, &mut live)
+                .unwrap_or_else(|| "false".into());
             writeln!(
                 checks,
                 "(push 1)\n(assert {condition})\n(check-sat)\n(pop 1)"
@@ -794,6 +796,68 @@ pub(crate) struct Rewrite {
 }
 
 const REWRITE_OPTIONS: &str = "(set-option :timeout 250)\n";
+
+pub(crate) struct KnowledgeCheck {
+    pub known: bool,
+    pub queries: usize,
+}
+
+/// Only baseline knowledge is available before the first release. Neither
+/// authorization nor a later presence bit can justify early control flow.
+pub(crate) fn known_by_all(
+    program: &Program,
+    policy: &Policy,
+    guard: usize,
+) -> Result<KnowledgeCheck> {
+    if policy.scopes.is_empty() || program.code[guard].ty != Ty::Bool {
+        return Ok(KnowledgeCheck {
+            known: false,
+            queries: 0,
+        });
+    }
+    let values = Values::new(program);
+    let mut live = vec![false; program.code.len()];
+    let mut splits = Vec::new();
+    for scope in &policy.scopes {
+        // Check every scope independently, including nonrecipients. Pooling
+        // their knowledge would prove only the much weaker coalition claim.
+        let condition = Pair {
+            baseline: &scope.known,
+            given: &[],
+            observed: &[guard],
+        }
+        .condition(program, &values, &mut live);
+        if let Some(condition) = condition {
+            splits.push(condition);
+        }
+    }
+    if splits.is_empty() {
+        return Ok(KnowledgeCheck {
+            known: true,
+            queries: 0,
+        });
+    }
+    // One counterexample in any scope suffices. Only UNSAT can certify
+    // the optional path. The ordinary admission check has already run.
+    let problem = Problem {
+        program,
+        policy,
+        math_int: false,
+        verbose: false,
+    };
+    problem.include_domain_and_dependencies(&mut live);
+    let mut query = String::from(REWRITE_OPTIONS);
+    for w in 0..2 {
+        let (defs, domain) = problem.world(w, false, &live);
+        query.push_str(&defs);
+        writeln!(query, "(assert {})", and(domain)).unwrap();
+    }
+    writeln!(query, "(assert (or {}))\n(check-sat)", splits.join(" ")).unwrap();
+    Ok(KnowledgeCheck {
+        known: proves_joint_query(&query)?,
+        queries: 1,
+    })
+}
 
 fn rewrite_domain(program: &Program, policy: &Policy, proposals: &[Rewrite]) -> String {
     let problem = Problem {

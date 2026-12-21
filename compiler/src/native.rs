@@ -84,12 +84,19 @@ pub enum Target {
     Llvm,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Optimization {
+    Plain,
+    Rewrite,
+    SpecializeKnown,
+}
+
 pub fn build(
     program: &mut Program,
     policy: &Policy,
     output: &str,
     target: Target,
-    optimize: bool,
+    optimize: Optimization,
 ) -> Result<()> {
     let path = Path::new(output);
     if path.exists() {

@@ -135,7 +135,7 @@ def table_block_width(slots):
 
 
 def prepare(root, kernel, slots, descending=False, stride=1, period=1, tables=False, guarded=False,
-            guarded_routed=False):
+            guarded_routed=False, known_guard=False):
     """Generate matching inputs before the compiler timers start."""
     guarded = guarded or guarded_routed
     if kernel == "choices":
@@ -149,6 +149,15 @@ def prepare(root, kernel, slots, descending=False, stride=1, period=1, tables=Fa
         domain = "" if redact else "assume lo <= hi;\n"
         # One additional absent tuple is possible under redaction.
         rules = domain + f"observer sink budget {64 * slots + int(redact)};\n"
+        if known_guard:
+            rules += "knows sink show;\n"
+            # Give both controls the same opportunity to expand a fixed
+            # layout. Generate source before any compiler clock starts.
+            (root / "unrolled.h").write_text("".join(
+                f"out[{2*i}] = 1; out[{2*i+1}] = fields[{i}];\n" for i in range(slots)))
+            (root / "unrolled.rs").write_text("{\n" + "".join(
+                f"*out.add({2*i}) = 1; *out.add({2*i+1}) = *fields.add({i});\n"
+                for i in range(slots)) + "}\n")
         (root / f"{kernel}.rpl").write_text(prefix + rules + "".join(f"allow sink {x};\n" for x in names))
         (root / f"{kernel}.ras").write_text(prefix + "".join(
             f"reveal {x} to sink when show;\n" if redact else
@@ -212,6 +221,8 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
     source = "clearance" if kernel == "fanout" else kernel
     if lang == "raspel":
         flags = ["--no-rewrite"] if mode in ("plain", "selector") else []
+        if mode == "known":
+            flags.append("--specialize-known")
         custom = kernel == "bands" and (guarded or slots != 16 or descending or stride != 1)
         rules = obj.parent if custom or kernel in RECORDS else EXAMPLE
         program = (obj.parent if kernel == "fanout" else rules) / f"{kernel}.ras"
@@ -226,8 +237,10 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
         if kernel in RECORDS:
             source = "records"
             flags.append(f"-D{kernel.upper()}")
-            if mode == "mask":
-                flags.append("-DMASK")
+            if mode == "unrolled":
+                flags.extend(["-DSTREAM", "-DUNROLLED", "-I", obj.parent])
+            elif mode in ("mask", "stream"):
+                flags.append("-D" + mode.upper())
         if kernel in ("bands", "fanout", *RECORDS):
             flags.append(f"-DSLOTS={slots}")
         if kernel == "bands":
@@ -261,8 +274,10 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
             source = "records"
             rust = obj.parent
             flags.extend(["--cfg", kernel])
-            if mode == "mask":
-                flags.extend(["--cfg", "mask"])
+            if mode == "unrolled":
+                flags.extend(["--cfg", "stream", "--cfg", "unrolled"])
+            elif mode in ("mask", "stream"):
+                flags.extend(["--cfg", mode])
         if kernel in ("bands", "fanout"):
             flags.extend(["--cfg", "custom_slots"])
             rust = obj.parent
@@ -282,7 +297,13 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
         bands = slots if not guarded or (guarded_routed and slots >= 64) else 0
         expected = {"clearance": 1, "temperature": 1, "bands": bands, "fanout": slots,
                     "choices": 0, "redact": min(32, slots), "clip": 0}
-        rewrites = expected[kernel] if mode == "optimized" else 0
+        rewrites = expected[kernel] if mode in ("optimized", "known") else 0
+        if mode == "known":
+            active = 64 <= slots <= 256
+            if stats.get("specialized") != int(active) or (active and stats["queries"] != 0):
+                raise RuntimeError(f"unexpected guard specialization: {log}")
+            if active:
+                rewrites = slots
         shared = guarded_routed and rewrites > 0
         if (stats["slots"] != slots or stats["rewrites"] != rewrites
                 or (shared and stats["queries"] != 1)):
@@ -304,6 +325,8 @@ def main():
     guards.add_argument("--guarded", action="store_true", help="release bands only when reading >= pivot")
     guards.add_argument("--guarded-routed", action="store_true",
                         help="route bands through a pivot when the observer knows the guard")
+    parser.add_argument("--known-guard", action="store_true",
+                        help="declare the redaction flag known and test specialization and streaming controls")
     parser.add_argument("--guard-percent", type=int, metavar="N",
                         help="target percent of timed rows with a true guard (0–100)")
     parser.add_argument("--translated", action="store_true",
@@ -325,6 +348,8 @@ def main():
         if getattr(args, option.replace("-", "_")) and args.kernel != "bands":
             parser.error(f"--{option} requires --kernel bands")
     args.guarded = args.guarded or args.guarded_routed or args.kernel == "redact"
+    if args.known_guard and args.kernel != "redact":
+        parser.error("--known-guard requires --kernel redact")
     if args.guard_percent is not None:
         if not args.guarded:
             parser.error("--guard-percent requires --guarded or --guarded-routed or --kernel redact")
@@ -347,6 +372,8 @@ def main():
         names = ["raspel/optimized", "raspel/plain", "rust/direct", "c/direct"]
         if args.kernel == "redact":
             names.extend(["rust/mask", "c/mask"])
+            if args.known_guard:
+                names.extend(["raspel/known", "rust/stream", "c/stream", "rust/unrolled", "c/unrolled"])
     if args.tables:
         names.extend(["rust/table-direct", "rust/table-routed", "c/table-direct", "c/table-routed"])
     if args.guarded_routed:
@@ -377,14 +404,17 @@ def main():
                "rows": 8192, "passes": args.passes, "slots": sizes,
                "descending": args.descending, "stride": args.stride, "period": args.period,
                "tables": args.tables, "guarded": args.guarded, "guarded_routed": args.guarded_routed,
-               "guard_percent": args.guard_percent, "translated": args.translated,
+               "known_guard": args.known_guard, "guard_percent": args.guard_percent, "translated": args.translated,
                "warmups": 1, "shuffle_seed": 1138}
         args.json.write_text(json.dumps({"environment": env, "results": data}, indent=2) + "\n")
 
 
 def measure(args, names, kernel, slots):
     guard_percent = getattr(args, "guard_percent", None)
+    known_guard = getattr(args, "known_guard", False)
     direction = " descending" if args.descending else ""
+    if known_guard:
+        direction += " known-guard"
     if args.stride != 1:
         direction += f" stride={args.stride}"
     if args.period != 1:
@@ -399,7 +429,7 @@ def measure(args, names, kernel, slots):
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         bits = prepare(root, kernel, slots, args.descending, args.stride, args.period,
-                       args.tables, args.guarded, args.guarded_routed)
+                       args.tables, args.guarded, args.guarded_routed, known_guard)
         driver = root / "driver.o"
         flags = [f"-D{kernel.upper()}", f"-DSLOTS={slots}", f"-DPASSES={args.passes}"]
         if kernel == "bands":

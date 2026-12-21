@@ -1020,13 +1020,16 @@ class Symbolic(unittest.TestCase):
         source = "input balance: Int; reveal balance >= 20 to merchant via pay;"
         self.assertIn("DENY pay | preserve", self.invoke(policy, source, 1))
 
-    def native_artifact(self, policy, source, name, mode="object", rewrite=True, status=0, env=None):
+    def native_artifact(self, policy, source, name, mode="object", rewrite=True, status=0, env=None,
+                        specialize=False):
         path = self.root / name
         rules = self.root / "native.rpl"
         code = self.root / "native.ras"
         rules.write_text(policy)
         code.write_text(source)
         flags = [] if rewrite else ["--no-rewrite"]
+        if specialize:
+            flags.append("--specialize-known")
         result = subprocess.run([self.compiler, mode, *flags, rules, code, "-o", path],
                                 capture_output=True, text=True, timeout=30, env=env)
         self.assertEqual(result.returncode, status, (result.stdout, result.stderr))
@@ -1034,10 +1037,10 @@ class Symbolic(unittest.TestCase):
             self.assertFalse(path.exists())
         return path, result.stdout
 
-    def kernel(self, policy, source, name, rewrite=True):
+    def kernel(self, policy, source, name, rewrite=True, specialize=False):
         import ctypes as c
         import sys
-        path, log = self.native_artifact(policy, source, name + ".o", rewrite=rewrite)
+        path, log = self.native_artifact(policy, source, name + ".o", rewrite=rewrite, specialize=specialize)
         lib = self.root / (name + ".so")
         flag = "-dynamiclib" if sys.platform == "darwin" else "-shared"
         subprocess.run(["clang", flag, path, "-o", lib], check=True, timeout=30)
@@ -1392,6 +1395,117 @@ class Symbolic(unittest.TestCase):
                     self.assertEqual(f(inputs, 6, alias=True), [
                         1, checked if h else k, 1, show if g else k, show, shared if show else 0,
                         1, shared if g else -9, 1, (-9 if g else 33) if h else 17, 1, shared])
+
+    def test_specialization_needs_prior_knowledge_in_every_scope(self):
+        prefix = "input show: Bool; input x: Int; "
+        src = prefix + "reveal x to sink when show; " * 64
+        rules = prefix + "observer sink budget 4097; allow sink show; allow sink x; "
+        known = rules + "knows sink show; "
+        other = "observer idle budget 0; coalition both sink idle budget 4097; allow both x; "
+        # Permission, the future tag and the coalition's pooled knowledge
+        # cannot replace the prior knowledge of an idle observer.
+        for i, policy in enumerate((rules, known + other)):
+            ordinary, _ = self.native_artifact(policy, src, f"specialize-base{i}.ll", mode="llvm")
+            fallback, log = self.native_artifact(policy, src, f"specialize-fallback{i}.ll",
+                                                 mode="llvm", specialize=True)
+            self.assertIn("specialized=0", log)
+            self.assertEqual(ordinary.read_bytes(), fallback.read_bytes())
+        all_known = known + other + "knows idle !show;"
+        path, log = self.native_artifact(all_known, src, "specialize-all.ll", mode="llvm", specialize=True)
+        self.assertIn("specialized=1 scopes=3 guard_queries=1", log)
+        self.assertIn("br i1 %known", path.read_text())
+        # Knowing both g and !g does not make them interchangeable slot tags.
+        mixed = src.replace("when show", "when !show", 1)
+        path, log = self.native_artifact(all_known, mixed, "specialize-mixed.ll", mode="llvm", specialize=True)
+        self.assertIn("specialized=0", log)
+        self.assertNotIn("%known", path.read_text())
+        self.native_artifact(known.replace("allow sink x;", ""), src, "specialize-denied.ll",
+                             mode="llvm", status=1, specialize=True)
+        self.native_artifact(known, src, "specialize-bad-build", mode="build", status=2, specialize=True)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_specialization_validates_before_skipping_and_streams_overlapping_records(self):
+        import runpy
+        prepare = runpy.run_path(str(ROOT / "benchmarks/native.py"))["prepare"]
+        for n in (16, 63, 64, 65, 256):
+            prepare(self.root, "redact", n, known_guard=True)
+            rules = (self.root / "redact.rpl").read_text()
+            src = (self.root / "redact.ras").read_text()
+            ir, log = self.native_artifact(rules, src, f"stream{n}.ll", mode="llvm", specialize=True)
+            self.assertIn(f"specialized={int(n >= 64)}", log)
+            if n < 64:
+                continue
+            self.assertIn("guard_queries=0", log)
+            self.assertIn(f"queries=0 rewrites={n}", log)
+            text = ir.read_text()
+            self.assertNotIn("%p1 =", text.split("visible:")[0])
+            self.assertIn("br i1 %disjoint", text)
+            f, _ = self.kernel(rules, src, f"stream{n}", specialize=True)
+            fields = [-(1 << 63)] + list(range(n - 2)) + [(1 << 63)-1]
+            for show in (0, 1):
+                expected = [word for value in fields for word in (show, value if show else 0)]
+                self.assertEqual(f([show, *fields], n), expected)
+                for offset in (0, 1, n-1):
+                    self.assertEqual(f([show, *fields], n, alias=True, offset=offset), expected)
+            for flag in (2, -1):
+                f([flag, *fields], n, alias=True, code=2)
+            f([0, *fields], n, capacity=2*n-1, code=2)
+            f([0, *fields], n, no_out=True, code=2)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_specialization_uses_domain_for_derived_guard_and_validates_dead_inputs(self):
+        prefix = "input x: Int; input y: Int; input v: Int; input unused: Bool; "
+        rules = prefix + ("assume x == y; observer sink budget 64; knows sink y >= 0; "
+                          "allow sink v; allow sink x >= 0;")
+        src = prefix + "let go = x >= 0; " + "".join(
+            f"reveal v >= {i} to sink when go; " for i in range(64))
+        f, log = self.kernel(rules, src, "specialize-derived", specialize=True)
+        self.assertIn("specialized=1", log)
+        for x in (-1, 0, 1):
+            for v in (-1, 7, 16):
+                expected = [w for i in range(64) for w in (int(x >= 0), int(x >= 0 and v >= i))]
+                self.assertEqual(f([x, x, v, 1], 64, alias=True), expected)
+        f([-1, 0, 7, 0], 64, code=2)
+        f([-1, -1, 7, 2], 64, code=2)
+        _, log = self.native_artifact(rules.replace("assume x == y;", ""), src,
+                                      "specialize-free.ll", mode="llvm", specialize=True)
+        self.assertIn("specialized=0", log)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_specialization_with_mixed_payloads_and_equivalent_guard_syntax(self):
+        prefix = "input g: Bool; input x: Int; input y: Int; "
+        rules = prefix + ("observer r budget 4096; knows r g; knows r y; "
+                          "allow r x; allow r y;")
+        src = prefix + "".join(
+            f"reveal {value} to r when g && ({test}); "
+            for _ in range(32)
+            for value, test in (("if x > y { x } else { y }", "y >= 0"), ("x == y", "0 <= y")))
+        f, log = self.kernel(rules, src, "mixed-payload", specialize=True)
+        self.assertIn("specialized=1", log)
+        for g in (0, 1):
+            for x in (-(1 << 63), 0, 3, (1 << 63)-1):
+                for y in (-1, 0, 3):
+                    row = [1, max(x, y), 1, int(x == y)] if g and y >= 0 else [0]*4
+                    self.assertEqual(f([g, x, y], 64, alias=True), row * 32)
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_specialization_unknown_falls_back_and_malformed_answer_stops_build(self):
+        prefix = "input show: Bool; input x: Int; "
+        rules = prefix + "observer r budget 4097; knows r !show; allow r x; allow r show;"
+        src = prefix + "reveal x to r when show; " * 64
+        plain, _ = self.native_artifact(rules, src, "specialize-ordinary.ll", mode="llvm")
+        capture, env = self.capture_last_query()
+        wrapper = Path(env["RASPEL_Z3"])
+        wrapper.write_text('#!/bin/sh\ncat > "$CAPTURE"\n'
+                           'if grep -q "timeout 250" "$CAPTURE" && grep -q w1_ "$CAPTURE"; then\n'
+                           '  cp "$CAPTURE" "$CAPTURE.guard"\n  printf "%s" "$RESULT"\nelse\n  exec "$SOLVER" "$@" < "$CAPTURE"\nfi\n')
+        path, log = self.native_artifact(rules, src, "specialize-unknown.ll", mode="llvm", specialize=True,
+                                         env=dict(env, RESULT="unknown"))
+        self.assertIn("specialized=0", log)
+        self.assertIn("w1_", Path(str(capture) + ".guard").read_text())
+        self.assertEqual(plain.read_bytes(), path.read_bytes())
+        self.native_artifact(rules, src, "specialize-extra.ll", mode="llvm", specialize=True, status=2,
+                             env=dict(env, RESULT="unsat\nsat"))
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_native_record_pairs_cover_tail_masks_crossed_bounds_and_overlap(self):

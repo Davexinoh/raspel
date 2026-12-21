@@ -156,6 +156,10 @@ For a validated flag $g\in\{0,1\}$, the two's complement word $-g$ contains eith
 
 The emitter captures pairs of input words before any output store, uses two-lane LLVM operations and interleaves presence and payload in output order. An odd final field uses a single word load and a single pair store. No additional branch depends on the flag in this IR. This makes no constant-time guarantee about machine code. A different guard, field order or expression falls back to the other lowering paths.
 
+### Specialization by prior knowledge
+
+The opt-in `--specialize-known` mode for `llvm` and `object` can test a common presence flag once for 64 to 256 slots. It requires proof that every declared scope can already determine the flag before execution. The absent path clears the output. The visible path can stream contiguous fields after checking for buffer overlap. The ordinary path remains the default. [Proof, deployment assumptions and benchmark commands](known-guards.md).
+
 ### Consecutive thresholds
 
 The scanner groups consecutive comparisons of one typed value with literal bounds. After orienting the literal to the right, the signed comparison operator must agree across the group. The scanner looks for at least two complete blocks in which each lane advances by the same nonzero amount from one block to the next. For instance, alternating steps of 6 and 4 move every lane forward by 160 per block.

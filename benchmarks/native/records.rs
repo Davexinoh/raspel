@@ -27,23 +27,46 @@ pub unsafe extern "C" fn raspel_eval(input: *const i64, n: u64, out: *mut i64, w
     if lo > hi {
         return 2;
     }
-    let values = *input.add(prefix).cast::<[i64; SLOTS]>();
-    for (i, x) in values.into_iter().enumerate() {
-        #[cfg(redact)]
-        let pair = (
-            show,
-            if cfg!(mask) {
-                x & -show
-            } else if show == 1 {
-                x
-            } else {
-                0
-            },
-        );
-        #[cfg(not(redact))]
-        let pair = (1, x.clamp(lo, hi));
-        *out.add(2 * i) = pair.0;
-        *out.add(2 * i + 1) = pair.1;
+    #[cfg(stream)]
+    {
+        if show == 0 {
+            out.write_bytes(0, 2 * SLOTS);
+            return 0;
+        }
+        let mut fields = input.add(prefix);
+        let saved;
+        if fields.add(SLOTS) > out.cast_const() && out.add(2 * SLOTS).cast_const() > fields {
+            saved = *fields.cast::<[i64; SLOTS]>();
+            fields = saved.as_ptr();
+        }
+        #[cfg(unrolled)]
+        include!("unrolled.rs");
+        #[cfg(not(unrolled))]
+        for i in 0..SLOTS {
+            *out.add(2 * i) = 1;
+            *out.add(2 * i + 1) = *fields.add(i);
+        }
+    }
+    #[cfg(not(stream))]
+    {
+        let values = *input.add(prefix).cast::<[i64; SLOTS]>();
+        for (i, x) in values.into_iter().enumerate() {
+            #[cfg(redact)]
+            let pair = (
+                show,
+                if cfg!(mask) {
+                    x & -show
+                } else if show == 1 {
+                    x
+                } else {
+                    0
+                },
+            );
+            #[cfg(not(redact))]
+            let pair = (1, x.clamp(lo, hi));
+            *out.add(2 * i) = pair.0;
+            *out.add(2 * i + 1) = pair.1;
+        }
     }
     0
 }

@@ -6,6 +6,7 @@ use crate::{
     Inst, Program, Result, Ty,
 };
 
+use super::Optimization;
 use std::collections::HashMap;
 
 const MAX_QUERIES: usize = 64;
@@ -21,7 +22,18 @@ pub(super) struct Slot {
     pub remask: bool,
 }
 
+// Only the planner can construct this after checking the whole tuple.
+pub(super) struct KnownGuard(usize);
+
+impl KnownGuard {
+    pub(super) fn root(&self) -> usize {
+        self.0
+    }
+}
+
 pub(super) struct Plan {
+    pub guard: Option<KnownGuard>,
+    guard_queries: usize,
     pub slots: Vec<Slot>,
     pub live: Vec<bool>,
     pub before: usize,
@@ -72,6 +84,51 @@ fn nearby(program: &Program, values: &Values, root: usize) -> Vec<usize> {
 }
 
 impl Plan {
+    // One shared path test can discharge every outer mask. A later
+    // permission or a pooled coalition view cannot justify the branch.
+    fn specialize(&mut self, program: &Program, policy: &Policy) -> Result<bool> {
+        // On small tuples the extra branch can cost more than the masks.
+        if !(64..=256).contains(&self.slots.len()) {
+            return Ok(false);
+        }
+        let Some(first) = self.slots[0].tag else {
+            return Ok(false);
+        };
+        let numbers = program.value_numbers(|r| self.live[r]);
+        let root = numbers[first];
+        let mut visible = Vec::with_capacity(self.slots.len());
+        for slot in &self.slots {
+            let mask = &program.code[slot.value];
+            let [g, value, pad] = *mask.args.as_slice() else {
+                return Ok(false);
+            };
+            if slot.tag != Some(g)
+                || numbers[g] != root
+                || mask.op != "select"
+                || !matches!(program.code[pad].op.as_str(), "const false" | "const 0")
+            {
+                return Ok(false);
+            }
+            visible.push(Slot {
+                tag: Some(root),
+                value,
+                remask: true,
+            });
+        }
+        let check = symbolic::known_by_all(program, policy, root)?;
+        self.guard_queries = check.queries;
+        if !check.known {
+            return Ok(false);
+        }
+        // Visible slots keep their exact operands. The absent body emits
+        // only zeroes. No speculative per-field equality queries are needed.
+        self.guard = Some(KnownGuard(root));
+        self.live = slice(program, policy, &visible);
+        self.rewrites = visible.len();
+        self.slots = visible;
+        Ok(true)
+    }
+
     // Prove the unmasked values equal for arbitrary inputs. Each slot
     // keeps its own tag and uses its own operand under that same mask.
     fn guarded_choices(
@@ -125,7 +182,7 @@ impl Plan {
         Ok(true)
     }
 
-    pub fn make(program: &mut Program, policy: &Policy, optimize: bool) -> Result<Self> {
+    pub fn make(program: &mut Program, policy: &Policy, optimize: Optimization) -> Result<Self> {
         let slots: Vec<_> = program
             .releases
             .iter()
@@ -137,13 +194,27 @@ impl Plan {
             .collect();
         let live = slice(program, policy, &slots);
         let mut plan = Self {
+            guard: None,
+            guard_queries: 0,
             before: count(&live),
             live,
             slots,
             rewrites: 0,
             queries: 0,
         };
-        if !optimize {
+        if optimize == Optimization::SpecializeKnown {
+            let specialized = plan.specialize(program, policy)?;
+            println!(
+                "SPECIALIZE | specialized={} scopes={} guard_queries={}",
+                usize::from(specialized),
+                policy.scopes.len(),
+                plan.guard_queries
+            );
+            if specialized {
+                return Ok(plan);
+            }
+        }
+        if optimize == Optimization::Plain {
             return Ok(plan);
         }
         let literals = program.code.len();

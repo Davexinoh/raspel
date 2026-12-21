@@ -57,7 +57,7 @@ pub(super) fn publish(ir: &mut String, program: &Program, policy: &Policy, plan:
     // Only input registers have guaranteed definitions in the caller.
     let input = |id: usize| program.code[id].op.starts_with("input ");
     let supported = match op {
-        Op::Redact(tag) => input(tag),
+        Op::Redact(tag) => plan.guard.is_some() || input(tag),
         Op::Clip(lo, hi) => input(lo) && input(hi),
     };
     if !supported
@@ -66,6 +66,11 @@ pub(super) fn publish(ir: &mut String, program: &Program, policy: &Policy, plan:
         })
     {
         return false;
+    }
+
+    if let (Some(g), Op::Redact(_)) = (&plan.guard, op) {
+        g.stream(ir, first, inputs.len());
+        return true;
     }
 
     // Capture every pair before the first store. The ABI permits overlap

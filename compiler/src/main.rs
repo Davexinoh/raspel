@@ -522,8 +522,8 @@ fn read(path: &str) -> Result<String> {
 
 const USAGE: &str = "usage: raspelc prove [--math-int] POLICY.rpl PROGRAM.ras
        raspelc build [--no-rewrite] POLICY.rpl PROGRAM.ras -o OUTPUT
-       raspelc object [--no-rewrite] POLICY.rpl PROGRAM.ras -o OUTPUT.o
-       raspelc llvm [--no-rewrite] POLICY.rpl PROGRAM.ras -o OUTPUT.ll
+       raspelc object [--no-rewrite | --specialize-known] POLICY.rpl PROGRAM.ras -o OUTPUT.o
+       raspelc llvm [--no-rewrite | --specialize-known] POLICY.rpl PROGRAM.ras -o OUTPUT.ll
        raspelc session init [--math-int] POLICY.rpl NEW_DIR
        raspelc session step [--measure] DIR PROGRAM.ras
        raspelc session status DIR
@@ -561,9 +561,13 @@ fn driver(args: &[String]) -> Result<bool> {
         [cmd, p, s] if cmd == "prove" => (p, s, None, false),
         [cmd, flag, p, s] if cmd == "prove" && flag == "--math-int" => (p, s, None, true),
         [cmd, rest @ ..] if matches!(cmd.as_str(), "build" | "object" | "llvm") => {
+            use native::Optimization;
             let (optimize, files) = match rest {
-                [flag, files @ ..] if flag == "--no-rewrite" => (false, files),
-                _ => (true, rest),
+                [flag, files @ ..] if flag == "--no-rewrite" => (Optimization::Plain, files),
+                [flag, files @ ..] if flag == "--specialize-known" && cmd != "build" => {
+                    (Optimization::SpecializeKnown, files)
+                }
+                _ => (Optimization::Rewrite, rest),
             };
             let [p, s, flag, o] = files else {
                 return Err(USAGE.into());

@@ -13,6 +13,26 @@ int32_t raspel_eval(const int64_t *in, uint64_t n, int64_t *out, uint64_t words)
     if (lo > hi) return 2;
     const int64_t *fields = in + 2;
 #endif
+#ifdef STREAM
+    if (!show) {
+        memset(out, 0, words * sizeof(*out));
+        return 0;
+    }
+    int64_t saved[SLOTS];
+    if ((uintptr_t)(fields + SLOTS) > (uintptr_t)out &&
+        (uintptr_t)(out + words) > (uintptr_t)fields) {
+        memcpy(saved, fields, sizeof saved);
+        fields = saved;
+    }
+#ifdef UNROLLED
+#include "unrolled.h"
+#else
+    for (int i = 0; i < SLOTS; ++i) {
+        out[2*i] = 1;
+        out[2*i+1] = fields[i];
+    }
+#endif
+#else
     // Fully overlapping and partially overlapping inputs are legal.
     int64_t values[SLOTS];
     memcpy(values, fields, sizeof values);
@@ -30,5 +50,6 @@ int32_t raspel_eval(const int64_t *in, uint64_t n, int64_t *out, uint64_t words)
         out[2*i+1] = x < lo ? lo : x > hi ? hi : x;
 #endif
     }
+#endif
     return 0;
 }
