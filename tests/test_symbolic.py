@@ -189,14 +189,18 @@ class Symbolic(unittest.TestCase):
         self.assertIn("DENY both | authority", denial)
         self.assertIn("empty input domain", self.invoke(rules + " assume x && !x;", src, 2))
 
-    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
-    def test_pair_slicing_keeps_assumptions_and_only_live_dependencies(self):
-        capture = self.root / "pairs.smt2"
+    def capture_last_query(self):
+        capture = self.root / "last.smt2"
         wrapper = self.root / "capture-z3"
         wrapper.write_text('#!/bin/sh\ncat > "$CAPTURE"\nexec "$SOLVER" "$@" < "$CAPTURE"\n')
         wrapper.chmod(0o700)
         env = dict(os.environ, RASPEL_Z3=str(wrapper), CAPTURE=str(capture),
                    SOLVER=shutil.which(os.environ.get("RASPEL_Z3", "z3")))
+        return capture, env
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_pair_slicing_keeps_assumptions_and_only_live_dependencies(self):
+        capture, env = self.capture_last_query()
         prefix = "input x: Int; input y: Int; input z: Int; "
         rules = prefix + ("assume x == y; observer r budget 1; allow r x >= 3; "
                           "observer a budget 1; knows a z; allow a x; "
@@ -596,7 +600,7 @@ class Symbolic(unittest.TestCase):
         source = "input balance: Int; reveal balance >= 20 to merchant via pay;"
         self.assertIn("DENY pay | preserve", self.invoke(policy, source, 1))
 
-    def native_artifact(self, policy, source, name, mode="object", rewrite=True, status=0):
+    def native_artifact(self, policy, source, name, mode="object", rewrite=True, status=0, env=None):
         path = self.root / name
         rules = self.root / "native.rpl"
         code = self.root / "native.ras"
@@ -604,7 +608,7 @@ class Symbolic(unittest.TestCase):
         code.write_text(source)
         flags = [] if rewrite else ["--no-rewrite"]
         result = subprocess.run([self.compiler, mode, *flags, rules, code, "-o", path],
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True, timeout=30, env=env)
         self.assertEqual(result.returncode, status, (result.stdout, result.stderr))
         if status:
             self.assertFalse(path.exists())
@@ -639,6 +643,28 @@ class Symbolic(unittest.TestCase):
                 self.assertEqual(list(values), before)
             return list(values)
         return execute, log
+
+    @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
+    def test_native_rewrite_solver_slices_guarded_and_joint_queries(self):
+        capture, env = self.capture_last_query()
+        prefix = "input x: Int; input y: Int; "
+        rules = prefix + "assume x >= 12; observer r budget 2; allow r x >= 41; allow r y > 50;"
+        src = prefix + "let unused = x > 999; reveal !(x <= 40) to r when y > 50;"
+        self.native_artifact(rules, src, "guard.ll", mode="llvm", env=env)
+        script = capture.read_text()
+        self.assertIn("(distinct ", script)
+        # Domain, original comparison, policy-only candidate and guard.
+        for value in (12, 40, 41, 50):
+            self.assertIn(f" {value})", script)
+        self.assertNotIn(" 999)", script)
+        example = ROOT / "examples/native"
+        rules = (example / "bands.rpl").read_text()
+        src = (example / "bands.ras").read_text() + "let unused = pivot > 999;"
+        _, summary = self.native_artifact(rules, src, "joint.ll", mode="llvm", env=env)
+        self.assertIn("queries=1 rewrites=16", summary)
+        script = capture.read_text()
+        self.assertEqual(script.count("(distinct "), 16)
+        self.assertNotIn(" 999)", script)
 
     def test_native_policy_predicate_substitution_and_slicing(self):
         example = ROOT / "examples/native"

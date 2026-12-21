@@ -232,6 +232,21 @@ impl Problem<'_> {
         (pre, constraints)
     }
 
+    // Definitions are topologically ordered, so one reverse pass closes
+    // the supplied query roots and all assumptions over their operands.
+    fn include_domain_and_dependencies(&self, live: &mut [bool]) {
+        for &r in self.policy.inputs.iter().chain(&self.policy.assumptions) {
+            live[r] = true;
+        }
+        for (r, inst) in self.program.code.iter().enumerate().rev() {
+            if live[r] {
+                for &arg in &inst.args {
+                    live[arg] = true;
+                }
+            }
+        }
+    }
+
     // A proof uses one fresh solver for the common domain and all of
     // its independent two-world checks. The tag travels with the exact
     // assertion that generated each answer, including for sparse scopes.
@@ -254,16 +269,7 @@ impl Problem<'_> {
         }
         // Keep the full legal input domain, even when every pair reduces
         // to false. Both worlds use the same dependency-closed slice.
-        for &r in self.policy.inputs.iter().chain(&self.policy.assumptions) {
-            live[r] = true;
-        }
-        for (r, inst) in self.program.code.iter().enumerate().rev() {
-            if live[r] {
-                for &arg in &inst.args {
-                    live[arg] = true;
-                }
-            }
-        }
+        self.include_domain_and_dependencies(&mut live);
         let copies = if tags.is_empty() { 1 } else { 2 };
         let mut smt = String::from("(set-option :timeout 5000)\n");
         for w in 0..copies {
@@ -699,14 +705,25 @@ pub(crate) struct Rewrite {
     pub when: Option<usize>,
 }
 
-fn rewrite_domain(program: &Program, policy: &Policy) -> String {
+fn rewrite_domain(program: &Program, policy: &Policy, proposals: &[Rewrite]) -> String {
     let problem = Problem {
         program,
         policy,
         math_int: false,
         verbose: false,
     };
-    let (defs, domain) = problem.world(0, false);
+    // A candidate can be a policy-only expression. The old output slice
+    // alone does not necessarily include its definition or the guard.
+    let mut live = vec![false; program.code.len()];
+    for p in proposals {
+        live[p.original] = true;
+        live[p.replacement] = true;
+        if let Some(guard) = p.when {
+            live[guard] = true;
+        }
+    }
+    problem.include_domain_and_dependencies(&mut live);
+    let (defs, domain) = problem.world_slice(0, false, Some(&live));
     format!(
         "(set-option :timeout 250)\n{defs}(assert {})\n",
         and(domain)
@@ -732,7 +749,7 @@ pub(crate) fn check_joint_rewrite(
     policy: &Policy,
     proposals: &[Rewrite],
 ) -> Result<bool> {
-    let mut smt = rewrite_domain(program, policy);
+    let mut smt = rewrite_domain(program, policy, proposals);
     smt.push_str("(assert (or");
     for p in proposals {
         write!(smt, " {}", difference(program, p)?).unwrap();
@@ -753,7 +770,7 @@ pub(crate) fn check_rewrites(
     if proposals.is_empty() {
         return Ok(vec![]);
     }
-    let mut smt = rewrite_domain(program, policy);
+    let mut smt = rewrite_domain(program, policy, proposals);
     for p in proposals {
         writeln!(
             smt,
