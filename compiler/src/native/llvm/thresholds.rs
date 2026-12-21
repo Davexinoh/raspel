@@ -202,7 +202,7 @@ pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<
 }
 
 impl Run {
-    pub fn emit(&self, ir: &mut String) {
+    pub fn emit(&self, ir: &mut String, program: &Program) {
         let Self {
             start,
             end,
@@ -216,6 +216,13 @@ impl Run {
             guard,
         } = key;
         let presence = guard.map_or_else(|| "1".to_owned(), |id| format!("%r{id}"));
+        // Keep a computed guard and comparison in i1 until publication.
+        // A Boolean input already arrives as a validated ABI word. Select
+        // that word directly to avoid truncating it in the hot path.
+        let computed = guard.filter(|&tag| !program.code[tag].op.starts_with("input "));
+        if let Some(tag) = computed {
+            writeln!(ir, "  %active{start} = trunc i64 %r{tag} to i1").unwrap();
+        }
         let len = end - start;
         let metadata = start + 3;
         writeln!(
@@ -270,7 +277,14 @@ bands{start}:
                 "  %flag{id} = icmp {predicate} i64 %r{source}, %cut{id}"
             )
             .unwrap();
-            if let Some(tag) = guard {
+            if computed.is_some() {
+                writeln!(
+                    ir,
+                    "  %enabled{id} = and i1 %flag{id}, %active{start}
+  %val{id} = zext i1 %enabled{id} to i64"
+                )
+                .unwrap();
+            } else if let Some(tag) = guard {
                 writeln!(ir, "  %val{id} = select i1 %flag{id}, i64 %r{tag}, i64 0").unwrap();
             } else {
                 writeln!(ir, "  %val{id} = zext i1 %flag{id} to i64").unwrap();

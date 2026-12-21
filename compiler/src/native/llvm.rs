@@ -92,7 +92,7 @@ publish:"
     while index < plan.slots.len() {
         emit(&mut ir, program, &numbers, &schedule[index + 1])?;
         if let Some(run) = pending.next_if(|run| run.start == index) {
-            run.emit(&mut ir);
+            run.emit(&mut ir, program);
             index = run.end;
             continue;
         }

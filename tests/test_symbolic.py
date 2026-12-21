@@ -1596,6 +1596,10 @@ class Symbolic(unittest.TestCase):
         self.assertIn("bands0:", text)
         self.assertIn("bands171:", text)
         self.assertIn("@cuts171 = private", text)
+        for start in (0, 171):
+            self.assertEqual(text.count(f"%active{start} = trunc i64"), 1)
+            self.assertIn(f"%enabled{start} = and i1 %flag{start}, %active{start}", text)
+            self.assertIn(f"%val{start} = zext i1 %enabled{start} to i64", text)
         for rewrite in (False, True):
             f, _ = self.kernel(policy, src, f"tags{rewrite}", rewrite=rewrite)
             for k in a + c + [-(1 << 63), -1, (1 << 63) - 1]:
@@ -1651,6 +1655,9 @@ class Symbolic(unittest.TestCase):
         ir, _ = self.native_artifact(rules, src, "short.ll", mode="llvm", rewrite=False)
         text = ir.read_text()
         self.assertNotIn("@cuts", text)
+        self.assertIn("%val0 = select i1 %flag0, i64 %r1, i64 0", text)
+        self.assertNotIn("%active0 = trunc", text)
+        self.assertIn("%enabled64 = and i1 %flag64, %active64", text)
         for start, length in ((0, 51), (64, 119)):
             self.assertIn(f"%next{start} = add i64 %i{start}, 17", text)
             self.assertIn(f"icmp eq i64 %next{start}, {length}", text)
