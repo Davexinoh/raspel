@@ -5,6 +5,7 @@ use std::fmt::Write;
 
 const BLOCK: usize = 32;
 const MIN_WIDTH: usize = 8;
+const MAX_WIDTH: usize = 2 * BLOCK;
 
 #[derive(Clone, Copy)]
 enum Pattern {
@@ -75,7 +76,7 @@ fn threshold(program: &Program, numbers: &[usize], slot: Slot) -> Option<(Key, i
 // implies by induction that cut[i * width + j] = cut[j] + i * delta.
 // Return the length of the matching prefix, including a partial block.
 fn translated(cuts: &[i64], width: usize) -> Option<(usize, i64)> {
-    debug_assert!((MIN_WIDTH..=BLOCK).contains(&width));
+    debug_assert!((MIN_WIDTH..=MAX_WIDTH).contains(&width));
     let delta = cuts.get(width)?.checked_sub(cuts[0])?;
     if delta == 0 {
         return None;
@@ -88,6 +89,39 @@ fn translated(cuts: &[i64], width: usize) -> Option<(usize, i64)> {
         len += 1;
     }
     (len >= 2 * width).then_some((len, delta))
+}
+
+// A local 32-lane translation can consume two blocks of a longer
+// pattern and leave the rest in fragments. Prefer a single loop when
+// every corresponding pair agrees, including the scalar tail.
+fn whole_span(cuts: &[i64]) -> Option<(usize, i64)> {
+    if cuts.len() < 2 * BLOCK {
+        return None;
+    }
+    let widths = std::iter::once(BLOCK)
+        .chain(MIN_WIDTH..BLOCK)
+        .chain(BLOCK + 1..=MAX_WIDTH);
+    for width in widths {
+        // Keep the residual straight-line code below one standard block.
+        if cuts.len() < 2 * width || cuts.len() % width >= BLOCK {
+            continue;
+        }
+        if let Some((len, delta)) = translated(cuts, width) {
+            if len == cuts.len() {
+                // A run of equal cuts can cross a wide block boundary.
+                // Preserve the packed-store path for those repetitions.
+                if width >= super::PACK_AT
+                    && cuts
+                        .chunk_by(|a, b| a == b)
+                        .any(|g| g.len() >= super::PACK_AT)
+                {
+                    return None;
+                }
+                return Some((width, delta));
+            }
+        }
+    }
+    None
 }
 
 fn table_bits(cuts: &[i64]) -> usize {
@@ -174,8 +208,19 @@ pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<
                 _ => break,
             }
         }
-        // Prefer 32-lane translations. Consider narrower loops and tables for
-        // unclaimed spans before, between and after them.
+        if let Some((width, delta)) = whole_span(&cuts) {
+            runs.push(Run {
+                start: base,
+                end: base + cuts.len() / width * width,
+                key,
+                cuts: cuts[..width].to_vec(),
+                pattern: Pattern::Translated { delta },
+            });
+            base += cuts.len();
+            continue;
+        }
+        // For mixed spans, keep local 32-lane translations and search
+        // unclaimed spans for narrower translations and literal tables.
         let mut pending = 0;
         let mut i = 0;
         while cuts.len() - i >= 2 * BLOCK {
@@ -352,8 +397,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn whole_span_bounds_width_tail_and_repeated_values() {
+        let cuts = |n: usize, period: usize| {
+            (0..n)
+                .map(|i| (i * 80 + i % period) as i64)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(whole_span(&cuts(129, 41)), Some((41, 3280)));
+        assert_eq!(whole_span(&cuts(128, 64)), Some((64, 5120)));
+        assert_eq!(whole_span(&cuts(130, 65)), None);
+        assert_eq!(whole_span(&cuts(175, 48)), Some((48, 3840)));
+        assert_eq!(whole_span(&cuts(176, 48)), None);
+        assert_eq!(whole_span(&cuts(191, 48)), None);
+        assert_eq!(whole_span(&cuts(127, 64)), None);
+        assert_eq!(whole_span(&cuts(128, 1)), Some((32, 2560)));
+        let packed = super::super::PACK_AT;
+        let equal_blocks: Vec<_> = (0..2 * packed).map(|i| (i / packed) as i64).collect();
+        assert_eq!(whole_span(&equal_blocks), None);
+        let mut repeated = cuts(128, 64);
+        for block in repeated.chunks_exact_mut(64) {
+            let first = block[0];
+            block[..packed].fill(first);
+        }
+        assert_eq!(translated(&repeated, 64), Some((128, 5120)));
+        assert_eq!(whole_span(&repeated), None);
+    }
+
+    #[test]
     fn translations_check_every_difference_and_reject_wraparound() {
-        for width in MIN_WIDTH..=BLOCK {
+        for width in MIN_WIDTH..=MAX_WIDTH {
             for delta in [-101_i64, 101] {
                 let mut cuts: Vec<_> = (0..5 * width + 3)
                     .map(|i| (i % width) as i64 * 13 + (i / width) as i64 * delta)

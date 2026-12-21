@@ -1677,6 +1677,36 @@ class Symbolic(unittest.TestCase):
             self.assertNotIn("!llvm.loop", ir.read_text())
             self.assertNotIn("@cuts", ir.read_text())
 
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_full_period_precedes_local_threshold_fragments(self):
+        prefix = "input x: Int; input pivot: Int; "
+        policy = prefix + "observer r budget 128; allow r x; allow r pivot;"
+        # A local 32-lane loop fits part of the first span. One loop of
+        # width 41 covers three full periods and leaves six scalar slots.
+        top = (1 << 63) - 1
+        a = [top - i * 41 - i % 41 for i in range(129)]
+        b = [i * 64 + i % 64 for i in range(128)]
+        src = prefix + "".join(f"reveal {k} <= x to r when x >= pivot; " for k in a)
+        src += "".join(f"reveal x < {k} to r; " for k in b)
+        ir, _ = self.native_artifact(policy, src, "full-period.ll", mode="llvm", rewrite=False)
+        text = ir.read_text()
+        self.assertEqual(text.count("!llvm.loop !"), 2)
+        for start, width, length in ((0, 41, 123), (129, 64, 128)):
+            self.assertIn(f"%next{start} = add i64 %i{start}, {width}", text)
+            self.assertIn(f"icmp eq i64 %next{start}, {length}", text)
+        f, _ = self.kernel(policy, src, "full-period", rewrite=False)
+        for k in a + b:
+            for x in (k - 1, k):
+                for pivot in (x, top):
+                    g = x >= pivot
+                    expected = [word for n in a for word in (g, g and x >= n)]
+                    expected.extend(word for n in b for word in (1, x < n))
+                    self.assertEqual(f([x, pivot], 257, alias=True, offset=1), expected)
+        # Even a mismatch in the final partial block invalidates the full match.
+        changed = src.replace(f"{a[-1]} <= x", f"{a[-1] - 1} <= x")
+        ir, _ = self.native_artifact(policy, changed, "broken-period.ll", mode="llvm", rewrite=False)
+        self.assertNotIn("%next0 = add i64 %i0, 41", ir.read_text())
+
     def test_native_irregular_tables_share_a_source_with_translated_blocks(self):
         prefix = "input x: Int; "
         policy = prefix + "observer r budget 10; allow r x;"
