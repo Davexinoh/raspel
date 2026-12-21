@@ -211,6 +211,32 @@ struct Emission {
     work: Vec<(usize, bool, Width)>,
 }
 
+enum Join {
+    And,
+    Or,
+}
+
+// For canonical Boolean values, select(g, x, false) = g AND x
+// and select(g, true, y) = g OR y. Only a literal can disappear.
+// Apply the same operand choice when costing and emitting the tree.
+fn boolean_join(program: &Program, id: usize) -> Option<(Join, [usize; 2])> {
+    let inst = &program.code[id];
+    match (inst.op.as_str(), inst.args.as_slice()) {
+        ("&&", &[a, b]) => Some((Join::And, [a, b])),
+        ("||", &[a, b]) => Some((Join::Or, [a, b])),
+        ("select", &[g, a, b]) if inst.ty == Ty::Bool => {
+            if program.code[b].op == "const false" {
+                Some((Join::And, [g, a]))
+            } else if program.code[a].op == "const true" {
+                Some((Join::Or, [g, b]))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 impl Emission {
     fn new(program: &Program, numbers: &[usize], uses: &[usize]) -> Self {
         let mut delta = vec![1i8; program.code.len()];
@@ -218,23 +244,26 @@ impl Emission {
             if uses[id] == 0 {
                 continue;
             }
-            delta[id] = match inst.op.as_str() {
-                "!" | "==" | "!=" | "<" | "<=" | ">" | ">=" => -1,
-                "&&" | "||" => {
-                    // Each edge can convert the cheaper result for one
-                    // cast, so a child's contribution is in -1..=1.
-                    // A shared child is already stored as a word.
-                    let cost = |arg: usize| {
-                        let child = numbers[arg];
-                        if uses[child] == 1 {
-                            delta[child].signum()
-                        } else {
-                            1
-                        }
-                    };
-                    cost(inst.args[0]) + cost(inst.args[1])
-                }
-                _ => 1,
+            delta[id] = if let Some((_, [a, b])) = boolean_join(program, id) {
+                // Each edge can convert the cheaper result for one
+                // cast, so a child's contribution is in -1..=1.
+                // A shared child is already stored as a word.
+                let cost = |arg: usize| {
+                    let child = numbers[arg];
+                    if uses[child] == 1 {
+                        delta[child].signum()
+                    } else {
+                        1
+                    }
+                };
+                cost(a) + cost(b)
+            } else if matches!(
+                inst.op.as_str(),
+                "!" | "==" | "!=" | "<" | "<=" | ">" | ">="
+            ) {
+                -1
+            } else {
+                1
             };
         }
         Self {
@@ -282,19 +311,25 @@ fn emit(
             body.instruction(&I::I64Const(literal));
         } else if !ready {
             work.push((id, true, wanted));
-            if inst.op == "select" {
+            if let Some((_, [a, b])) = boolean_join(program, id) {
+                work.push((b, false, width));
+                work.push((a, false, width));
+            } else if inst.op == "select" {
                 // Wasm consumes the two alternatives followed by the guard.
                 work.push((inst.args[0], false, Flag));
                 work.push((inst.args[2], false, Word));
                 work.push((inst.args[1], false, Word));
             } else {
-                let operand = match inst.op.as_str() {
-                    "&&" | "||" => width,
-                    _ => Word,
-                };
-                work.extend(inst.args.iter().rev().map(|&arg| (arg, false, operand)));
+                work.extend(inst.args.iter().rev().map(|&arg| (arg, false, Word)));
             }
             continue;
+        } else if let Some((op, _)) = boolean_join(program, id) {
+            body.instruction(&match (op, width) {
+                (Join::And, Flag) => I::I32And,
+                (Join::Or, Flag) => I::I32Or,
+                (Join::And, Word) => I::I64And,
+                (Join::Or, Word) => I::I64Or,
+            });
         } else if inst.op == "select" {
             body.instruction(&I::Select);
         } else {
@@ -306,10 +341,6 @@ fn emit(
                 "<=" => I::I64LeS,
                 ">" => I::I64GtS,
                 ">=" => I::I64GeS,
-                "&&" if width == Flag => I::I32And,
-                "||" if width == Flag => I::I32Or,
-                "&&" => I::I64And,
-                "||" => I::I64Or,
                 _ => return Err("unsupported Wasm instruction".into()),
             };
             body.instruction(&op);
@@ -534,11 +565,33 @@ mod tests {
     }
 
     #[test]
+    fn boolean_selects_with_one_literal_match_direct_joins() {
+        let prefix = "input g: Bool; input b: Bool; ";
+        let src = format!(
+            "{prefix}reveal if g {{ b }} else {{ false }} to r;
+                         reveal if g {{ true }} else {{ b }} to r;"
+        );
+        let direct = format!("{prefix}reveal g && b to r; reveal g || b to r;");
+        let a = parser(&src).unwrap().program().unwrap();
+        let b = parser(&direct).unwrap().program().unwrap();
+        let plan = lower(&a).unwrap();
+        assert_eq!(plan.bytes, lower(&b).unwrap().bytes);
+        for g in [0, 1] {
+            for bit in [0, 1] {
+                let mut out = vec![Val::I64(0); 4];
+                invoke(&plan.bytes, &[Val::I64(g), Val::I64(bit)], &mut out, FUEL).unwrap();
+                let words: Vec<_> = out.iter().map(|v| v.i64().unwrap()).collect();
+                assert_eq!(words, [1, g & bit, 1, g | bit]);
+            }
+        }
+    }
+
+    #[test]
     fn mixed_flags_reach_select_without_a_word_round_trip() {
         let src = "input x: Int; input y: Int; input b: Bool;
                    let q = x < y;
                    reveal q to r;
-                   reveal if (q && x != 1) || y == 0 { true } else { b } to r;
+                   reveal if (q && x != 1) || y == 0 { q } else { b } to r;
                    reveal if (b || x <= 2) && y > 0 { x } else { y } to r;
                    reveal if true && x >= 3 { false } else { q } to r;";
         let program = parser(src).unwrap().program().unwrap();
@@ -563,7 +616,7 @@ mod tests {
                     invoke(&plan.bytes, &args, &mut out, FUEL).unwrap();
                     let values: Vec<_> = out.iter().map(|v| v.i64().unwrap()).collect();
                     let q = x < y;
-                    let a = (q && x != 1) || y == 0 || b;
+                    let a = if (q && x != 1) || y == 0 { q } else { b };
                     let n = if (b || x <= 2) && y > 0 { x } else { y };
                     assert_eq!(
                         values,

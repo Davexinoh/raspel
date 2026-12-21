@@ -380,6 +380,33 @@ class Runtime(unittest.TestCase):
             self.call("commit", "mixed", env=self.offline)
             self.assertEqual(self.call("read", "mixed", "r"), "false\ntrue\ntrue\ntrue\n" * 16)
 
+    def test_wasm_nested_boolean_choices_fit_existing_fuel(self):
+        # Shared literals keep the graph below 4,096 live registers, but
+        # emitting both arms at every step used to exhaust translation fuel.
+        names = [f"x{i}" for i in range(127)]
+        prefix = "input flag: Bool; " + "".join(f"input {x}: Int; " for x in names)
+        rules = prefix + "observer r budget 64; allow r flag; " + "".join(
+            f"allow r {x}; " for x in names)
+        policy = self.source("choices.rpl", rules)
+        src = prefix + "let yes = true; let no = false; "
+        for i in range(64):
+            expr = "flag"
+            for j in reversed(range(30)):
+                left = (2 * i + j % 2) % len(names)
+                cond = f"x{left} >= x{(left + j + 1) % len(names)}"
+                expr = (f"if {cond} {{ yes }} else {{ {expr} }}" if i % 2 else
+                        f"if {cond} {{ {expr} }} else {{ no }}")
+            src += f"reveal {expr} to r; "
+        program = self.source("choices.ras", src)
+        data = "true\n" + "".join(f"{(i // 4) % 2}\n" for i in range(len(names)))
+        backends = ["wasm", "wasm-process"] if sys.platform == "darwin" else ["wasm"]
+        for backend in backends:
+            self.d = self.root / backend
+            self.call("init", "--backend", backend, policy, self.d, data=data)
+            self.call("prepare", "choices", program)
+            self.call("commit", "choices", env=self.offline)
+            self.assertEqual(self.call("read", "choices", "r"), "false\ntrue\ntrue\ntrue\n" * 16)
+
     def test_wasm_repeated_large_integer_tests_share_translation_work(self):
         # 3,777 live registers before sharing. Each row has its own answer,
         # but many of the individual comparisons occur in several rows.
