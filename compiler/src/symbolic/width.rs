@@ -252,6 +252,25 @@ impl Values {
         self.bound(program, baseline, columns, math_int).bits()
     }
 
+    // Values fixed in each cell of this baseline. Unlike the sizes used
+    // for sequential charging, this closure never includes paid answers.
+    // It follows dependencies forward only, even for a known compound fact.
+    fn fixed_by(&self, program: &Program, baseline: &[usize]) -> Vec<bool> {
+        let mut fixed = vec![false; program.code.len()];
+        for &id in baseline {
+            fixed[self.number(id)] = true;
+        }
+        for (id, inst) in program.code.iter().enumerate() {
+            if id == self.number(id)
+                && (inst.op.starts_with("const ")
+                    || (!inst.args.is_empty() && inst.args.iter().all(|&a| fixed[self.number(a)])))
+            {
+                fixed[id] = true;
+            }
+        }
+        fixed
+    }
+
     // Compare two covers of the same paid Boolean tuple. The first
     // counts bare literal tests jointly and other Booleans separately.
     // The second also counts masked tests together with their exact
@@ -260,10 +279,13 @@ impl Values {
     fn charge_booleans(
         &self,
         program: &Program,
+        baseline: &[usize],
         paid: &[usize],
         initial: Bound,
         math_int: bool,
     ) -> Bound {
+        let mut fixed = None;
+        let mut shared = LiteralGroups::default();
         let mut guarded = BTreeMap::<usize, LiteralGroups>::new();
         let mut covered = HashSet::new();
         for &id in paid {
@@ -276,16 +298,28 @@ impl Values {
             }
             if let Some(test) = self.literal_test(program, value) {
                 let key = self.number(guard);
-                guarded.entry(key).or_default().insert(test);
+                let known = fixed.get_or_insert_with(|| self.fixed_by(program, baseline));
+                if known[key] {
+                    // In each baseline cell the mask either passes the
+                    // test or yields a constant. Counting the joint tests
+                    // covers both, even across different fixed guards.
+                    shared.insert(test);
+                } else {
+                    // A fixed test can still disclose presence. Keep the
+                    // guard group even if it has no varying tests.
+                    let group = guarded.entry(key).or_default();
+                    if !known[self.number(value)] {
+                        group.insert(test);
+                    }
+                }
                 covered.extend([key, id]);
             }
         }
 
         // Only the guard and masked result can be covered by a group.
         // An independently observed comparison still needs its own charge.
-        let count = |skip: &HashSet<usize>| {
+        let count = |skip: &HashSet<usize>, mut tests: LiteralGroups| {
             let mut bound = initial;
-            let mut tests = LiteralGroups::default();
             for &id in paid {
                 if skip.contains(&id) {
                     continue;
@@ -299,12 +333,12 @@ impl Values {
             tests.charge(&mut bound, program, math_int);
             bound
         };
-        let plain = count(&HashSet::new());
-        if guarded.is_empty() {
+        let plain = count(&HashSet::new(), LiteralGroups::default());
+        if covered.is_empty() {
             return plain;
         }
 
-        let mut bound = count(&covered);
+        let mut bound = count(&covered, shared);
         for group in guarded.values() {
             let mut enabled = Bound::ONE;
             group.charge(&mut enabled, program, math_int);
@@ -368,7 +402,7 @@ impl Values {
                 sizes[id] = Some(1);
             }
         }
-        self.charge_booleans(program, &booleans, bound, math_int)
+        self.charge_booleans(program, baseline, &booleans, bound, math_int)
     }
 }
 
@@ -605,6 +639,21 @@ mod tests {
         }
         // Two ordered cuts give three present vectors plus one absence.
         assert_eq!(values.bound(&graph, &[], &ids(0b1101), false).capped(17), 4);
+        // With g fixed, at most three vectors remain. Sharing the first
+        // comparison with an unmasked release adds no further pattern.
+        assert_eq!(
+            values
+                .bound(&graph, &ids(1), &ids(0b11101), false)
+                .capped(17),
+            3
+        );
+        // Knowing the test instead still leaves two distinct tag values.
+        assert_eq!(
+            values
+                .bound(&graph, &ids(0b10000), &ids(0b101), false)
+                .capped(17),
+            2
+        );
     }
 
     #[test]

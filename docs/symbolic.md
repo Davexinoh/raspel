@@ -93,9 +93,21 @@ $$
 1 + \prod_s P_s
 $$
 
-outcomes. When the guard is false the entire vector is fixed. When true each source contributes at most $P_s$ patterns, even if the guard depends on the source. The bound also works for a projection that omits the guard. It never treats a hidden test as known. A separate release of that test still needs accounting. Different guards contribute separate factors.
+outcomes. When the guard is false the entire vector is fixed. When true each source contributes at most $P_s$ patterns, even if the guard depends on the source. The bound also works for a projection that omits the guard. It never treats a hidden test as known. A separate release of that test still needs accounting. Different guards that can vary within a baseline cell contribute separate factors.
 
 For example, fourteen increasing thresholds of the same unrestricted integer have fifteen present patterns. One shared guard adds at most one absent pattern. Four bits suffice. With a fifteenth threshold and an independent guard there are seventeen possible transcripts, so four bits fail. An all-false present vector differs from absence.
+
+**Guards determined by the baseline.** Fix a baseline value $b$. If $g$ is a function of the baseline, all worlds in this cell agree on $g$. The group is either always absent or always present. Its width in this cell is bounded by
+
+$$
+\max\left(1,\prod_s P_s\right)=\prod_s P_s.
+$$
+
+For instance, 31 ordered comparisons can produce 32 present patterns. If the observer already knows the guard, five bits suffice. If an independent guard is unknown, the same comparisons can produce 33 transcripts and exceed five bits.
+
+For several such groups, form the union of their underlying tests and any unguarded tests of the same sources. Given $b$ and this joint pattern, every mask and output is determined. Grouping these tests together avoids charging the same distinction twice. This is an upper bound on the range. It gives the observer no right to read hidden values. Conversely, if the tests are determined by $b$ but the guard can vary, the two choices of guard still count even when no varying test remains.
+
+The checker starts with the current scope's baseline and constants and follows deterministic expressions forward. Knowing both operands fixes their conjunction. Knowing only the conjunction does not in general fix either operand. This calculation excludes any values learned by charging the current tuple. A previous history can enter the baseline for a conditional step measurement, while the lifetime bound still uses the initial baseline.
 
 The checker also counts the same tuple without grouping masked results and uses the tighter bound. This matters when the guard is already known or several guard expressions share a source. If the enabled product has already been rounded to $f \cdot 2^s$, adding one unit to $f$ covers the extra outcome since $2^s \ge 1$.
 

@@ -111,6 +111,60 @@ class Symbolic(unittest.TestCase):
         self.assertIn("static bound <= 11 bits",
                       self.invoke(rules.replace("budget 5", "budget 11"), wide))
 
+    def test_fixed_guard_requires_baseline_knowledge(self):
+        prefix = "input x: Int; input g: Bool; input h: Bool; "
+        permissions = "allow r x; allow r g; allow r h; "
+        known = "knows r g; knows r h;"
+        for n in (15, 31, 1023):
+            bits = n.bit_length()
+            rules = prefix + f"observer r budget {bits}; " + permissions
+            src = prefix + "".join(f"reveal x >= {i} to r when g && h; " for i in range(n))
+            for math in (False, True):
+                for base in (known, "knows r g && h;"):
+                    self.assertIn(f"static bound <= {bits} bits",
+                                  self.invoke(rules + base, src, math=math))
+                # In the g=true cell h still controls absence.
+                status = 1 if n == 15 else 2
+                marker = "17 distinct transcripts" if n == 15 else "INCONCLUSIVE"
+                self.assertIn(marker, self.invoke(rules + "knows r g;", src, status, math=math))
+        # Knowing a compound guard does not determine its operands.
+        src = prefix + "".join(f"reveal x >= {i} to r when g; " for i in range(15))
+        rules = prefix + "observer r budget 4; " + permissions + "knows r g && h;"
+        self.assertIn("17 distinct transcripts", self.invoke(rules, src, 1))
+
+    def test_fixed_guards_share_cuts_with_unconditional_tests(self):
+        prefix = "input x: Int; input g: Bool; input h: Bool; "
+        rules = prefix + "observer r budget 5; allow r x; knows r g; knows r h;"
+        src = prefix + "".join(f"reveal x >= {i} to r when g; " for i in range(12))
+        src += "".join(f"reveal {i} <= x to r when h; " for i in range(10, 24))
+        src += "".join(f"reveal x < {i} to r; " for i in range(20, 31))
+        self.assertIn("static bound <= 5 bits", self.invoke(rules, src))
+
+    def test_fixed_guard_accounting_keeps_unknown_presence(self):
+        prefix = "input x: Int; input g: Bool; input h: Bool; "
+        # An extra permission prevents the permission tuple alone from
+        # proving this bound. The guard chooses between two fixed vectors.
+        rules = prefix + "observer r budget 1; knows r x; allow r g; allow r h;"
+        src = prefix + "".join(
+            f"reveal if g {{ x >= {i} }} else {{ false }} to r; " for i in range(31))
+        self.assertIn("static bound <= 1 bits", self.invoke(rules, src))
+        self.assertIn("2 distinct transcripts", self.invoke(rules.replace("budget 1", "budget 0"), src, 1))
+        self.assertIn("DENY r | authority", self.invoke(rules.replace("allow r g;", ""), src, 1))
+
+    def test_fixed_guard_is_local_to_each_history(self):
+        prefix = "input x: Int; input g: Bool; "
+        self.new_session(prefix + "observer a budget 2; allow a x; knows a g; "
+                         "observer b budget 2; allow b x; allow b g;")
+        cuts = "".join(f"reveal x >= {i} to a when g; " for i in range(3))
+        self.assertIn("REFINES a | widths before=1 step=4 proposed=4",
+                      self.propose(prefix + cuts, measure=True))
+        denied = self.propose(prefix + cuts.replace("to a", "to b"), 1, measure=True)
+        self.assertIn("REFINES b | widths before=1 step=5 proposed=5", denied)
+        self.assertIn("DENY b | budget", denied)
+        # Replaying the same guard supplies no new information.
+        self.assertIn("UNCHANGED a | widths before=4 step=1 proposed=4",
+                      self.propose(prefix + cuts, measure=True))
+
     def test_shared_guard_multiplies_sources_before_counting_absence(self):
         prefix = "input x: Int; input t: Text; input g: Bool; input h: Bool; "
         rules = prefix + "observer r budget 4; allow r x; allow r t; allow r g; allow r h;"
