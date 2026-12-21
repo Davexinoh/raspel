@@ -7,6 +7,7 @@ from pathlib import Path
 import platform
 from random import Random
 import re
+from shutil import copyfile
 from statistics import median
 from subprocess import run
 from tempfile import TemporaryDirectory
@@ -24,32 +25,58 @@ def call(*args):
     return run(args, check=True, capture_output=True, text=True, timeout=90).stdout.strip()
 
 
-def compile_one(kernel, name, obj):
+def prepare(root, kernel, slots):
+    """Generate matching inputs before the compiler timers start."""
+    if kernel not in ("bands", "fanout"):
+        return
+    source = "clearance" if kernel == "fanout" else kernel
+    copyfile(SOURCES / f"{source}.rs", root / f"{source}.rs")
+    (root / "slots.rs").write_text(f"{slots}\n")
+    if kernel == "fanout":
+        clearance = (EXAMPLE / "clearance.ras").read_text()
+        (root / "fanout.ras").write_text(clearance + "\n" + "reveal clears to auction;\n" * (slots - 1))
+    elif slots != 16:
+        # The default workload uses the checked-in example verbatim.
+        prefix = "input reading: Int; input pivot: Int; input ceiling: Int;\n"
+        cuts = range(1, slots + 1)
+        (root / "bands.rpl").write_text(
+            prefix + f"assume reading <= ceiling; observer panel budget {slots.bit_length()};\n"
+            + "".join(f"allow panel reading >= {i};\n" for i in cuts))
+        (root / "bands.ras").write_text(
+            prefix + "let upper = reading >= pivot;\n" + "".join(
+                f"reveal if upper {{ pivot >= {i} || reading >= {i} }} "
+                f"else {{ pivot >= {i} && reading >= {i} }} to panel;\n" for i in cuts))
+
+
+def compile_one(kernel, name, obj, slots):
     lang, mode = name.split("/")
     source = "clearance" if kernel == "fanout" else kernel
     if lang == "raspel":
         flags = ["--no-rewrite"] if mode == "plain" else []
-        program = (obj.parent if kernel == "fanout" else EXAMPLE) / f"{kernel}.ras"
-        cmd = [COMPILER, "object", *flags, EXAMPLE / f"{source}.rpl", program]
+        rules = obj.parent if kernel == "bands" and slots != 16 else EXAMPLE
+        program = (obj.parent if kernel == "fanout" else rules) / f"{kernel}.ras"
+        cmd = [COMPILER, "object", *flags, rules / f"{source}.rpl", program]
     elif lang == "c":
         flags = ["-DROUTED"] if mode == "routed" else []
-        if kernel == "fanout":
-            flags.append("-DFANOUT")
+        if kernel in ("bands", "fanout"):
+            flags.append(f"-DSLOTS={slots}")
         cmd = ["clang", "-std=c11", "-O3", *flags, "-I", INCLUDES, "-c", SOURCES / f"{source}.c"]
     else:
         flags = ["--cfg", "routed"] if mode == "routed" else []
-        if kernel == "fanout":
-            flags.extend(["--cfg", "fanout"])
+        rust = SOURCES
+        if kernel in ("bands", "fanout"):
+            flags.extend(["--cfg", "custom_slots"])
+            rust = obj.parent
         cmd = ["rustc", "--edition=2021", "--crate-type=lib", "-C", "opt-level=3",
-               "-C", "panic=abort", *flags, "--emit=obj", SOURCES / f"{source}.rs"]
+               "-C", "panic=abort", *flags, "--emit=obj", rust / f"{source}.rs"]
     start = perf_counter_ns()
     log = call(*cmd, "-o", obj)
     elapsed = (perf_counter_ns() - start) / 1_000_000
     stats = {"wall_ms": elapsed, "bytes": obj.stat().st_size}
     if lang == "raspel":
         stats.update({k: int(v) for k, v in re.findall(r"([a-z_]+)=(\d+)", log)})
-        expected = {"clearance": 1, "temperature": 1, "bands": 16, "fanout": 128}
-        if stats["rewrites"] != (expected[kernel] if mode == "optimized" else 0):
+        expected = {"clearance": 1, "temperature": 1, "bands": slots, "fanout": slots}
+        if stats["slots"] != slots or stats["rewrites"] != (expected[kernel] if mode == "optimized" else 0):
             raise RuntimeError(f"unexpected plan for {name}: {log}")
     return stats
 
@@ -60,33 +87,42 @@ def main():
     parser.add_argument("--builds", type=int, default=5)
     parser.add_argument("--json", type=Path)
     parser.add_argument("--kernel", choices=KERNELS, help="benchmark only this workload")
+    parser.add_argument("--slots", type=int, help="output count for bands (1–64) or fanout (1–8192)")
+    parser.add_argument("--passes", type=int, default=512, help="passes over 8192 rows per sample")
     args = parser.parse_args()
+    if args.slots is not None:
+        limit = {"bands": 64, "fanout": 8192}.get(args.kernel)
+        if limit is None:
+            parser.error("--slots requires --kernel bands or --kernel fanout")
+        if not 1 <= args.slots <= limit:
+            parser.error(f"{args.kernel} requires between 1 and {limit} slots")
+    if not 1 <= args.passes <= 262143:
+        parser.error("passes must be positive and total calls must fit a signed 32-bit integer")
     if min(args.samples, args.builds) < 1:
         parser.error("sample and build counts must be positive")
     names = ["raspel/optimized", "raspel/plain", "rust/direct", "rust/routed", "c/direct", "c/routed"]
     kernels = [args.kernel] if args.kernel else KERNELS
-    data = {kernel: measure(args, names, kernel) for kernel in kernels}
+    defaults = {"clearance": 1, "temperature": 2, "bands": 16, "fanout": 128}
+    sizes = {k: args.slots or defaults[k] for k in kernels}
+    data = {k: measure(args, names, k, size) for k, size in sizes.items()}
     if args.json:
         env = {"os": platform.platform(), "rustc": call("rustc", "-Vv"),
                "clang": call("clang", "--version").splitlines()[0],
                "z3": call(os.getenv("RASPEL_Z3", "z3"), "-version"),
-               "rows": 8192, "passes": 512, "warmups": 1, "shuffle_seed": 1138}
+               "rows": 8192, "passes": args.passes, "slots": sizes,
+               "warmups": 1, "shuffle_seed": 1138}
         args.json.write_text(json.dumps({"environment": env, "results": data}, indent=2) + "\n")
 
 
-def measure(args, names, kernel):
-    print(kernel)
+def measure(args, names, kernel, slots):
+    print(f"{kernel} (slots={slots}, passes={args.passes})")
     data = {name: {"compile": [], "ns_per_call": []} for name in names}
     rng = Random(1138)
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
-        if kernel == "fanout":
-            # Reuse the clearance decision and its policy. All 128 copies
-            # must be present in the output, regardless of optimization.
-            clearance = (EXAMPLE / "clearance.ras").read_text()
-            (root / "fanout.ras").write_text(clearance + "\n" + "reveal clears to auction;\n" * 127)
+        prepare(root, kernel, slots)
         driver = root / "driver.o"
-        flags = [f"-D{kernel.upper()}"]
+        flags = [f"-D{kernel.upper()}", f"-DSLOTS={slots}", f"-DPASSES={args.passes}"]
         call("clang", "-std=c11", "-O3", *flags, "-I", INCLUDES, "-c", SOURCES / "driver.c", "-o", driver)
         bins = {}
         for rep in range(-1, args.builds):
@@ -94,7 +130,7 @@ def measure(args, names, kernel):
                 binary = root / name.replace("/", "-")
                 obj = binary.with_suffix(".o")
                 obj.unlink(missing_ok=True)
-                stats = compile_one(kernel, name, obj)
+                stats = compile_one(kernel, name, obj, slots)
                 if rep >= 0:
                     data[name]["compile"].append(stats)
                 if rep == args.builds - 1:

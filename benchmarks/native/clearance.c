@@ -1,9 +1,11 @@
 #include "raspel.h"
 
+#ifndef SLOTS
 #ifdef FANOUT
-enum { SLOTS = 128 };
+#define SLOTS 128
 #else
-enum { SLOTS = 1 };
+#define SLOTS 1
+#endif
 #endif
 
 int32_t raspel_eval(const int64_t *in, uint64_t n, int64_t *out, uint64_t words) {

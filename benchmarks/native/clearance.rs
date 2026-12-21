@@ -1,5 +1,8 @@
 #![no_std]
 
+#[cfg(custom_slots)]
+const SLOTS: usize = include!("slots.rs");
+#[cfg(not(custom_slots))]
 const SLOTS: usize = if cfg!(fanout) { 128 } else { 1 };
 
 /// # Safety
