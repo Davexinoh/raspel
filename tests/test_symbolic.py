@@ -1638,6 +1638,38 @@ class Symbolic(unittest.TestCase):
                     words.extend(w for k in b for w in (1, y < k))
                     self.assertEqual(f([x, y], 330, alias=True), words)
 
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_short_periodic_spans_use_loops_without_short_literal_tables(self):
+        prefix = "input x: Int; input b: Bool; "
+        rules = prefix + "observer r budget 65; allow r x; allow r b;"
+        cuts = [41 * i + i % 17 for i in range(127)]
+        # The first span leaves a scalar tail. The second has a
+        # different guard and exactly seven blocks in reverse order.
+        a, b = cuts[:64], cuts[118::-1]
+        src = prefix + "".join(f"reveal x >= {k} to r when b; " for k in a)
+        src += "".join(f"reveal x >= {k} to r when !b; " for k in b)
+        ir, _ = self.native_artifact(rules, src, "short.ll", mode="llvm", rewrite=False)
+        text = ir.read_text()
+        self.assertNotIn("@cuts", text)
+        for start, length in ((0, 51), (64, 119)):
+            self.assertIn(f"%next{start} = add i64 %i{start}, 17", text)
+            self.assertIn(f"icmp eq i64 %next{start}, {length}", text)
+        f, _ = self.kernel(rules, src, "short", rewrite=False)
+        for k in cuts:
+            for x in (k - 1, k):
+                for tag in (0, 1):
+                    words = [v for n in a for v in (tag, tag and x >= n)]
+                    words.extend(v for n in b for v in (not tag, not tag and x >= n))
+                    self.assertEqual(f([x, tag], len(a) + len(b), alias=True), words)
+
+        # A changed final cut breaks the translation even in the tail.
+        for span in (cuts[:63], cuts[:-1] + [cuts[-1] + 1]):
+            src = prefix + "".join(f"reveal x >= {k} to r; " for k in span)
+            ir, _ = self.native_artifact(rules, src, f"scalar{len(span)}.ll",
+                                         mode="llvm", rewrite=False)
+            self.assertNotIn("!llvm.loop", ir.read_text())
+            self.assertNotIn("@cuts", ir.read_text())
+
     def test_native_irregular_tables_share_a_source_with_translated_blocks(self):
         prefix = "input x: Int; "
         policy = prefix + "observer r budget 10; allow r x;"

@@ -107,7 +107,7 @@ fn table_bits(cuts: &[i64]) -> usize {
 fn remaining_runs(cuts: &[i64], base: usize, key: Key, runs: &mut Vec<Run>) {
     let mut emit = |start: usize, end: usize| {
         let span = &cuts[start..end];
-        if span.len() < 4 * BLOCK {
+        if span.len() < 2 * BLOCK {
             return;
         }
         // A period such as 17 never lines up with 32 lanes. Try a
@@ -122,6 +122,8 @@ fn remaining_runs(cuts: &[i64], base: usize, key: Key, runs: &mut Vec<Run>) {
                 let len = span.len() / width * width;
                 (len, &span[..width], Pattern::Translated { delta })
             }
+            // Literal tables need a longer run to amortize the loads.
+            None if span.len() < 4 * BLOCK => return,
             None => {
                 let len = span.len() / BLOCK * BLOCK;
                 let values = &span[..len];
