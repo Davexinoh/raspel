@@ -105,6 +105,7 @@ impl Plan {
         let mut earlier = vec![];
         // Visit shared roots in first-use order. Collect every use before
         // applying the query cap, or a late slot can keep the old slice live.
+        let values = Values::new(program);
         let mut groups = Vec::new();
         let mut indices = HashMap::new();
         for (idx, release) in program.releases.iter().enumerate() {
@@ -114,9 +115,18 @@ impl Plan {
                 .map(|id| (id, true, None))
                 .chain([(release.reg, false, release.enabled)])
             {
-                let key = (release.receiver.as_str(), original, is_tag, when);
+                // Exact typed value numbers establish equality of both the
+                // original expression and its guard in every execution.
+                // Keep the first actual use as the solver obligation.
+                let receiver = release.receiver.as_str();
+                let key = (
+                    receiver,
+                    values.number(original),
+                    is_tag,
+                    when.map(|r| values.number(r)),
+                );
                 let group = *indices.entry(key).or_insert_with(|| {
-                    groups.push((key, Vec::new()));
+                    groups.push(((receiver, original, is_tag, when), Vec::new()));
                     groups.len() - 1
                 });
                 groups[group].1.push(idx);
@@ -157,24 +167,24 @@ impl Plan {
         // Under pressure give each root a turn before trying its next
         // candidate. Preserve the original search order on small graphs.
         let mut order = Vec::new();
-        let values = (needed > MAX_QUERIES).then(|| Values::new(program));
+        let oversubscribed = needed > MAX_QUERIES;
         for (original, is_tag, when, members, mut candidates) in searches {
-            if let Some(values) = &values {
-                let local = nearby(program, values, original);
+            if oversubscribed {
+                let local = nearby(program, &values, original);
                 candidates.sort_by_key(|&id| !local.contains(&values.number(id)));
             }
             for (rank, replacement) in candidates.into_iter().enumerate() {
                 order.push((rank, original, is_tag, when, members, replacement));
             }
         }
-        if values.is_some() {
+        if oversubscribed {
             order.sort_by_key(|item| item.0);
         }
         // Try the leading candidates together on wide, unconditional
         // tuples. A failed attempt consumes one query from the same cap.
         // Limit speculation to routing decisions. A negated predicate, for
         // example, often contains the best candidate with opposite polarity.
-        if values.is_some()
+        if oversubscribed
             && plan.slots.iter().all(|s| s.tag.is_none())
             && order
                 .iter()
@@ -256,7 +266,9 @@ impl Plan {
             }
             // Only the targeted field is shared. A shared presence bit
             // can guard different payloads, each with its own mask.
-            let old = plan.slots[members[0]];
+            // Equal expressions can have different register IDs. Restore
+            // each complete slot if the trial fails the cost test.
+            let old: Vec<_> = members.iter().map(|&idx| plan.slots[idx]).collect();
             for &idx in members {
                 if is_tag {
                     plan.slots[idx].tag = Some(proposal.replacement);
@@ -271,13 +283,8 @@ impl Plan {
                 plan.live = next;
                 cost = new_cost;
             } else {
-                for &idx in members {
-                    if is_tag {
-                        plan.slots[idx].tag = old.tag;
-                    } else {
-                        plan.slots[idx].value = old.value;
-                        plan.slots[idx].remask = old.remask;
-                    }
+                for (&idx, previous) in members.iter().zip(old) {
+                    plan.slots[idx] = previous;
                 }
             }
         }

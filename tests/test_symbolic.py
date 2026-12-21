@@ -773,6 +773,26 @@ class Symbolic(unittest.TestCase):
             f([-1, 1, 0], 64, code=2)
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_recomputed_decisions_share_search_beyond_query_cap(self):
+        rules = (ROOT / "examples/native/clearance.rpl").read_text()
+        prefix = "input bid: Int; input reserve: Int; input pivot: Int; "
+        decision = ("if bid >= pivot { pivot >= reserve || bid >= reserve } "
+                    "else { pivot >= reserve && bid >= reserve }")
+        src = prefix + f"reveal {decision} to auction; " * 128
+        path, summary = self.native_artifact(rules, src, "copies.ll", mode="llvm")
+        self.assertIn("live_after=8 queries=3 rewrites=128", summary)
+        self.assertNotIn("%r2 = load", path.read_text())
+        self.assertEqual(path.read_text().count("store i64"), 256)
+        f, _ = self.kernel(rules, src, "copies")
+        for bid, reserve in [(0, 1), (1, 1), (9, 2)]:
+            self.assertEqual(f([bid, reserve, -1], 128), [1, bid >= reserve] * 128)
+        # A costlier equivalent candidate must restore each distinct ID.
+        rules = "input x: Bool; observer r budget 1; allow r !!!!!x;"
+        src = "input x: Bool; reveal !x to r; reveal !x to r;"
+        _, summary = self.native_artifact(rules, src, "rollback.ll", mode="llvm")
+        self.assertIn("live_before=3 live_after=3 queries=3 rewrites=0", summary)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_native_shared_presence_preserves_distinct_payloads(self):
         prefix = "input x: Bool; input y: Bool; "
         rules = prefix + "observer r budget 2; allow r x; allow r y;"
