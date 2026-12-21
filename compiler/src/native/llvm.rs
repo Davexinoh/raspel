@@ -1,9 +1,11 @@
 //! Scalar object ABI. Only compiler-generated names and canonical integers
 //! enter LLVM IR. The caller owns typed, readable/writable i64 buffers.
+mod choices;
 mod thresholds;
 
 use super::plan::{Plan, Slot};
 use crate::{policy::Policy, Program, Result, Ty};
+use choices::Choices;
 use std::fmt::Write;
 
 pub(super) fn generate(program: &Program, policy: &Policy, plan: &Plan) -> Result<String> {
@@ -57,8 +59,8 @@ pub(super) fn generate(program: &Program, policy: &Policy, plan: &Plan) -> Resul
     // slice. Do not let a policy-only expression become an output root.
     let numbers = program.value_numbers(|id| plan.live[id]);
     let runs = thresholds::find(program, &numbers, &plan.slots);
-    let schedule = schedule(program, policy, plan, &numbers, &runs);
-    emit(&mut ir, program, &numbers, &schedule[0])?;
+    let (schedule, choices) = schedule(program, policy, plan, &numbers, &runs);
+    emit(&mut ir, program, &numbers, &choices, &schedule[0])?;
     for (i, &root) in policy.assumptions.iter().enumerate() {
         let r = numbers[root];
         writeln!(
@@ -90,7 +92,7 @@ publish:"
     let mut index = 0;
     let mut pending = runs.iter().peekable();
     while index < plan.slots.len() {
-        emit(&mut ir, program, &numbers, &schedule[index + 1])?;
+        emit(&mut ir, program, &numbers, &choices, &schedule[index + 1])?;
         if let Some(run) = pending.next_if(|run| run.start == index) {
             run.emit(&mut ir, program);
             index = run.end;
@@ -215,7 +217,7 @@ fn schedule(
     plan: &Plan,
     numbers: &[usize],
     runs: &[thresholds::Run],
-) -> Vec<Vec<usize>> {
+) -> (Vec<Vec<usize>>, Choices) {
     let mut first = vec![usize::MAX; program.code.len()];
     for &root in &policy.assumptions {
         first[numbers[root]] = 0;
@@ -239,12 +241,20 @@ fn schedule(
             i += 1;
         }
     }
+    // Assumptions, slot values, presence tags and loop inputs must
+    // remain words even if a later select consumes them as well.
+    let mut uses: Vec<u8> = first.iter().map(|&s| u8::from(s != usize::MAX)).collect();
     for (id, inst) in program.code.iter().enumerate().rev() {
+        if first[id] == usize::MAX {
+            continue;
+        }
         for &arg in &inst.args {
             let r = numbers[arg];
+            uses[r] = uses[r].saturating_add(1);
             first[r] = first[r].min(first[id]);
         }
     }
+    let mut choices = Choices::default();
     let mut stages = vec![Vec::new(); plan.slots.len() + 1];
     for (id, stage) in first.into_iter().enumerate() {
         if stage != usize::MAX {
@@ -254,10 +264,11 @@ fn schedule(
         }
         // Load all inputs before any stores, even for overlapping buffers.
         if stage != usize::MAX && !program.code[id].op.starts_with("input ") {
+            choices.record(program, numbers, &uses, id);
             stages[stage].push(id);
         }
     }
-    stages
+    (stages, choices)
 }
 
 fn signed_predicate(op: &str) -> Option<&'static str> {
@@ -270,7 +281,13 @@ fn signed_predicate(op: &str) -> Option<&'static str> {
     }
 }
 
-fn emit(ir: &mut String, program: &Program, numbers: &[usize], stage: &[usize]) -> Result<()> {
+fn emit(
+    ir: &mut String,
+    program: &Program,
+    numbers: &[usize],
+    choices: &Choices,
+    stage: &[usize],
+) -> Result<()> {
     for &r in stage {
         let inst = &program.code[r];
         if let Some(literal) = inst.op.strip_prefix("const ") {
@@ -292,14 +309,7 @@ fn emit(ir: &mut String, program: &Program, numbers: &[usize], stage: &[usize]) 
                 let op = if inst.op == "&&" { "and" } else { "or" };
                 writeln!(ir, "  %r{r} = {op} i64 %r{a}, %r{}", arg(1)).unwrap();
             }
-            "select" => writeln!(
-                ir,
-                "  %test{r} = icmp ne i64 %r{a}, 0
-  %r{r} = select i1 %test{r}, i64 %r{}, i64 %r{}",
-                arg(1),
-                arg(2)
-            )
-            .unwrap(),
+            "select" => choices.emit(ir, r, a),
             op => {
                 let pred = match op {
                     "==" => "eq",

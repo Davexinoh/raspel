@@ -126,6 +126,14 @@ For a run of at least 48 consecutive slots with the same presence, payload and m
 
 At 512 identical slots or more, the emitter uses a counted loop for the complete blocks of 16 slots. For a run starting at slot $s$ of length $n$, iteration $i$ writes slots $s+16i$ through $s+16i+15$. After $\lfloor n/16 \rfloor$ iterations, straight-line stores write the remaining $n \bmod 16$ pairs. All bounds and addresses come from the fixed output layout. Changing a secret input can change a pair’s contents but cannot change the number of iterations.
 
+### Choosing between two words
+
+Suppose `q = if test { a } else { b }`. The expression `if g { q } else { a }` selects $a$ exactly when $\neg g \lor \mathit{test}$ holds. It can use a single final choice between $a$ and $b$. The [LLVM emitter](../compiler/src/native/llvm/choices.rs) applies this identity to chains over the same two value numbers. It also handles the opposite arm order, identical leaves and integer payloads at both signed limits.
+
+Write $s$ for the flag that selects the first word of the inner pair. Orient the outer condition so a hit $h$ returns its immediate leaf. A hit choosing the first word gives $h \lor s$. A hit choosing the second gives $\neg h \land s$. Induction over the scheduled definitions proves that the final flag selects the same word as the original expression. A third distinct value ends the chain. Only exact value numbers can identify the alternatives, so the choice of lowering is independent of runtime inputs.
+
+The reverse scheduling pass counts consumers after value sharing. It reserves words for assumptions, output values, presence tags and threshold loop inputs. Only an intermediate with one use can be replaced by an LLVM `i1` flag. Other consumers keep the original word. The forward pass checks at most two children per choice and emits no new branches. This works with `--no-rewrite` because it needs no optional equality queries. Slot masks, admission and the output ABI are unchanged.
+
 ### Consecutive thresholds
 
 The scanner groups consecutive comparisons of one typed value with literal bounds. After orienting the literal to the right, the signed comparison operator must agree across the group. The scanner looks for at least two complete blocks in which each lane advances by the same nonzero amount from one block to the next. For instance, alternating steps of 6 and 4 move every lane forward by 160 per block.

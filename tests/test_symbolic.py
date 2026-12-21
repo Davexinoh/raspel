@@ -1335,6 +1335,89 @@ class Symbolic(unittest.TestCase):
             f([-1, 8], 5, code=2, alias=True)
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_two_word_choices_keep_arm_order_and_signed_ties(self):
+        prefix = "input x: Int; input y: Int; input a: Int; input b: Int; input g: Bool; "
+        rules = prefix + "observer r budget 257; allow r x; allow r y; allow r a; allow r b; allow r g;"
+        cases = [("<", True, "a"), (">", True, "b"), ("<=", False, "a"), (">=", False, "b")]
+        src = prefix
+        for op, hit_on_true, leaf in cases:
+            inner = f"if x {op} y {{ a }} else {{ b }}"
+            yes, no = (leaf, inner) if hit_on_true else (inner, leaf)
+            src += f"reveal if g {{ {yes} }} else {{ {no} }} to r; "
+        ir, _ = self.native_artifact(rules, src, "choices.ll", mode="llvm", rewrite=False)
+        text = ir.read_text()
+        self.assertEqual(text.count(" = select i1 "), 4)
+        self.assertEqual(text.count(" = or i1 %gate"), 2)
+        self.assertEqual(text.count(" = and i1 %gate"), 2)
+        lo, hi = -(1 << 63), (1 << 63) - 1
+        for rewrite in (False, True):
+            f, _ = self.kernel(rules, src, f"choices{rewrite}", rewrite=rewrite)
+            for x in (lo, 0, hi):
+                for g in (0, 1):
+                    for a, b in ((lo, hi), (hi, lo), (41, 41)):
+                        values = [a if g or x < 0 else b, a if not g and x > 0 else b,
+                                  a if not g or x <= 0 else b, a if g and x >= 0 else b]
+                        self.assertEqual(f([x, 0, a, b, g], 4, alias=True, offset=1),
+                                         [w for v in values for w in (1, v)])
+            f([lo, hi, 1, 2, 3], 4, alias=True, code=2)
+            f([lo, hi, 1, 2, 1], 4, alias=True, code=2, capacity=7)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_choice_flags_do_not_replace_shared_words_or_presence(self):
+        prefix = "input g: Bool; input h: Bool; input k: Bool; input x: Int; input y: Int; "
+        rules = prefix + """assume if g { h } else { k }; observer r budget 131;
+            allow r g; allow r h; allow r k; allow r x; allow r y;"""
+        src = prefix + """
+            let checked = if g { h } else { k };
+            let show = if h { g } else { k };
+            let shared = if k { x } else { y };
+            reveal if h { checked } else { k } to r;
+            reveal if g { show } else { k } to r;
+            reveal shared to r when show;
+            reveal if g { shared } else { x } to r;
+            reveal if h { if g { x } else { y } } else { 17 } to r;
+            reveal if k { x } else { y } to r;
+        """
+        f, _ = self.kernel(rules, src, "shared-choice", rewrite=False)
+        for g in (0, 1):
+            for h in (0, 1):
+                for k in (0, 1):
+                    inputs = [g, h, k, -9, 33]
+                    checked = h if g else k
+                    if not checked:
+                        f(inputs, 6, code=2, alias=True)
+                        continue
+                    show = g if h else k
+                    shared = -9 if k else 33
+                    self.assertEqual(f(inputs, 6, alias=True), [
+                        1, checked if h else k, 1, show if g else k, show, shared if show else 0,
+                        1, shared if g else -9, 1, (-9 if g else 33) if h else 17, 1, shared])
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_long_choice_chain_feeds_threshold_loop_and_later_output(self):
+        prefix = "input x: Int; input y: Int; input g: Bool; "
+        rules = prefix + "observer r budget 129; allow r x; allow r y; allow r g;"
+        src = prefix + "let v0 = if g { x } else { x }; "
+        for i in range(1, 513):
+            leaf = "y" if i % 2 else "x"
+            src += f"let v{i} = if x >= {i} {{ {leaf} }} else {{ v{i-1} }}; "
+        src += "".join(f"reveal v512 >= {i} to r; " for i in range(64))
+        src += "reveal if g { v512 } else { x } to r;"
+        ir, _ = self.native_artifact(rules, src, "choice-loop.ll", mode="llvm", rewrite=False)
+        text = ir.read_text()
+        self.assertIn("bands0:", text)
+        self.assertEqual(text.count(" = select i1 "), 3)
+        f, _ = self.kernel(rules, src, "choice-loop", rewrite=False)
+        for x in [-1, 0, 17, 63, 511, 512, (1 << 63) - 1]:
+            for g in (0, 1):
+                selected = x
+                for i in range(1, 513):
+                    if x >= i:
+                        selected = 7 if i % 2 else x
+                expected = [w for i in range(64) for w in (1, selected >= i)]
+                self.assertEqual(f([x, 7, g], 65, alias=True), expected + [1, selected if g else x])
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_native_threshold_loops_reuse_values_and_preserve_boundaries(self):
         prefix = "input x: Int; input y: Int; input b: Bool; "
         policy = prefix + ("assume x <= y; observer r budget 129; "
