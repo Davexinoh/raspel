@@ -1727,6 +1727,60 @@ class Symbolic(unittest.TestCase):
         for x in (31, 32):
             self.assertEqual(f([x, 0], 1), [1, x < 32])
 
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_guarded_choice_proof_preserves_independent_masks(self):
+        prefix = "input x: Int; input p: Int; input b: Bool; "
+        rules = prefix + "observer r budget 129; allow r x; allow r p; allow r b;"
+        parts = [f"reveal if x >= p {{ p >= {i} || x >= {i} }} "
+                 f"else {{ p >= {i} && x >= {i} }} to r when " +
+                 ("b; " if i < 128 else "!b; ") for i in range(260)]
+        src = prefix + "".join(parts)
+        capture, env = self.capture_last_query()
+        ir, log = self.native_artifact(rules, src, "guarded-order.ll", mode="llvm", env=env)
+        self.assertIn("queries=1 rewrites=260", log)
+        self.assertEqual(capture.read_text().count("(distinct "), 1)
+        self.assertNotIn("%r1 = load", ir.read_text())
+        self.assertIn("bands0:", ir.read_text())
+        self.assertIn("bands128:", ir.read_text())
+        f, _ = self.kernel(rules, src, "guarded-order")
+        for x in (-(1 << 63), -1, 0, 127, 128, 129, 259, (1 << 63) - 1):
+            for p in (-1, x, 300):
+                for b in (0, 1):
+                    expected = [w for i in range(260) for g in [b if i < 128 else not b]
+                                for w in (g, g and x >= i)]
+                    self.assertEqual(f([x, p, b], 260, alias=True), expected)
+        f([1, 2, 3], 260, code=2, alias=True)
+
+        # A nonmatching final slot must keep its own polarity and tag.
+        mixed = prefix + "".join(parts[:-1]) + "reveal !(x >= 259) to r when !b;"
+        other, detail = self.kernel(rules, mixed, "guarded-mixed")
+        self.assertIn("queries=64", detail)
+        for x in (258, 259):
+            for b in (0, 1):
+                self.assertEqual(other([x, 0, b], 260)[-2:], [not b, not b and x < 259])
+
+        _, plain = self.native_artifact(rules, src, "plain-inner.ll", mode="llvm", rewrite=False)
+        self.assertIn("queries=0 rewrites=0", plain)
+
+        # A valid choice with a different formula must leave all queries available.
+        different = prefix + "".join(parts[:-1]) + parts[-1].replace(
+            "p >= 259 || x >= 259", "x >= 259 || p >= 259")
+        _, log = self.native_artifact(rules, different, "guarded-shape.ll", mode="llvm", env=env)
+        self.assertIn("queries=64", log)
+        self.assertEqual(capture.read_text().count("(check-sat)"), 64)
+
+        # An unknown result cannot authorize the whole tuple.
+        wrapper = self.root / "unknown-inner"
+        wrapper.write_text('#!/bin/sh\ncat > "$CAPTURE"\n'
+                           'if grep -q "(declare-const k0 Int)" "$CAPTURE"; then\n'
+                           '  echo unknown\nelse\n  exec "$SOLVER" "$@" < "$CAPTURE"\nfi\n')
+        wrapper.chmod(0o700)
+        env["RASPEL_Z3"] = str(wrapper)
+        _, fallback = self.native_artifact(rules, src, "unknown-inner.ll", mode="llvm", env=env)
+        self.assertIn("queries=64", fallback)
+        self.assertNotIn("rewrites=260", fallback)
+        self.assertEqual(capture.read_text().count("(check-sat)"), 63)
+
     @unittest.skipUnless(os.name == "posix", "requires a shell wrapper")
     def test_joint_proof_generalizes_only_matching_unconditional_choices(self):
         prefix = "input x: Int; input p: Int; "

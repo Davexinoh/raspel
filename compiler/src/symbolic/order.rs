@@ -59,6 +59,16 @@ impl Values {
         }
     }
 
+    pub(crate) fn choice_operand(&self, program: &Program, original: usize) -> Option<usize> {
+        let selected = self.ordered_choice(program, original)?;
+        let yes = program.code[original].args[1];
+        program.code[yes]
+            .args
+            .iter()
+            .copied()
+            .find(|&r| self.number(r) == selected)
+    }
+
     // Abstract each distinct integer value to a fresh variable. Sharing is
     // local to one proposal and includes both sides of its equality. A
     // select, its Boolean arms and their comparisons need at most three
@@ -147,12 +157,7 @@ impl JointProof {
         original: usize,
     ) -> Option<usize> {
         let universal = self.universal.as_ref()?;
-        let selected = values.ordered_choice(program, original)?;
-        let yes = program.code[original].args[1];
-        let replacement = *program.code[yes]
-            .args
-            .iter()
-            .find(|&&r| values.number(r) == selected)?;
+        let replacement = values.choice_operand(program, original)?;
         let pair = Rewrite {
             original,
             replacement,
