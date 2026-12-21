@@ -119,6 +119,37 @@ class BandInputs(unittest.TestCase):
         self.assertEqual(width(1024, 3), 9)
         self.assertEqual(width(1024, 2), 32)
 
+    def test_table_width_minimizes_tail_then_prefers_more_lanes(self):
+        width = runpy.run_path(str(SCRIPT))["table_block_width"]
+        for n in range(1, 1025):
+            w = width(n)
+            self.assertTrue(min(n, 16) <= w <= min(n, 32))
+            for other in range(16, min(32, n) + 1):
+                self.assertLessEqual((n % w, -w), (n % other, -other))
+        self.assertEqual(width(128), 32)
+        self.assertEqual(width(191), 19)
+
+    @unittest.skipUnless(shutil.which("rustc") and shutil.which("clang"), "requires rustc and clang")
+    def test_blocked_tables_use_output_order_for_every_lane_and_tail(self):
+        bench = runpy.run_path(str(SCRIPT))
+        names = ["rust/table-blocked", "c/table-blocked", "c/table-hinted"]
+        # The block width need not divide the period. In particular 191
+        # cuts use ten blocks of 19 followed by one scalar comparison.
+        for n, stride, period, descending, guarded, width, bits in (
+            (7, 5, 3, True, False, 7, 8),
+            (128, 512, 3, False, True, 32, 32),
+            (191, 48, 48, True, True, 19, 16),
+            (191, ((1 << 63) - 48) // 191, 48, False, False, 19, 64),
+        ):
+            args = SimpleNamespace(guarded=guarded, guarded_routed=guarded and descending,
+                                   descending=descending, tables=True, passes=1, samples=1,
+                                   builds=1, period=period, stride=stride)
+            with self.subTest(n=n, descending=descending), redirect_stdout(None):
+                results = bench["measure"](args, names, "bands", n)
+                for name in names:
+                    stats = results[name]["compile"][0]
+                    self.assertEqual((stats["block_width"], stats["table_bits"]), (width, bits))
+
     @unittest.skipUnless(shutil.which("rustc") and shutil.which("clang"), "requires rustc and clang")
     def test_translated_and_table_kernels_pass_the_shared_driver(self):
         bench = runpy.run_path(str(SCRIPT))

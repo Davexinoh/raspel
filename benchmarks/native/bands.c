@@ -29,18 +29,22 @@ int32_t raspel_eval(const int64_t *in, uint64_t n, int64_t *out, uint64_t words)
 #endif
     int base = 0;
 #ifdef BLOCK
-    // BLOCK is a multiple of PERIOD whenever there is a second
-    // block. Shift the first block by base * STRIDE in either direction.
+    // Only translated blocks require the period to divide the width.
+    // Table entries are already in output order, including descending runs.
 #ifdef LOOP_HINTS
 #pragma clang loop unroll(disable) vectorize(disable) interleave(disable)
 #endif
     for (; base + BLOCK <= SLOTS; base += BLOCK) {
+#ifndef TABLE
         const int64_t shift = base * STRIDE;
+#endif
 #ifdef LOOP_HINTS
 #pragma clang loop unroll(full)
 #endif
         for (int k = 0; k < BLOCK; ++k) {
-#ifdef DESCENDING
+#ifdef TABLE
+            const int64_t cut = (int64_t)CUTS[base+k];
+#elif defined(DESCENDING)
             const int j = SLOTS - 1 - k;
             const int64_t cut = (j + 1) * STRIDE + j % PERIOD - shift;
 #else

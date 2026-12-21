@@ -201,7 +201,11 @@ Use `--translated` to add `rust/translated`, `c/translated` and `c/hinted`. Each
 
 The two C variants use the same source. For `c/hinted`, Clang receives instructions to keep the outer loop intact, disable vectorization and interleaving there, and fully unroll the inner block. This approximates the loop structure Raspel emits explicitly. Compilers may ignore hints. Include both C results when reporting the effect of loop selection.
 
-For a full block starting at offset $b$, the cut in lane $k$ is the first block's cut in lane $k$ plus $bd$ in ascending order and minus $bd$ in descending order. Each nonzero $b$ is divisible by the period, so the periodic offsets match. Each kernel evaluates the remaining tail with the original formula. Include both `--tables` and `--translated` to compare against the fastest of the tested implementations.
+For a full block starting at offset $b$, the cut in lane $k$ is the first block's cut in lane $k$ plus $bd$ in ascending order and minus $bd$ in descending order. Each nonzero $b$ is divisible by the period, so the periodic offsets match. Each kernel evaluates the remaining tail with the original formula.
+
+Combining `--tables` and `--translated` adds three more direct controls, `rust/table-blocked`, `c/table-blocked` and `c/table-hinted`. The last uses the same Clang hints as `c/hinted`. These kernels read each cut in output order from the precomputed array, including any tail. For example, with 191 descending cuts and period 48, ten blocks of 19 read entries 0 through 189. The final comparison reads entry 190. Shifting the first 19 cuts would give the wrong thresholds because the offsets repeat every 48 entries.
+
+The blocked table controls use the same minimum-tail rule as the compiler's long-period table path, even on workloads where Raspel chooses a different lowering. Below 16 slots a single block covers the whole array. Each build records both `block_width` and `table_bits`. Compare against the fastest checked variant for each language.
 
 ```sh
 python3 benchmarks/native.py --kernel bands --slots 64 --json "$d/bands64.json"
@@ -210,6 +214,7 @@ python3 benchmarks/native.py --kernel bands --slots 1024 --stride 5 --period 2 -
 python3 benchmarks/native.py --kernel bands --slots 1024 --stride 20 --period 17 --tables --passes 24 --json "$d/tables.json"
 python3 benchmarks/native.py --kernel bands --slots 1024 --stride 41 --period 17 --guarded --tables --translated --passes 24 --json "$d/guarded.json"
 python3 benchmarks/native.py --kernel bands --slots 119 --stride 41 --period 17 --guarded-routed --tables --translated --passes 24 --json "$d/routed.json"
+python3 benchmarks/native.py --kernel bands --slots 191 --stride 48 --period 48 --descending --guarded-routed --tables --translated --passes 16 --json "$d/blocked.json"
 python3 benchmarks/native.py --kernel fanout --slots 4096 --passes 8 --json "$d/fanout4096.json"
 ```
 

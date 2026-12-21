@@ -32,6 +32,7 @@ def write_tables(root, cuts):
     values = ", ".join(map(str, cuts))
     (root / "cuts.h").write_text(f"static const uint{bits}_t CUTS[SLOTS] = {{{values}}};\n")
     (root / "cuts.rs").write_text(f"static CUTS: [u{bits}; SLOTS] = [{values}];\n")
+    (root / "table_width.rs").write_text(f"{table_block_width(len(cuts))}\n")
     return bits
 
 
@@ -39,6 +40,13 @@ def block_width(slots, period):
     """Match the compiler's preferred widths when the period fits."""
     width = 32 if 32 % period == 0 else period * ((8 + period - 1) // period)
     return min(slots, width)
+
+
+def table_block_width(slots):
+    """Minimize the tail, breaking ties in favor of the widest table loop."""
+    if slots < 16:
+        return slots
+    return min(range(32, 15, -1), key=lambda width: slots % width)
 
 
 def prepare(root, kernel, slots, descending=False, stride=1, period=1, tables=False, guarded=False,
@@ -94,6 +102,9 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
     lang, mode = name.split("/")
     table = mode.startswith("table-")
     mode = mode.removeprefix("table-")
+    width = None
+    if mode in ("translated", "blocked", "hinted"):
+        width = table_block_width(slots) if table else block_width(slots, period)
     source = "clearance" if kernel == "fanout" else kernel
     if lang == "raspel":
         flags = ["--no-rewrite"] if mode == "plain" else []
@@ -111,8 +122,8 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
             flags.extend([f"-DSTRIDE={stride}LL", f"-DPERIOD={period}"])
         if guarded:
             flags.append("-DGUARDED")
-        if mode in ("translated", "hinted"):
-            flags.append(f"-DBLOCK={block_width(slots, period)}")
+        if width is not None:
+            flags.append(f"-DBLOCK={width}")
         if mode == "hinted":
             flags.append("-DLOOP_HINTS")
         if table:
@@ -124,8 +135,8 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
         flags = ["--cfg", "routed"] if mode == "routed" else []
         if guarded:
             flags.extend(["--cfg", "guarded"])
-        if mode == "translated":
-            flags.extend(["--cfg", "translated"])
+        if width is not None:
+            flags.extend(["--cfg", "table_blocked" if table else "translated"])
         if table:
             flags.extend(["--cfg", "table"])
         elif kernel == "bands":
@@ -142,6 +153,8 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1, 
     log = call(*cmd, "-o", obj)
     elapsed = (perf_counter_ns() - start) / 1_000_000
     stats = {"wall_ms": elapsed, "bytes": obj.stat().st_size}
+    if width is not None:
+        stats["block_width"] = width
     if lang == "raspel":
         stats.update({k: int(v) for k, v in re.findall(r"([a-z_]+)=(\d+)", log)})
         # Direct guarded tests require no substitutions. Masked choices
@@ -171,7 +184,7 @@ def main():
     guards.add_argument("--guarded-routed", action="store_true",
                         help="route bands through a pivot when the observer knows the guard")
     parser.add_argument("--translated", action="store_true",
-                        help="include Rust and C block loops plus a C variant with explicit loop hints")
+                        help="add Rust and C block loops and a hinted C loop, also for --tables")
     parser.add_argument("--descending", action="store_true", help="emit bands in descending threshold order")
     parser.add_argument("--passes", type=int, default=512, help="passes over 8192 rows per sample")
     args = parser.parse_args()
@@ -206,6 +219,8 @@ def main():
         names = [name for name in names if not name.endswith("routed")]
     if args.translated:
         names.extend(["rust/translated", "c/translated", "c/hinted"])
+        if args.tables:
+            names.extend(["rust/table-blocked", "c/table-blocked", "c/table-hinted"])
     kernels = [args.kernel] if args.kernel else KERNELS
     defaults = {"clearance": 1, "temperature": 2, "bands": 16, "fanout": 128}
     sizes = {k: args.slots or defaults[k] for k in kernels}
@@ -262,8 +277,6 @@ def measure(args, names, kernel, slots):
                 obj.unlink(missing_ok=True)
                 stats = compile_one(kernel, name, obj, slots, args.descending,
                                     args.stride, args.period, args.guarded, args.guarded_routed)
-                if name.endswith(("/translated", "/hinted")):
-                    stats["block_width"] = block_width(slots, args.period)
                 if "/table-" in name:
                     stats["table_bits"] = bits
                 if rep >= 0:

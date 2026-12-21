@@ -34,11 +34,21 @@ pub unsafe extern "C" fn raspel_eval(input: *const i64, n: u64, out: *mut i64, w
     let present = !cfg!(guarded) || reading >= *input.add(1);
     #[cfg(translated)]
     const BLOCK: usize = include!("width.rs");
-    #[cfg(translated)]
+    #[cfg(table_blocked)]
+    const BLOCK: usize = include!("table_width.rs");
+    #[cfg(any(translated, table_blocked))]
     let tail = SLOTS / BLOCK * BLOCK;
-    #[cfg(not(translated))]
+    #[cfg(not(any(translated, table_blocked)))]
     let tail = 0;
-    // Every full block repeats the first block with one common shift.
+    #[cfg(table_blocked)]
+    for (block, cuts) in CUTS.chunks_exact(BLOCK).enumerate() {
+        for (lane, &cut) in cuts.iter().enumerate() {
+            let i = block * BLOCK + lane;
+            *out.add(2 * i) = i64::from(present);
+            *out.add(2 * i + 1) = i64::from(present & (reading >= cut as i64));
+        }
+    }
+    // Every translated block repeats the first block with one common shift.
     #[cfg(translated)]
     for base in (0..tail).step_by(BLOCK) {
         let shift = base as i64 * STRIDE;
