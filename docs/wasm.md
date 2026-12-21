@@ -99,7 +99,7 @@ Fuel bounds guest execution. The parser, inliner, solver, host evaluation, text 
 
 The guarantee concerns committed records. A party who observes rejection, process failure, timing or retries may have a larger trace. If private data chooses between two proposals and only one is admissible, a visible verdict can itself reveal the choice. A deployment must keep these signals private, establish that they are determined by the recipient's prior observations, or account for them explicitly.
 
-A future worker process could run the guest under OS limits with a single bounded request and reply. The parent would retain grants, snapshot access, reference comparison and publication. That would contain more engine failures. It would still leave the host, compiler and policy checker in the trust boundary.
+The experimental [macOS process backend](process-isolation.md) runs the validator and evaluator in a fresh restricted process for each request. Choose `--backend wasm-process` to require that boundary. The parent retains grants, snapshot access, reference comparison and publication.
 
 ## Try it
 

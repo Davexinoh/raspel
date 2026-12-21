@@ -1,6 +1,19 @@
-//! A closed, straight-line scalar Wasm backend. No external module loader.
+//! A closed, straight-line scalar Wasm backend. The host emits its own modules.
 //! Rust owns input validation, grant binding, target selection and publication.
-use super::{Program, Result, Ty, Value};
+#[cfg(target_os = "macos")]
+pub(crate) mod worker;
+#[cfg(not(target_os = "macos"))]
+pub(crate) mod worker {
+    use super::{Result, Val};
+    pub(crate) fn probe() -> Result<()> {
+        Err("wasm-process requires the macOS sandbox".into())
+    }
+    pub(super) fn exchange(_: &[u8], _: &[Val], _: &mut [Val]) -> Result<()> {
+        probe()
+    }
+}
+
+use super::{Backend, Program, Result, Ty, Value};
 use std::collections::BTreeMap;
 use wasm_encoder::{
     CodeSection, ExportKind, ExportSection, Function, FunctionSection, Instruction as I, Module,
@@ -151,7 +164,9 @@ fn lower(program: &Program) -> Result<Plan<'_>> {
         .section(&exports)
         .section(&code);
     let bytes = m.finish();
-    audit(&bytes)?;
+    if bytes.len() > MAX_BYTES {
+        return Err("Wasm byte limit exceeded".into());
+    }
     Ok(Plan { bytes, args, atoms })
 }
 
@@ -222,19 +237,20 @@ fn audit(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn compile(plan: &Plan<'_>) -> Result<(Engine, wasmi::Module)> {
+fn compile(bytes: &[u8]) -> Result<(Engine, wasmi::Module)> {
+    audit(bytes)?;
     let mut config = Config::default();
     config.consume_fuel(true);
     let engine = Engine::new(&config);
-    let module = wasmi::Module::new(&engine, &plan.bytes).map_err(|_| "Wasm validation failed")?;
+    let module = wasmi::Module::new(&engine, bytes).map_err(|_| "Wasm validation failed")?;
     if module.imports().next().is_some() {
         return Err("forbidden Wasm import".into());
     }
     Ok((engine, module))
 }
 
-fn invoke(plan: &Plan<'_>, args: &[Val], outputs: &mut [Val], fuel: u64) -> Result<()> {
-    let (engine, module) = compile(plan)?;
+fn invoke(bytes: &[u8], args: &[Val], outputs: &mut [Val], fuel: u64) -> Result<()> {
+    let (engine, module) = compile(bytes)?;
     let mut store = Store::new(&engine, ());
     store
         .set_fuel(fuel)
@@ -250,11 +266,15 @@ fn invoke(plan: &Plan<'_>, args: &[Val], outputs: &mut [Val], fuel: u64) -> Resu
         .map_err(|_| "Wasm execution failed or exhausted fuel".into())
 }
 
-pub(super) fn preflight(program: &Program) -> Result<()> {
-    compile(&lower(program)?).map(|_| ())
+pub(super) fn preflight(program: &Program, backend: Backend) -> Result<()> {
+    let plan = lower(program)?;
+    if backend == Backend::WasmProcess {
+        return worker::exchange(&plan.bytes, &[], &mut []);
+    }
+    compile(&plan.bytes).map(|_| ())
 }
 
-pub(super) fn check<'a>(program: &'a Program, regs: &[Value<'a>]) -> Result<()> {
+pub(super) fn check<'a>(program: &'a Program, regs: &[Value<'a>], backend: Backend) -> Result<()> {
     let mut plan = lower(program)?;
     let mut args = Vec::with_capacity(plan.args.len());
     for &id in &plan.args {
@@ -264,7 +284,11 @@ pub(super) fn check<'a>(program: &'a Program, regs: &[Value<'a>]) -> Result<()> 
         args.push(Val::I64(plan.atoms.encode(regs[id])?));
     }
     let mut results = vec![Val::I64(0); 2 * program.releases.len()];
-    invoke(&plan, &args, &mut results, FUEL)?;
+    if backend == Backend::WasmProcess {
+        worker::exchange(&plan.bytes, &args, &mut results)?;
+    } else {
+        invoke(&plan.bytes, &args, &mut results, FUEL)?;
+    }
     compare(program, regs, &plan.atoms, &results)
 }
 
@@ -313,12 +337,12 @@ mod tests {
         assert_eq!(plan.args, [p.inputs[1]]);
         assert_eq!(&plan.bytes[..4], b"\0asm");
         assert!(!plan.bytes.windows(13).any(|w| w == b"private-label"));
-        let (_, module) = compile(&plan).unwrap();
+        let (_, module) = compile(&plan.bytes).unwrap();
         assert_eq!(module.imports().count(), 0);
         assert_eq!(module.exports().count(), 1);
         let mut out = vec![Val::I64(0); 2];
-        assert!(invoke(&plan, &[Val::I64(0)], &mut out, 0).is_err());
-        invoke(&plan, &[Val::I64(0)], &mut out, FUEL).unwrap();
+        assert!(invoke(&plan.bytes, &[Val::I64(0)], &mut out, 0).is_err());
+        invoke(&plan.bytes, &[Val::I64(0)], &mut out, FUEL).unwrap();
         assert_eq!(out[1].i64(), Some(1));
     }
 

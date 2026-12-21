@@ -14,6 +14,8 @@ The [capability extension](capabilities.md) adds a host grant check before admis
 
 The optional [WebAssembly backend](wasm.md) adds a second evaluator. The backend is fixed for the lifetime of a directory. In Wasm mode, the host must also match every guest result against the Rust reference slots before committing.
 
+The [process isolation extension](process-isolation.md) optionally places Wasm validation and execution inside a fresh macOS worker. A failed worker exchange cannot consume an approval or publish a message.
+
 ## 1. The state and the observation boundary
 
 Let $P$ be the trusted policy, $D_P$ its domain and $x \in D_P$ one input tuple bound at initialization. A program $p$ defines a deterministic function $E_{p,q}$ for each individual observer or declared group $q$. An observation includes the presence or absence of each scheduled answer.

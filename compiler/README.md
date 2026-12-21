@@ -77,7 +77,7 @@ Run `"$c" runtime status "$d"` to confirm `committed=1`. Repeating `commit` with
 
 | Command | Behavior |
 | --- | --- |
-| `init [--backend rust\|wasm] [--require-capabilities] POLICY NEW_DIR` | Read one input per policy declaration from stdin, in order, then EOF. Validate types and assumptions. |
+| `init [--backend rust\|wasm\|wasm-process] [--require-capabilities] POLICY NEW_DIR` | Read one input per policy declaration from stdin, in order, then EOF. Validate types and assumptions. |
 | `prepare DIR ID PROGRAM` | Prove and pin the exact source for the current history. No delivery. |
 | `commit DIR ID` | Check freshness, evaluate and commit all recipients together without Z3. |
 | `run DIR ID PROGRAM` | Check and commit in one command. Existing matching approvals use the fast path. |
@@ -94,6 +94,10 @@ IDs use 1–128 ASCII letters, digits, dots, underscores or hyphens. Every commi
 Choose `runtime init --backend wasm` to require a fresh, import-free WebAssembly evaluation alongside the Rust reference evaluation for every new delivery. The runtime compares the presence and payload of every slot. A mismatch, trap or exceeded limit prevents publication. The Rust host retains all authority over grants, recipient selection and history.
 
 The backend is fixed at initialization. Existing directories and new ones without a flag use Rust. The experimental backend runs in process and accepts only compiler-generated modules. See the [checkout walkthrough and isolation limits](../docs/wasm.md#try-it).
+
+### Isolated Wasm worker
+
+On macOS, choose `runtime init --backend wasm-process` to run validation and execution inside a fresh sandboxed worker. The parent sends a bounded request only after sandbox checks pass. It requires an exact response, a successful exit and equality with Rust before publishing. Other platforms reject this mode. The macOS adapter uses a deprecated OS interface and is experimental. See [process isolation and the checkout example](../docs/process-isolation.md).
 
 ## Capability enforcement
 

@@ -14,7 +14,7 @@ PROGRAM = ROOT / "examples/session/adult.ras"
 
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--backend", choices=("rust", "wasm"), default="rust")
+    parser.add_argument("--backend", choices=("rust", "wasm", "wasm-process"), default="rust")
     backend = parser.parse_args().backend
     samples = {name: [] for name in ("run", "prepare", "commit", "read")}
 

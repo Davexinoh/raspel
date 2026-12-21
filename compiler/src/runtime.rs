@@ -17,6 +17,7 @@ const STATE: &str = "state.rruntime";
 // approvals cannot be used with a different interpretation of a program.
 const MAGIC: &str = "raspel-runtime-v2";
 const WASM: &str = "raspel-runtime-v2-wasm1";
+const PROCESS: &str = "raspel-runtime-v2-wasm-process1";
 const LEGACY: &str = "raspel-runtime-v1";
 
 struct Operation {
@@ -75,6 +76,7 @@ impl State {
         let version = match self.backend {
             Backend::Rust => MAGIC,
             Backend::Wasm => WASM,
+            Backend::WasmProcess => PROCESS,
         };
         writeln!(out, "{version}")?;
         frame(out, &self.rules)?;
@@ -105,6 +107,7 @@ impl State {
         let backend = match version {
             MAGIC | LEGACY => Backend::Rust,
             WASM => Backend::Wasm,
+            PROCESS => Backend::WasmProcess,
             _ => return Err(invalid()),
         };
         let rules = r.text()?;
@@ -344,6 +347,7 @@ fn init(policy_path: &str, dir: &Path, strict: bool, backend: Backend) -> Result
     if strict && !contract.requires_grants() {
         return Err("expected at least one capability in the runtime policy".into());
     }
+    backend.probe()?;
     let inputs = io::read_to_string(io::stdin()).map_err(|_| "expected UTF-8 input")?;
     eval::validate(&graph, &contract, &inputs)?;
     let state = State {
@@ -389,7 +393,8 @@ pub fn driver(args: &[String]) -> Result<bool> {
                         backend = Some(match name.as_str() {
                             "rust" => Backend::Rust,
                             "wasm" => Backend::Wasm,
-                            _ => return Err("expected --backend rust or wasm".into()),
+                            "wasm-process" => Backend::WasmProcess,
+                            _ => return Err("expected --backend rust, wasm or wasm-process".into()),
                         });
                         rest = tail;
                     }

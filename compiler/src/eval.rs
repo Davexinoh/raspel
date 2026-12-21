@@ -4,11 +4,14 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 mod wasm;
+#[cfg(target_os = "macos")]
+pub(crate) use wasm::worker::entry as worker_main;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Backend {
     Rust,
     Wasm,
+    WasmProcess,
 }
 
 impl Backend {
@@ -16,12 +19,19 @@ impl Backend {
         match self {
             Self::Rust => "rust",
             Self::Wasm => "wasm",
+            Self::WasmProcess => "wasm-process",
         }
+    }
+    pub fn probe(self) -> Result<()> {
+        if self == Self::WasmProcess {
+            return wasm::worker::probe();
+        }
+        Ok(())
     }
     pub fn preflight(self, program: &Program) -> Result<()> {
         match self {
             Self::Rust => Ok(()),
-            Self::Wasm => wasm::preflight(program),
+            Self::Wasm | Self::WasmProcess => wasm::preflight(program, self),
         }
     }
 }
@@ -136,9 +146,9 @@ fn execute(program: &Program, policy: &Policy, inputs: &str, backend: Backend) -
             return Err("input outside the policy domain".into());
         }
     }
-    if backend == Backend::Wasm {
+    if backend != Backend::Rust {
         // Require exact slot equality before constructing anything deliverable.
-        wasm::check(program, &regs)?;
+        wasm::check(program, &regs, backend)?;
     }
     let mut mail = Mail::new();
     for event in &program.releases {

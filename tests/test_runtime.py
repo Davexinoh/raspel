@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
@@ -293,7 +294,10 @@ class Runtime(unittest.TestCase):
     def test_wasm_adaptive_slots_match_rust_including_silence(self):
         example = ROOT / "examples/adaptive"
         for score in (0, 25, 50, 75):
-            for backend in ("wasm", "rust"):
+            backends = ["wasm", "rust"]
+            if sys.platform == "darwin":
+                backends.append("wasm-process")
+            for backend in backends:
                 self.d = self.root / f"{backend}-{score}"
                 self.call("init", "--backend", backend, example / "score.rpl",
                           self.d, data=f"{score}\n")
@@ -318,3 +322,72 @@ class Runtime(unittest.TestCase):
         program.write_text("reveal 0 to r;\n" * 64)
         self.call("run", "boundary", program)
         self.assertEqual(self.call("read", "boundary", "r"), "0\n" * 64)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS Seatbelt")
+    def test_process_grants_history_and_revocation(self):
+        examples = ROOT / "examples/capabilities"
+        self.call("init", "--backend", "wasm-process", "--require-capabilities",
+                  examples / "checkout.rpl", self.d, data="100\n20\ntrue\n")
+        coverage = examples / "coverage.ras"
+        self.call("prepare", "a", coverage, code=1)
+        self.call("prepare", "a", coverage, "--grant", "coverage")
+        self.call("commit", "a", "--grant", "coverage", env=self.offline)
+        self.assertIn("backend=wasm-process", self.call("status"))
+        self.assertEqual(self.call("read", "a", "merchant"), '"covered"\n')
+        self.call("run", "b", examples / "loyalty.ras", "--grant", "loyalty", code=1)
+        self.call("prepare", "c", coverage, "--grant", "coverage")
+        self.call("revoke", "checkout")
+        before = self.snapshot.read_bytes()
+        self.call("commit", "c", "--grant", "coverage", code=1, env=self.offline)
+        self.assertEqual(before, self.snapshot.read_bytes())
+
+    @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists(),
+                         "needs a macOS sandbox for the outer process")
+    def test_process_spawn_failure_preserves_approval(self):
+        self.call("init", "--backend", "wasm-process", WALLET, self.d, data="19\n")
+        self.call("prepare", "first", ADULT)
+        before = self.snapshot.read_bytes()
+        result = subprocess.run([
+            "/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny process-fork (with no-log))",
+            *self.cli, "commit", self.d, "first"
+        ], capture_output=True, timeout=10, env=self.offline)
+        self.assertEqual(result.returncode, 2, result)
+        self.assertIn(b"Wasm worker", result.stderr)
+        self.assertEqual(result.stdout, b"")
+        self.assertEqual(self.snapshot.read_bytes(), before)
+        self.call("read", "first", "app_a", code=2)
+        self.call("commit", "first", env=self.offline)
+        self.assertEqual(self.call("read", "first", "app_a"), "true\n")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS Seatbelt")
+    def test_process_worker_checks_confinement_and_rejects_bad_frames(self):
+        def worker(data, env=None, descriptors=()):
+            return subprocess.run([self.cli[0], "__raspel_worker_v1"], input=data, env=env or {},
+                                  pass_fds=descriptors, capture_output=True, timeout=5)
+        probe = b"RWP1" + bytes(8)
+        # Ready is emitted only after inspecting descriptors and testing
+        # that file opens and a loopback listener are denied by the sandbox.
+        with (self.root / "inherit").open("wb") as f:
+            ready = worker(probe, descriptors=(f.fileno(),))
+        self.assertEqual((ready.returncode, ready.stdout), (0, b"RDY1OK01"))
+        dirty = worker(probe, env={"PRIVATE_EXAMPLE": "must not reach a guest"})
+        self.assertEqual((dirty.returncode, dirty.stdout), (2, b""))
+        for data in [b"", probe[:-1], probe + b"x", b"BAD1" + bytes(8),
+                     b"RWP1" + bytes(6) + b"\x01\x00",
+                     b"RWP1" + (4).to_bytes(4, "little") + bytes(4) + b"oops",
+                     b"RWP1" + (131073).to_bytes(4, "little") + bytes(4) + bytes(131073)]:
+            result = worker(data)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b"RDY1", b""))
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS Seatbelt")
+    def test_process_maximum_reply_and_signed_words(self):
+        policy = self.source("wide.rpl", "input x: Int; observer r budget 0; knows r x;")
+        self.call("init", "--backend", "wasm-process", policy, self.d, data=f"{-2**63}\n")
+        source = self.source("wide.ras", "input x: Int;\n" + "reveal x to r;\n" * 64)
+        self.call("run", "wide", source)
+        self.assertEqual(self.call("read", "wide", "r"), f"{-2**63}\n" * 64)
+
+    @unittest.skipIf(sys.platform == "darwin", "only for unsupported hosts")
+    def test_process_unavailable_fails_closed(self):
+        self.call("init", "--backend", "wasm-process", WALLET, self.d, data="19\n", code=2)
+        self.assertFalse(self.d.exists())

@@ -470,7 +470,7 @@ const USAGE: &str = "usage: raspelc prove [--math-int] POLICY.rpl PROGRAM.ras
        raspelc session init [--math-int] POLICY.rpl NEW_DIR
        raspelc session step [--measure] DIR PROGRAM.ras
        raspelc session status DIR
-       raspelc runtime init [--backend rust|wasm] [--require-capabilities] POLICY.rpl NEW_DIR < INPUTS
+       raspelc runtime init [--backend rust|wasm|wasm-process] [--require-capabilities] POLICY.rpl NEW_DIR < INPUTS
        raspelc runtime run DIR ID PROGRAM.ras [--grant NAME]...
        raspelc runtime prepare DIR ID PROGRAM.ras [--grant NAME]...
        raspelc runtime commit DIR ID [--grant NAME]...
@@ -527,6 +527,10 @@ fn driver(args: &[String]) -> Result<bool> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__raspel_worker_v1")) {
+        return eval::worker_main();
+    }
     match driver(&env::args().skip(1).collect::<Vec<_>>()) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
