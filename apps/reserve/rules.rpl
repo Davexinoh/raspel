@@ -1,0 +1,16 @@
+input limit: Int;
+assume limit >= 0 && limit <= 500;
+
+let original = limit >= 180;
+let upgrade = limit >= 240;
+
+observer store budget 1;
+allow store original;
+
+observer partner budget 1;
+allow partner original;
+allow partner upgrade;
+
+coalition network store partner budget 1;
+allow network original;
+allow network upgrade;

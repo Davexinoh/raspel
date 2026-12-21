@@ -70,7 +70,7 @@ fn lex(source: &str) -> Result<Vec<Token>> {
                 {
                     i += 1
                 }
-                c if b"{}():;=<>!".contains(&c) => (),
+                c if b"{}():;,=<>!".contains(&c) => (),
                 _ => return Err(error("unexpected character")),
             }
             out.push(Token {
@@ -153,7 +153,7 @@ impl Block {
 }
 
 struct Function {
-    param: Ty,
+    params: Vec<(String, Ty)>,
     code: Vec<Inst>,
     result: Reg,
 }
@@ -323,19 +323,51 @@ impl Parser {
             }
             name if self.peek() == "(" => {
                 self.take();
-                let v = self.expr(b, 0, depth + 1)?;
+                let mut actual = Vec::new();
+                if self.peek() != ")" {
+                    loop {
+                        let at = self.pos;
+                        actual.push((at, self.expr(b, 0, depth + 1)?));
+                        if self.peek() != "," {
+                            break;
+                        }
+                        self.take();
+                    }
+                }
                 self.expect(")")?;
                 let f = self.funcs.get(name).ok_or_else(|| {
                     t.error(&format!(
                         "unknown function '{name}' (forward calls and recursion are unsupported)"
                     ))
                 })?;
-                require(&t, v.ty, f.param)?;
+                if f.params.len() != actual.len() {
+                    return Err(t.error(&format!(
+                        "'{name}' expects {} {}, found {}",
+                        f.params.len(),
+                        if f.params.len() == 1 {
+                            "argument"
+                        } else {
+                            "arguments"
+                        },
+                        actual.len()
+                    )));
+                }
                 if f.code.len() + b.code.len() > 100_000 {
                     return Err(t.error("inlining exceeds instruction limit"));
                 }
-                let mut ids = vec![v.id];
-                for inst in &f.code[1..] {
+                // The first registers in a function are its parameters. Keep
+                // actual register IDs in order, including repeated arguments.
+                let mut ids = Vec::with_capacity(f.code.len());
+                for ((position, value), (param, ty)) in actual.iter().zip(&f.params) {
+                    if value.ty != *ty {
+                        return Err(self.tokens[*position].error(&format!(
+                            "expected {ty:?}, found {:?} for '{param}' in '{name}'",
+                            value.ty
+                        )));
+                    }
+                    ids.push(value.id);
+                }
+                for inst in &f.code[f.params.len()..] {
                     let args = inst.args.iter().map(|&i| ids[i]).collect();
                     ids.push(b.emit(inst.at, inst.ty, &inst.op, args).id);
                 }
@@ -372,6 +404,19 @@ impl Parser {
             left = b.emit(op.line, Ty::Bool, &op.text, vec![left.id, right.id]);
         }
         Ok(left)
+    }
+
+    // Alias an existing register. A local name has no observation or
+    // authority of its own and cannot introduce a new host input.
+    fn binding(&mut self, block: &mut Block) -> Result<()> {
+        let name = self.name()?;
+        if block.vars.contains_key(&name.text) {
+            return Err(name.error("duplicate definition"));
+        }
+        self.expect("=")?;
+        let value = self.expr(block, 0, 0)?;
+        block.vars.insert(name.text, value);
+        Ok(())
     }
 
     fn program(mut self) -> Result<Program> {
@@ -457,23 +502,39 @@ impl Parser {
                 }
                 "fn" => {
                     self.expect("(")?;
-                    let arg = self.name()?;
-                    self.expect(":")?;
-                    let param = self.ty()?;
+                    let mut local = Block::default();
+                    let mut params = Vec::new();
+                    loop {
+                        let arg = self.name()?;
+                        if local.vars.contains_key(&arg.text) {
+                            return Err(arg.error("duplicate parameter"));
+                        }
+                        self.expect(":")?;
+                        let ty = self.ty()?;
+                        let reg = local.emit(arg.line, ty, "param", vec![]);
+                        local.vars.insert(arg.text.clone(), reg);
+                        params.push((arg.text, ty));
+                        if self.peek() != "," {
+                            break;
+                        }
+                        self.take();
+                    }
                     self.expect(")")?;
                     self.expect("->")?;
                     let ty = self.ty()?;
                     self.expect("{")?;
-                    let mut local = Block::default();
-                    let val = local.emit(arg.line, param, "param", vec![]);
-                    local.vars.insert(arg.text, val);
+                    while self.peek() == "let" {
+                        self.take();
+                        self.binding(&mut local)?;
+                        self.expect(";")?;
+                    }
                     let result = self.expr(&mut local, 0, 0)?;
                     require(&name, result.ty, ty)?;
                     self.expect("}")?;
                     self.funcs.insert(
                         name.text,
                         Function {
-                            param,
+                            params,
                             code: local.code,
                             result,
                         },
@@ -520,10 +581,41 @@ fn read(path: &str) -> Result<String> {
     fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
 }
 
+// Render source only for developer commands. The live monitor never
+// echoes lines from a submitted program or a private runtime snapshot.
+fn diagnostic(path: &str, source: &str, message: String) -> String {
+    let headline = format!("{path}:{message}");
+    let mut parts = message.splitn(3, ':');
+    let Some(line) = parts.next().and_then(|s| s.parse::<usize>().ok()) else {
+        return headline;
+    };
+    let Some(col) = parts.next().and_then(|s| s.parse::<usize>().ok()) else {
+        return headline;
+    };
+    let Some(text) = source.lines().nth(line.saturating_sub(1)) else {
+        return headline;
+    };
+    // The lexer reports ASCII byte columns. Avoid misleading carets for
+    // Unicode, long lines, or control characters in untrusted source.
+    if text.len() > 160
+        || col == 0
+        || col > text.len() + 1
+        || !text.bytes().all(|c| (32..=126).contains(&c))
+    {
+        return headline;
+    }
+    let margin = " ".repeat(line.to_string().len());
+    format!(
+        "{headline}\n {line} | {text}\n {margin} | {}^",
+        " ".repeat(col - 1)
+    )
+}
+
 const USAGE: &str = "usage: raspelc prove [--math-int] POLICY.rpl PROGRAM.ras
        raspelc build [--no-rewrite] POLICY.rpl PROGRAM.ras -o OUTPUT
        raspelc object [--no-rewrite | --specialize-known] POLICY.rpl PROGRAM.ras -o OUTPUT.o
        raspelc llvm [--no-rewrite | --specialize-known] POLICY.rpl PROGRAM.ras -o OUTPUT.ll
+       raspelc preview POLICY.rpl PROGRAM.ras ...
        raspelc session init [--math-int] POLICY.rpl NEW_DIR
        raspelc session step [--measure] DIR PROGRAM.ras
        raspelc session status DIR
@@ -539,6 +631,9 @@ const USAGE: &str = "usage: raspelc prove [--math-int] POLICY.rpl PROGRAM.ras
 
 fn driver(args: &[String]) -> Result<bool> {
     if let [cmd, rest @ ..] = args {
+        if cmd == "preview" {
+            return session::preview(rest);
+        }
         if cmd == "runtime" {
             return runtime::driver(rest);
         }
@@ -551,9 +646,10 @@ fn driver(args: &[String]) -> Result<bool> {
             println!("{USAGE}");
             return Ok(true);
         }
+        let source = read(path)?;
         println!(
             "{}",
-            compile(&read(path)?).map_err(|e| format!("{path}:{e}"))?
+            compile(&source).map_err(|e| diagnostic(path, &source, e))?
         );
         return Ok(true);
     }
@@ -584,11 +680,13 @@ fn driver(args: &[String]) -> Result<bool> {
         }
         _ => return Err(USAGE.into()),
     };
-    let step = parser(&read(src)?)
+    let source = read(src)?;
+    let step = parser(&source)
         .and_then(Parser::program)
-        .map_err(|e| format!("{src}:{e}"))?;
+        .map_err(|e| diagnostic(src, &source, e))?;
+    let rules = read(policy)?;
     let (mut program, mut contract) =
-        policy::parse(&read(policy)?).map_err(|e| format!("{policy}:{e}"))?;
+        policy::parse(&rules).map_err(|e| diagnostic(policy, &rules, e))?;
     contract
         .link(&mut program, step)
         .map_err(|e| format!("{src}:{e}"))?;

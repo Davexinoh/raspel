@@ -1,6 +1,6 @@
 # Raspel compiler
 
-[Developer alpha](../docs/alpha.md) · [Native backend](../docs/native.md) · [Symbolic disclosure](../docs/symbolic.md) · [Type and effect calculus](../docs/type-effects.md) · [Source grammar](#grammar) · [Examples](../examples/symbolic)
+[Reserve demo](../apps/reserve) · [Developer alpha](../docs/alpha.md) · [Native backend](../docs/native.md) · [Symbolic disclosure](../docs/symbolic.md) · [Type and effect calculus](../docs/type-effects.md) · [Source grammar](#grammar) · [Examples](../examples/symbolic)
 
 The Rust compiler checks what each recipient can learn from a program's outputs. A separate policy defines the inputs, legal values, recipients, permitted facts and budgets. The same `.ras` source can also run against the finite reference model.
 
@@ -222,6 +222,19 @@ The follow-up is possible after the first answer. In isolation the same request 
 
 The second program sends only `"ready"`, but its silence distinguishes scores that should stay indistinguishable. The [adaptive semantics](../docs/adaptive.md) explain why. Both simulators print only delivered records. The proof assumes the recipient can identify each expected slot, including omissions.
 
+## Preview a conversation
+
+Run a proposed sequence without supplying private inputs, creating a directory or sending any messages. From the repo root, try the [Reserve example](../apps/reserve).
+
+```sh
+cd apps/reserve
+../../compiler/target/release/raspelc preview rules.rpl store.ras partner.ras match.ras
+```
+
+The preview starts with an empty history. Each accepted program becomes part of the next proof. A rejected program leaves the prefix unchanged, so the compiler can check a safer alternative in the same invocation. Here the network goes from two possible transcripts to a proposed three. The partner's different price is blocked, then the matching price passes. The command exits 1 if any proposal was blocked, 0 if all passed and 2 on error or an inconclusive check. Input examples in counterexamples come from the solver. The view measurements use the same bounded width calculation as `session step --measure`.
+
+Preview is symbolic analysis only. Runtime grants, revocations, quotas and storage are checked separately at execution.
+
 ## Check multiple programs in one session
 
 The Rust session checker compares a proposed program with earlier programs under one fixed policy. Each command below starts a new process. Use stable Rust 1.89 or newer, a local filesystem with file locking, and Z3 as described above.
@@ -250,11 +263,12 @@ Omit `--measure` to skip the extra width searches. Omit `--math-int` at initiali
 
 ## Writing a symbolic policy
 
-Each declaration ends with a semicolon. Define names before use. Policy expressions can reference declared inputs only. The program must match their types and may use a subset of them. Keep this policy under independent review because changing a permission changes the property being proved.
+Each declaration ends with a semicolon. Define names before use. Policy expressions can use earlier inputs and policy-local bindings. A policy cannot refer to program variables or functions. The program must match their types and may use a subset of them. Keep this policy under independent review because changing a permission changes the property being proved.
 
 | Declaration | Meaning |
 | --- | --- |
 | `input x: Int;` | Declare an input to the model. |
+| `let adult = x >= 18;` | Name a fact for reuse inside the policy. This alone grants no permission. |
 | `assume x >= 0;` | Restrict legal inputs. The compiler rejects an empty domain. |
 | `observer a budget 1;` | Permit at most two distinct output histories for a fixed baseline. |
 | `knows a x >= 18;` | Treat this fact as already known. |
@@ -343,14 +357,16 @@ Status 0 means success, 1 means disclosure denial and 2 means invalid input or a
 ```text
 program    ::= declaration+
 declaration::= "input" name ":" type ";"
-             | "fn" name "(" name ":" type ")" "->" type "{" expr "}"
-             | "let" name "=" expr ";"
+             | "fn" name "(" parameter ("," parameter)* ")" "->" type "{" binding* expr "}"
+             | binding
              | "reveal" expr "to" name ["via" name] ["when" expr] ";"
              | "request" expr "by" name ["via" name] "when" expr ";"
              | "emit" expr "to" name "via" name ["when" expr] ";"
              | "stop" "when" expr ";"
+parameter  ::= name ":" type
+binding    ::= "let" name "=" expr ";"
 type       ::= "Bool" | "Int" | "Text"
-expr       ::= literal | name | name "(" expr ")" | "(" expr ")"
+expr       ::= literal | name | name "(" expr ("," expr)* ")" | "(" expr ")"
              | "!" expr | expr operator expr
              | "if" expr "{" expr "}" "else" "{" expr "}"
 operator   ::= "||" | "&&" | "==" | "!=" | "<" | ">" | "<=" | ">="
@@ -358,7 +374,22 @@ operator   ::= "||" | "&&" | "==" | "!=" | "<" | ">" | "<=" | ">="
 
 Operators above are grouped from low to high precedence as disjunction, conjunction, equality, ordering, then unary negation. Binary operators associate left. Source literals are `true`, `false`, nonnegative decimal integers within signed 64-bit range and double-quoted printable ASCII text without escapes. Use `#` for a line comment. Identifiers use ASCII letters, digits and underscores, starting with a letter or underscore.
 
-In finite mode an input name must match a view in the model. A Bool input uses `true` or `false`. Int accepts signed 64-bit decimal values with an optional leading minus. Text retains each model token verbatim. Functions are pure, single-argument, non-recursive and may call earlier functions. They do not capture top-level values. A program has at least one reveal or request, or exactly one Boolean emit as its sole release. Emit requires a datagram grant and is unavailable in the finite simulator. Potential messages have a fixed order and recipient. Their delivery may depend on earlier answers. There are no loops or arbitrary host calls in this fragment.
+In finite mode an input name must match a view in the model. A Bool input uses `true` or `false`. Int accepts signed 64-bit decimal values with an optional leading minus. Text retains each model token verbatim. Functions take one or more typed arguments, are pure and may call earlier functions. They do not recurse or capture top-level values. A body may introduce sequential local bindings before the final expression. Each binding can use parameters and previous locals. Duplicate names and trailing commas are errors. A program has at least one reveal or request, or exactly one Boolean emit as its sole release. Emit requires a datagram grant and is unavailable in the finite simulator. Potential messages have a fixed order and recipient. Their delivery may depend on earlier answers. There are no loops or arbitrary host calls in this fragment.
+
+### An expression with a name
+
+```raspel
+input limit: Int;
+
+fn quote(limit: Int, price: Int) -> Text {
+    let fits = price <= limit;
+    if fits { "within budget" } else { "over budget" }
+}
+
+reveal quote(limit, 180) to store;
+```
+
+Only the final line creates an observation. The function is type-checked once, then inlined at each call. A wrong argument such as `quote(limit, true)` gets a diagnostic pointing at `true` and naming the parameter `price`. Plain source compilation, `prove`, native compilation and `preview` show short source lines for errors with numeric locations. The runtime omits source excerpts.
 
 ## Finite implementation
 

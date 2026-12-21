@@ -217,6 +217,42 @@ fn visit(dir: &Path, proposal: Option<String>, measure: bool) -> Result<bool> {
     Ok(true)
 }
 
+/// Walk a proposed sequence without a runtime, inputs or files to clean
+/// up. Denials leave the previous prefix intact for the next alternative.
+pub(super) fn preview(args: &[String]) -> Result<bool> {
+    let [path, programs @ ..] = args else {
+        return Err(USAGE.into());
+    };
+    if programs.is_empty() {
+        return Err(USAGE.into());
+    }
+    let rules = read(path)?;
+    policy::parse(&rules).map_err(|e| super::diagnostic(path, &rules, e))?;
+    let mut retained = Vec::<String>::new();
+    let mut denied = 0;
+    for (i, file) in programs.iter().enumerate() {
+        let source = read(file)?;
+        println!("\n[{}] {file}", i + 1);
+        let proposal = Extension::link(&rules, retained.iter().map(String::as_str), Some(&source))
+            .map_err(|e| super::diagnostic(file, &source, e))?;
+        let (allowed, keep) = proposal.check(false, true, true)?;
+        if !allowed {
+            denied += 1;
+            println!("BLOCKED | continuing with prior history");
+        } else if keep {
+            retained.push(source);
+            println!("ALLOWED | changes at least one view");
+        } else {
+            println!("ALLOWED | no new distinctions");
+        }
+    }
+    println!(
+        "\nPREVIEW | {} allowed, {denied} blocked, no messages sent",
+        programs.len() - denied
+    );
+    Ok(denied == 0)
+}
+
 pub fn driver(args: &[String]) -> Result<bool> {
     match args {
         [cmd, p, d] if cmd == "init" => init(p, Path::new(d), false),

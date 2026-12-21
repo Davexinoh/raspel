@@ -1,0 +1,7 @@
+input limit: Int;
+
+fn fits(limit: Int, price: Int) -> Bool {
+    price <= limit
+}
+
+reveal fits(limit, 180) to store;

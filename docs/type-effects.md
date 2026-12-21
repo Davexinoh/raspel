@@ -74,7 +74,7 @@ On two independent Boolean inputs, `north` and `!north` induce the same partitio
 
 ### Functions
 
-A definition `fn f(x: A) -> B { e }` is checked under a fresh value environment containing only its parameter and a function environment containing earlier definitions. At a call, substitute the argument column for the parameter and evaluate the body. There is no recursion or ambient capture. The latent external effect is empty. A call can still compute a highly informative value.
+A definition such as `fn fits(limit: Int, price: Int) -> Bool { price <= limit }` starts with a fresh value environment containing its typed parameters and a function environment containing earlier definitions. Check local `let` bindings in order, extending that environment one name at a time. At a call, check arity and types, substitute the argument columns simultaneously for the parameters and evaluate the body. Arguments may share a column. Locals stay within that call. There is no recursion or ambient capture. The latent external effect is empty. A call can still compute a highly informative value.
 
 $$
 \frac{\Phi(f)=(x:A,e:B)\quad d:A\triangleright u\quad [x\mapsto(A,u)]\vdash e:B\triangleright v}
@@ -121,7 +121,7 @@ Ordinary function composition is associative, including propagation of failure. 
 
 **Lemma 1 · Expression adequacy.** For any well-typed expression and declared world, evaluation of the inferred column at that world equals concrete expression evaluation.
 
-**Proof.** The input and constant cases follow by construction. Each primitive is lifted pointwise. The induction hypothesis on the guard selects the same arm, and the selected arm agrees by induction. An inlined call renames registers and substitutes the argument register for its parameter. Induct on function declaration order and the body structure. Both arms are safe to compute eagerly because all expressions here are pure and total.
+**Proof.** The input and constant cases follow by construction. Each primitive is lifted pointwise. The induction hypothesis on the guard selects the same arm, and the selected arm agrees by induction. An inlined call renames registers and substitutes argument registers for their corresponding parameters. Induct on function declaration order and the body structure. Both arms are safe to compute eagerly because all expressions here are pure and total.
 
 **Lemma 2 · Trace adequacy.** The projection of the first j inferred effects to any observer gives exactly the ordered observations made by the source program at each world up to release j.
 

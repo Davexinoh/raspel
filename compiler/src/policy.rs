@@ -180,6 +180,7 @@ pub fn parse(source: &str) -> Result<(Program, Policy)> {
                 b.vars.insert(name.text, r);
                 policy.inputs.push(r.id);
             }
+            "let" => p.binding(&mut b)?,
             "assume" => {
                 let r = p.expr(&mut b, 0, 0)?;
                 require(&op, r.ty, Ty::Bool)?;

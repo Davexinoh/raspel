@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reserve · Raspel</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="wrap top">
+  <div class="brand"><img src="/mark.svg" alt="" width="27" height="27">Raspel <span>/</span> Reserve</div>
+  <div class="tools"><span id="status">Connecting…</span>
+    <button id="source" disabled><span aria-hidden="true">‹/›</span> View code</button>
+  </div>
+</div></header>
+<main class="wrap">
+  <div class="intro">
+    <div><h1>Private negotiation</h1>
+    <p>Let shops test an offer without handing over your spending limit.</p></div>
+    <button id="configure" class="primary" disabled>Set limit &amp; prices <span aria-hidden="true">↗</span></button>
+  </div>
+  <p role="alert" id="failure" hidden></p>
+  <div class="desk">
+    <section class="view">
+      <div class="row"><h2>What the shops can infer</h2><small id="usage">0 / 1 bit used</small></div>
+      <div id="range">$0 – $500</div>
+      <div id="count">501 possible spending limits</div>
+      <svg id="chart" role="img" viewBox="0 0 600 120" aria-label="Possible limits from $0 to $500"></svg>
+      <div class="key"><span>Still possible</span><span>Ruled out</span></div>
+    </section>
+    <section class="offers">
+      <div class="row"><h2>Test an offer</h2><small>USD</small></div>
+      <div id="offers">
+        <button data-action="store" disabled>
+          <svg viewBox="0 0 24 24"><path d="M4 11v10h16V11M2 10l3-7h14l3 7M2 10q2.5 5 5 0 2.5 5 5 0 2.5 5 5 0 2.5 5 5 0M10 21v-6h4v6"/></svg>
+          <span>Store<em>Original price</em></span><strong></strong>
+        </button>
+        <button data-action="partner" disabled>
+          <svg viewBox="0 0 24 24"><path d="M3 3h10l9 9-10 10-9-9Z"/><circle cx="8" cy="8" r="1.4"/></svg>
+          <span>Partner<em>Alternative price</em></span><strong></strong>
+        </button>
+        <button data-action="match" disabled>
+          <svg viewBox="0 0 24 24"><path d="M3 7h17l-5-5M21 17H4l5 5"/></svg>
+          <span>Partner<em>Match the store</em></span><strong></strong>
+        </button>
+      </div>
+      <p class="caption">Both shops share one bit of disclosure.</p>
+    </section>
+  </div>
+  <section class="receipt">
+    <div class="row"><h2>Disclosure log</h2><small id="attempts">No requests</small></div>
+    <div id="notice" role="status">Connecting to the local Rust runtime…</div>
+    <ol id="entries" reversed></ol>
+  </section>
+  <footer><span>Raspel developer alpha</span><span>Local demo · Synthetic inputs only</span></footer>
+</main>
+<dialog id="setup" aria-labelledby="setup-title">
+  <div class="row"><h2 id="setup-title">New negotiation</h2><button class="close" aria-label="Close">×</button></div>
+  <p>Choose a synthetic limit and two public prices. Starting over discards this demo’s history.</p>
+  <form id="settings" autocomplete="off">
+    <label>Private spending limit<input type="number" min="0" max="500" name="limit" required placeholder="0–500"></label>
+    <label>Store price<input type="number" min="1" max="500" name="first" required></label>
+    <label>Partner price<input type="number" min="1" max="500" name="second" required></label>
+    <p>Whole US dollars up to $500. The local host stores inputs in plaintext until reset or normal exit.</p>
+    <button type="submit" class="primary">Start new negotiation →</button>
+  </form>
+</dialog>
+<dialog id="code" aria-labelledby="code-title">
+  <div class="row"><h2 id="code-title">Running in Raspel</h2><button class="close" aria-label="Close">×</button></div>
+  <p>These are the exact policy and programs for this session. The runtime supplies the private input separately.</p>
+  <div id="tabs"><button data-file="rules">rules.rpl</button><button data-file="store">store.ras</button><button data-file="partner">partner.ras</button><button data-file="match">match.ras</button></div>
+  <pre id="listing"></pre>
+</dialog>
+</body>
+</html>
