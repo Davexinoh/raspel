@@ -57,7 +57,15 @@ $$
 
 In the wallet example, `age >= 18` and `age >= 21` yield exactly three possible pairs at a fixed date. A one-bit cap therefore fails. One possible witness consists of the ages 0, 18 and 21. No actual wallet data enters the analysis.
 
-**Shortcut.** The product of the cardinalities of the trace components bounds its range. Once authority has been proved, the allowed tuple gives another bound within any fixed baseline cell. The checker uses the smaller bound. Constants cost zero in this estimate, a Bool costs one and a machine Int costs 64. An unknown or unbounded cardinality receives no finite shortcut. These are sufficient upper bounds, not measurements of actual leakage.
+**Shortcut.** The checker computes two upper bounds inside each baseline cell. The first bounds the observed tuple. The second bounds the allowed facts, which determine the trace once authority has been proved. It uses the smaller result.
+
+The [structural width pass](../compiler/src/symbolic/width.rs) gives each exact typed expression one value number. Its key includes the operation, type and ordered operand numbers. Inputs include their names and constants include their literal values. Sharing a number guarantees equal values. Equal partitions alone would be insufficient.
+
+For each scope and tuple, mark its baseline values known, then walk the expression graph in dependency order. Constants and deterministic operations on already known operands become known for free. For a requested value that remains unknown, charge one bit for a Boolean or 64 bits for a machine integer and mark its value known. A remaining unbounded value gives no finite shortcut. Learning the result of a comparison never makes either operand known.
+
+**Why this is safe.** Fix a baseline value. Each requested column can be reconstructed from the tuple of paid values by induction on the graph. Thus the number of possible observation tuples is at most the product of the paid values’ cardinalities. The order here is for counting possible complete tuples only. The actual trace retains every slot in program order, and adaptive decisions still require their own prefix proofs. Each observer, coalition and capability starts with its own baseline. The bound never waives an external attempt charge.
+
+For example, six releases of the same threshold predicate have a static upper bound of one bit. A five-bit cap would otherwise need 33 symbolic copies when the permission is a full integer. If the recipient already knows that integer, any deterministic function of it adds zero bits. These are sufficient bounds, not measurements of actual leakage.
 
 **Limits.** The exact query contains $N(N-1)/2$ trace comparisons. This implementation limits that expansion to 17 copies, covering budgets up to four bits when the shortcut does not apply. Larger unresolved queries are inconclusive, never successful. This construction is related to [bounded quantitative information-flow problems](https://arxiv.org/abs/1112.4237).
 

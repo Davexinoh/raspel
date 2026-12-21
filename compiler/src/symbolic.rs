@@ -1,5 +1,6 @@
 //! Translate violations of disclosure contracts into satisfiability queries.
 //! Registers describe one execution. Only symbolic input values vary per copy.
+mod width;
 use super::{
     policy::{Policy, Scope},
     Inst, Program, Result, Ty,
@@ -247,7 +248,7 @@ impl Problem<'_> {
         Ok(split)
     }
 
-    fn verify(&self, s: &Scope) -> Result<bool> {
+    fn verify(&self, s: &Scope, values: &width::Values) -> Result<bool> {
         if s.trace.is_empty() {
             return Ok(true);
         }
@@ -304,21 +305,7 @@ impl Problem<'_> {
         }
         // Once authority holds, either the permission or the transcript
         // can give a sufficient upper bound on the number of outcomes.
-        let width = |cols: &[usize]| -> u64 {
-            cols.iter()
-                .map(|&r| {
-                    let i = &self.program.code[r];
-                    if i.op.starts_with("const ") {
-                        return 0;
-                    }
-                    match i.ty {
-                        Ty::Bool => 1,
-                        Ty::Int if !self.math_int => 64,
-                        _ => u64::MAX,
-                    }
-                })
-                .fold(0, u64::saturating_add)
-        };
+        let width = |cols: &[usize]| values.bits(self.program, &s.known, cols, self.math_int);
         // For fixed baseline, earlier columns uniquely determine each
         // validated request tag. A coalition can reconstruct its member's
         // prefix too. Remove just those positions from the static bound,
@@ -399,8 +386,9 @@ pub fn verify(program: &Program, policy: &Policy, math_int: bool, verbose: bool)
     if problem.query(1, vec![], false)?.is_none() {
         return Err("empty input domain: inconsistent assumptions".into());
     }
+    let values = width::Values::new(program);
     for scope in &policy.scopes {
-        if !problem.verify(scope)? {
+        if !problem.verify(scope, &values)? {
             return Ok(false);
         }
     }

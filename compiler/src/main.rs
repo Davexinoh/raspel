@@ -88,7 +88,7 @@ fn lex(source: &str) -> Result<Vec<Token>> {
     Ok(out)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Ty {
     Bool,
     Int,

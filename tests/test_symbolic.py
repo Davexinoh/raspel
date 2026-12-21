@@ -569,3 +569,43 @@ class Symbolic(unittest.TestCase):
                     else:
                         on = x >= lo
                         self.assertEqual(f([x, lo, hi], 2), [1, on, on, on and x > hi])
+
+    def test_structural_width_reuses_answers_and_observer_baselines(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 5; allow r x;"
+        # A naive count of six answers asks for 33 copies and exceeds
+        # the exact solver limit. Only one independent answer is needed.
+        repeat = prefix + "reveal x >= 10 to r; " * 6
+        for unbounded in (False, True):
+            result = self.invoke(rules, repeat, math=unbounded)
+            self.assertIn("releases=6 | static bound <= 1 bits", result)
+            known = self.invoke(rules + "knows r x;", prefix + "reveal x to r;", math=unbounded)
+            self.assertIn("static bound <= 0 bits", known)
+        # A coarser fact never makes the underlying integer known.
+        self.assertIn("INCONCLUSIVE", self.invoke(
+            rules + "knows r x >= 10;", prefix + "reveal x to r;", 2))
+        out = self.root / "repeat-native"
+        self.invoke(rules, repeat, output=out)
+        self.assertEqual(subprocess.check_output([out], input="10\n", text=True), "r\ttrue\n" * 6)
+
+    def test_structural_width_keeps_scopes_and_attempts_separate(self):
+        prefix = "input x: Int; input y: Int; "
+        rules = prefix + ("observer r budget 0; knows r x; allow r x; "
+                          "observer b budget 1; allow b y; "
+                          "coalition pool r b budget 1; allow pool y;")
+        source = prefix + "reveal x to r; " + "reveal y >= 1 to b; " * 6
+        result = self.invoke(rules, source)
+        self.assertIn("PASS r | releases=1 | static bound <= 0 bits", result)
+        self.assertIn("PASS pool | releases=7 | static bound <= 1 bits", result)
+        self.assertIn("DENY b | budget", self.invoke(rules, source + "reveal y >= 2 to b;", 1))
+        # Grants never inherit their recipient's baseline.
+        grant = prefix + "observer r budget 0; knows r x; capability c to r budget 0; allow c x;"
+        self.assertIn("DENY c | budget", self.invoke(grant, prefix + "reveal x to r via c;", 1))
+
+    def test_structural_width_does_not_relax_request_or_preserve_checks(self):
+        prefix = "input x: Bool; "
+        rules = prefix + "observer r budget 5; allow r x;"
+        src = prefix + "request x by r when x; " + "reveal x to r; " * 6
+        self.assertIn("DENY r | strategy", self.invoke(rules, src, 1))
+        self.assertIn("DENY r | preserve", self.invoke(
+            rules + "preserve r x;", prefix + "reveal x to r; " * 6, 1))
