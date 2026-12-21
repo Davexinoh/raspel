@@ -1009,6 +1009,64 @@ class Symbolic(unittest.TestCase):
                 self.assertEqual(f([x, y], 5, alias=True), [1, 1, 1, a, 1, a, a, 0, 1, b])
             f([-1, 8], 5, code=2, alias=True)
 
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_threshold_loops_reuse_values_and_preserve_boundaries(self):
+        prefix = "input x: Int; input y: Int; input b: Bool; "
+        policy = prefix + ("assume x <= y; observer r budget 129; "
+                           "allow r x; allow r y; allow r b;")
+        top = (1 << 63) - 1
+        src = prefix + "let v = if b { x } else { y }; reveal b to r; "
+        src += "".join(f"reveal v >= {i} to r; " for i in range(65))
+        # Reuse a comparison from the loop as a guard and repeat an
+        # identical slot enough times to require the separate store loop.
+        src += "reveal x to r when v >= 13; " + "reveal b to r; " * 512
+        src += "".join(f"reveal y < {i} to r; " for i in range(top - 63, top + 1))
+        src += "reveal !(v >= 13) to r; reveal y < 9223372036854775807 to r;"
+        for opt in (False, True):
+            ir, _ = self.native_artifact(policy, src, f"sweep{opt}.ll", mode="llvm", rewrite=opt)
+            text = ir.read_text()
+            self.assertEqual(text.count("!llvm.loop !"), 2)
+            self.assertIn("fill67:", text)
+            kernel, _ = self.kernel(policy, src, f"sweep{opt}", opt)
+            for x, y in [(-(1 << 63), 0), (0, 12), (13, 64), (63, top - 63),
+                         (64, top - 1), (top, top)]:
+                for b in (0, 1):
+                    v = x if b else y
+                    expected = [1, b] + [w for i in range(65) for w in (1, v >= i)]
+                    expected += [v >= 13, x if v >= 13 else 0] + [1, b] * 512
+                    expected += [w for i in range(top - 63, top + 1) for w in (1, y < i)]
+                    expected += [1, v < 13, 1, y < top]
+                    self.assertEqual(kernel([x, y, b], 645, alias=True, offset=3), expected)
+            kernel([3, 2, 0], 645, code=2, alias=True)
+            kernel([1, 2, 2], 645, code=2)
+            kernel([1, 2, 1], 645, code=2, capacity=1289)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_identical_store_run_stops_before_a_threshold_loop(self):
+        prefix = "input x: Int; "
+        rules = prefix + "observer r budget 64; allow r x;"
+        # The last repeated slot has the same typed value as the first
+        # comparison. Its store must not consume part of the following loop.
+        src = prefix + "reveal x > 1 to r; " * 48
+        src += "".join(f"reveal x > {i} to r; " for i in range(1, 65))
+        src += "".join(f"reveal x <= {i} to r; " for i in range(1, 97))
+        f, _ = self.kernel(rules, src, "adjacent", rewrite=False)
+        for x in (0, 1, 2, 32, 33, 64, 96, 97):
+            expected = [1, x > 1] * 48
+            expected += [v for i in range(1, 65) for v in (1, x > i)]
+            expected += [v for i in range(1, 97) for v in (1, x <= i)]
+            self.assertEqual(f([x], 208, alias=True), expected)
+
+    def test_native_threshold_loops_stop_at_changes_in_semantics(self):
+        prefix = "input x: Int; input y: Int; input b: Bool; "
+        rules = prefix + "observer r budget 129; allow r x; allow r y; allow r b;"
+        parts = [f"reveal x > {i} to r; " for i in range(64)]
+        for n, middle in enumerate(("x > 33 to r", "x >= 32 to r", "y > 32 to r",
+                                    "x > 32 to r when b", "x > y to r")):
+            src = prefix + "".join(parts[:32] + [f"reveal {middle}; "] + parts[33:])
+            ir, _ = self.native_artifact(rules, src, f"break{n}.ll", mode="llvm", rewrite=False)
+            self.assertNotIn("!llvm.loop", ir.read_text())
+
     def test_native_search_reaches_late_thresholds_in_either_policy_order(self):
         example = ROOT / "examples/native"
         policy = (example / "bands.rpl").read_text()

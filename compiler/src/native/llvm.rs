@@ -1,5 +1,7 @@
 //! Scalar object ABI. Only compiler-generated names and canonical integers
 //! enter LLVM IR. The caller owns typed, readable/writable i64 buffers.
+mod thresholds;
+
 use super::plan::{Plan, Slot};
 use crate::{policy::Policy, Program, Result, Ty};
 use std::fmt::Write;
@@ -54,7 +56,8 @@ pub(super) fn generate(program: &Program, policy: &Policy, plan: &Plan) -> Resul
     // Eliminate exact duplicates only within the already approved live
     // slice. Do not let a policy-only expression become an output root.
     let numbers = program.value_numbers(|id| plan.live[id]);
-    let schedule = schedule(program, policy, plan, &numbers);
+    let runs = thresholds::find(program, &numbers, &plan.slots);
+    let schedule = schedule(program, policy, plan, &numbers, &runs);
     emit(&mut ir, program, &numbers, &schedule[0])?;
     for (i, &root) in policy.assumptions.iter().enumerate() {
         let r = numbers[root];
@@ -74,8 +77,9 @@ bad:
 publish:"
     )
     .unwrap();
-    // Only adjacent slots with identical final words can share a store
-    // pattern. Presence and the obligation to mask are part of the key.
+    // Outside threshold loops, only adjacent slots with identical final
+    // words can share a store pattern. Stop before the next loop even
+    // if its first comparison is identical to the preceding slot.
     let key = |slot: &Slot| {
         (
             slot.tag.map(|r| numbers[r]),
@@ -84,10 +88,20 @@ publish:"
         )
     };
     let mut index = 0;
-    for run in plan.slots.chunk_by(|a, b| key(a) == key(b)) {
-        let (tag, value, remask) = key(&run[0]);
+    let mut pending = runs.iter().peekable();
+    while index < plan.slots.len() {
         emit(&mut ir, program, &numbers, &schedule[index + 1])?;
-        let end = index + run.len();
+        if let Some(run) = pending.next_if(|run| run.start == index) {
+            run.emit(&mut ir);
+            index = run.end;
+            continue;
+        }
+        let (tag, value, remask) = key(&plan.slots[index]);
+        let mut end = index + 1;
+        let limit = pending.peek().map_or(plan.slots.len(), |run| run.start);
+        while end < limit && key(&plan.slots[end]) == (tag, value, remask) {
+            end += 1;
+        }
         debug_assert!(schedule[index + 2..end + 1].iter().all(Vec::is_empty));
         let (presence, payload) = match tag {
             None => ("1".into(), format!("%r{value}")),
@@ -107,6 +121,7 @@ publish:"
         index = end;
     }
     ir.push_str("  ret i32 0\n}\n");
+    thresholds::metadata(&mut ir, &runs);
     Ok(ir)
 }
 
@@ -192,15 +207,32 @@ fn store_run(ir: &mut String, start: usize, end: usize, presence: &str, payload:
 // Stage zero must complete before publishing anything. Later stages compute
 // values just before the first slot that needs them. Reverse SSA order
 // propagates the earliest deadline to every dependency in one pass.
-fn schedule(program: &Program, policy: &Policy, plan: &Plan, numbers: &[usize]) -> Vec<Vec<usize>> {
+fn schedule(
+    program: &Program,
+    policy: &Policy,
+    plan: &Plan,
+    numbers: &[usize],
+    runs: &[thresholds::Run],
+) -> Vec<Vec<usize>> {
     let mut first = vec![usize::MAX; program.code.len()];
     for &root in &policy.assumptions {
         first[numbers[root]] = 0;
     }
-    for (i, slot) in plan.slots.iter().enumerate() {
-        for root in slot.tag.into_iter().chain([slot.value]) {
-            let r = numbers[root];
-            first[r] = first[r].min(i + 1);
+    // The loop needs only its source. Reused comparisons and constants
+    // are still scheduled wherever other consumers first need them.
+    let mut pending = runs.iter().peekable();
+    let mut i = 0;
+    while i < plan.slots.len() {
+        if let Some(run) = pending.next_if(|run| run.start == i) {
+            first[run.source] = first[run.source].min(i + 1);
+            i = run.end;
+        } else {
+            let slot = plan.slots[i];
+            for root in slot.tag.into_iter().chain([slot.value]) {
+                let r = numbers[root];
+                first[r] = first[r].min(i + 1);
+            }
+            i += 1;
         }
     }
     for (id, inst) in program.code.iter().enumerate().rev() {
@@ -211,13 +243,27 @@ fn schedule(program: &Program, policy: &Policy, plan: &Plan, numbers: &[usize]) 
     }
     let mut stages = vec![Vec::new(); plan.slots.len() + 1];
     for (id, stage) in first.into_iter().enumerate() {
-        debug_assert_eq!(stage != usize::MAX, plan.live[id] && numbers[id] == id);
+        if stage != usize::MAX {
+            debug_assert!(plan.live[id] && numbers[id] == id);
+        } else {
+            debug_assert!(!runs.is_empty() || !plan.live[id] || numbers[id] != id);
+        }
         // Load all inputs before any stores, even for overlapping buffers.
         if stage != usize::MAX && !program.code[id].op.starts_with("input ") {
             stages[stage].push(id);
         }
     }
     stages
+}
+
+fn signed_predicate(op: &str) -> Option<&'static str> {
+    match op {
+        "<" => Some("slt"),
+        ">" => Some("sgt"),
+        "<=" => Some("sle"),
+        ">=" => Some("sge"),
+        _ => None,
+    }
 }
 
 fn emit(ir: &mut String, program: &Program, numbers: &[usize], stage: &[usize]) -> Result<()> {
@@ -254,11 +300,7 @@ fn emit(ir: &mut String, program: &Program, numbers: &[usize], stage: &[usize]) 
                 let pred = match op {
                     "==" => "eq",
                     "!=" => "ne",
-                    "<" => "slt",
-                    ">" => "sgt",
-                    "<=" => "sle",
-                    ">=" => "sge",
-                    _ => return Err("unsupported LLVM operation".into()),
+                    _ => signed_predicate(op).ok_or("unsupported LLVM operation")?,
                 };
                 writeln!(
                     ir,

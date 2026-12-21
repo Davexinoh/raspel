@@ -110,6 +110,14 @@ For a run of at least 48 consecutive slots with the same presence, payload and m
 
 At 512 identical slots or more, the emitter uses a counted loop for the complete blocks of 16 slots. For a run starting at slot $s$ of length $n$, iteration $i$ writes slots $s+16i$ through $s+16i+15$. After $\lfloor n/16 \rfloor$ iterations, straight-line stores write the remaining $n \bmod 16$ pairs. All bounds and addresses come from the fixed output layout. Changing a secret input can change a pair’s contents but cannot change the number of iterations.
 
+### Consecutive thresholds
+
+A run of 64 or more unconditional comparisons can use a separate loop. Each comparison must use the same typed value on the left, the same signed ordering operator and a literal on the right. The literals must increase by exactly one at every step. The scan stops at the largest signed integer, so a wrap cannot extend a run. A different guard, source, operator or step ends the run.
+
+Let $s$ be the first slot and $a$ its literal. For each complete block of 32, iteration $i$ and position $0 \le j < 32$ write the presence word 1 and the result of comparing the source with $a+32i+j$ at slot $s+32i+j$. These are precisely the original literals and positions. The loop count depends only on the program. The ordinary emitter handles any remaining slots. Other consumers of a comparison, such as a later guard, still receive its original value.
+
+Only the final, checked expressions participate. For example, the 64-output variant of `bands` first needs a proof that removes its routing expressions. An already direct sequence qualifies even with `--no-rewrite`. The block size and LLVM loop hints are tuning choices based on ARM64 measurements.
+
 All required input loads and every domain check precede the first output write. This preserves the original input values even if the caller reuses the same buffer for inputs and outputs. The later stages contain only total scalar operations on validated inputs. Nothing in this scheduling rule authorizes external delivery.
 
 ## 5. Scalar ABI and trust boundary
