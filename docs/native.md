@@ -128,7 +128,7 @@ The scanner groups consecutive comparisons of one typed value with literal bound
 
 For a candidate width $w$, write $a_k$ for the literal at relative slot $k$. The scanner computes $d = a_w-a_0$ with checked signed subtraction. It verifies $a_{k+w}-a_k=d$ for every corresponding pair in the run, rejecting a difference that overflows. By induction, lane $j$ at iteration $i$ compares the source with $a_j+id$ at relative slot $iw+j$. For an unconditional release the loop writes presence 1 and the original comparison result. LLVM accumulates the offset using unflagged additions modulo $2^{64}$. The verified mathematical identity ensures that every final sum represents the original signed literal.
 
-**Guarded thresholds.** A run must have the same presence expression throughout, after exact value numbering. A change of guard or a switch between optional and unconditional slots ends the run. The compiler recognizes an existing mask only when its condition matches the slot tag and its absent arm is constant false. A replacement proved equal only on present worlds still requires masking. In either case, for a canonical Boolean guard $g$ and comparison $p$ the slot contains $(g, g \land p)$. An absent result always has a zero payload, even when the comparison is true.
+**Guarded thresholds.** A run must have the same presence expression throughout, after exact value numbering. A change of guard or a switch between optional and unconditional slots ends the run. The compiler recognizes an existing mask only when its condition matches the slot tag and its absent arm is constant false. A direct comparison proved equal only on present worlds still requires masking. If the proof covers every legal world, the comparison is already false on absent worlds and applying the mask again preserves it. Both forms can share a loop with the original masked tests, even if the planner reached its query limit partway through the run. In every case, for a canonical Boolean guard $g$ and comparison $p$ the slot contains $(g, g \land p)$. An absent result always has a zero payload, even when the comparison is true.
 
 The scheduler computes the source and guard before the loop. Each lane selects the guard word when its comparison succeeds and zero otherwise. The generated LLVM loop has no branch on the guard. This describes the emitted IR and makes no guarantee about machine-level timing.
 
@@ -169,21 +169,28 @@ The [bands program](../examples/native/bands.ras) computes sixteen distinct thre
 
 By default the `fanout` workload repeats the clearance decision 128 times under the same policy. Each implementation writes 256 words (2 KiB) per call. The driver checks every presence and payload word before timing. Run `python3 benchmarks/native.py --kernel fanout` to isolate output throughput. The reported nanoseconds cover the entire 128-slot call.
 
-To vary the number of outputs, use `--slots` with a single kernel. The `bands` driver accepts 1 through 1,024 different thresholds. For $n$ thresholds its policy covers $n+1$ possible patterns. The `fanout` driver accepts 1 through 8,192 copies of the same answer. The driver checks every slot for all six implementations.
+To vary the number of outputs, use `--slots` with a single kernel. The `bands` driver accepts 1 through 1,024 different thresholds. For $n$ unconditional thresholds its policy covers $n+1$ possible patterns. The `fanout` driver accepts 1 through 8,192 copies of the same answer. The driver checks every slot for all six implementations.
 
 For `--kernel bands`, `--stride d` sets the base spacing. With `--period p`, the threshold at zero-based index $i$ is $(i+1)d + (i \bmod p)$. Both parameters default to one. For example, stride 5 and period 2 produce 5, 11, 15, 21 and 25. The gaps alternate between 6 and 4. A period of 3 produces 5, 11, 17, 20 and 26. Use `--descending` to reverse the complete sequence.
 
 The driver requires $1 \le p \le \min(n,d)$, which makes the sequence strictly increasing, and checks that the largest cut fits a signed 64-bit integer. For wider spacing the driver exercises every threshold and its predecessor. It counts passed cuts independently by dividing the reading by the stride and testing the remainder against the offset of the current cut. The JSON records the slot count, stride, period, direction and passes per sample.
 
-Use `--tables` with `--kernel bands` to include four more baselines. The direct and routed C and Rust kernels then run both with their original threshold formulas and with precomputed arrays. This matters for periods such as 17, where evaluating a remainder in the hot loop can dominate the comparison. A compiler can also optimize a formula or a table away. Measure both versions and include the faster one when comparing languages.
+With `--guarded`, the program directly compares the reading with each cut and releases every result only when `reading >= pivot`. The policy permits the reading and pivot and budgets for at most $n+2$ patterns, including absence. The driver checks both words of every slot, including the zero payload when a true comparison is hidden. It also tests each cut and its predecessor with the guard enabled. Only direct baselines apply because the guard now decides presence. Their outputs differ from the unconditional workload.
+
+Use `--tables` with `--kernel bands` to include four more baselines for unconditional releases or two for guarded releases. Each applicable C and Rust kernel then runs both with its original threshold formula and with precomputed arrays. This matters for periods such as 17, where evaluating a remainder in the hot loop can dominate the comparison. A compiler can also optimize a formula or a table away. Measure both versions and include the faster one when comparing languages.
 
 Each array stores the thresholds in output order using the narrowest unsigned 8, 16, 32 or 64-bit element type that fits the largest value. The harness generates these arrays alongside the Raspel source before starting the compiler timers. The compiler still reads and emits the constants during the timed build. The JSON identifies the additional variants as `table-direct` and `table-routed` and records `table_bits` on each build. The same independent driver checks every variant before timing.
+
+Use `--translated` to add one direct block loop per language. Each C and Rust loop computes a block of comparisons by shifting the first block's thresholds. If the period divides 32, the block width is 32. Otherwise it is the smallest multiple of the period at least eight. The width is capped at the slot count and recorded as `block_width`. These baselines know the period up front. The Raspel compiler infers translations from the verified program and can choose a different strategy.
+
+For a full block starting at offset $b$, the cut in lane $k$ is the first block's cut in lane $k$ plus $bd$ in ascending order and minus $bd$ in descending order. Each nonzero $b$ is divisible by the period, so the periodic offsets match. Each kernel evaluates the remaining tail with the original formula. Include both `--tables` and `--translated` to compare against the fastest of the tested implementations.
 
 ```sh
 python3 benchmarks/native.py --kernel bands --slots 64 --json "$d/bands64.json"
 python3 benchmarks/native.py --kernel bands --slots 256 --stride 5 --descending --passes 96 --json "$d/descending.json"
 python3 benchmarks/native.py --kernel bands --slots 1024 --stride 5 --period 2 --passes 24 --json "$d/alternating.json"
 python3 benchmarks/native.py --kernel bands --slots 1024 --stride 20 --period 17 --tables --passes 24 --json "$d/tables.json"
+python3 benchmarks/native.py --kernel bands --slots 1024 --stride 41 --period 17 --guarded --tables --translated --passes 24 --json "$d/guarded.json"
 python3 benchmarks/native.py --kernel fanout --slots 4096 --passes 8 --json "$d/fanout4096.json"
 ```
 

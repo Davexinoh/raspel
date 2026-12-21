@@ -31,7 +31,30 @@ pub unsafe extern "C" fn raspel_eval(input: *const i64, n: u64, out: *mut i64, w
     }
     #[cfg(routed)]
     let pivot = *input.add(1);
-    for i in 0..SLOTS {
+    let present = !cfg!(guarded) || reading >= *input.add(1);
+    #[cfg(translated)]
+    const BLOCK: usize = include!("width.rs");
+    #[cfg(translated)]
+    let tail = SLOTS / BLOCK * BLOCK;
+    #[cfg(not(translated))]
+    let tail = 0;
+    // Every full block repeats the first block with one common shift.
+    #[cfg(translated)]
+    for base in (0..tail).step_by(BLOCK) {
+        let shift = base as i64 * STRIDE;
+        for k in 0..BLOCK {
+            let j = if cfg!(descending) { SLOTS - 1 - k } else { k };
+            let first = (j as i64 + 1) * STRIDE + (j % PERIOD) as i64;
+            let cut = if cfg!(descending) {
+                first - shift
+            } else {
+                first + shift
+            };
+            *out.add(2 * (base + k)) = i64::from(present);
+            *out.add(2 * (base + k) + 1) = i64::from(present & (reading >= cut));
+        }
+    }
+    for i in tail..SLOTS {
         #[cfg(table)]
         let cut = CUTS[i] as i64;
         #[cfg(not(table))]
@@ -47,8 +70,8 @@ pub unsafe extern "C" fn raspel_eval(input: *const i64, n: u64, out: *mut i64, w
         };
         #[cfg(not(routed))]
         let above = reading >= cut;
-        *out.add(2 * i) = 1;
-        *out.add(2 * i + 1) = i64::from(above);
+        *out.add(2 * i) = i64::from(present);
+        *out.add(2 * i + 1) = i64::from(present & above);
     }
     0
 }

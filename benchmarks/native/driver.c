@@ -46,7 +46,12 @@ static int correct(const int64_t *in) {
     int64_t buffer[WORDS + 2];
     int64_t *out = buffer + 1;
     for (int j = 0; j < WORDS + 2; ++j) buffer[j] = -1;
-    if (raspel_eval(in, 3, out, WORDS) != 0 || out[0] != 1) return 0;
+#ifdef GUARDED
+    const int present = in[0] >= in[1];
+#else
+    const int present = 1;
+#endif
+    if (raspel_eval(in, 3, out, WORDS) != 0 || out[0] != present) return 0;
     if (buffer[0] != -1 || buffer[WORDS + 1] != -1) return 0;
 #if defined(BANDS)
     // Each cut lies in its own stride interval. The quotient counts
@@ -59,7 +64,7 @@ static int correct(const int64_t *in) {
 #else
         const int index = i;
 #endif
-        if (out[2*index] != 1 || out[2*index + 1] != (passed > i)) return 0;
+        if (out[2*index] != present || out[2*index + 1] != (present && passed > i)) return 0;
     }
     return 1;
 #elif defined(TEMPERATURE)
@@ -95,6 +100,17 @@ int main(void) {
         const int64_t offset = band ? (band - 1) % PERIOD : 0;
         rows[i][0] = band * STRIDE + offset - (i % 2);
         rows[i][1] = (rows[i][1] % (SLOTS + 1)) * STRIDE;
+#endif
+#ifdef GUARDED
+        // Test both sides of every cut while present, then exercise
+        // absent true comparisons to catch any unmasked payloads.
+        if (i >= 2 && i < 2 + 3 * SLOTS) {
+            const int j = (i - 2) / 3;
+            const int phase = (i - 2) % 3;
+            const int64_t cut = (j + 1) * STRIDE + j % PERIOD;
+            rows[i][0] = cut - (phase == 0);
+            rows[i][1] = phase == 2 ? INT64_MAX : rows[i][0];
+        }
 #endif
         const int64_t pad = rows[i][2] % 8;
         rows[i][2] = rows[i][0] > INT64_MAX - pad ? INT64_MAX : rows[i][0] + pad;

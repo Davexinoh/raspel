@@ -1483,6 +1483,31 @@ class Symbolic(unittest.TestCase):
         self.assertIn("@cuts512 = private unnamed_addr constant [128 x i16]", ir.read_text())
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_guarded_loop_spans_exact_and_conditional_rewrite_boundaries(self):
+        prefix = "input x: Int; input b: Bool; "
+        cuts = [41 * (i + 1) + i % 17 for i in range(128)]
+        permissions = "".join(f"allow r x >= {k}; " for k in cuts)
+        src = prefix + "".join(f"reveal x >= {k} to r when b; " for k in cuts)
+        for exact in (False, True):
+            # With the assumption, each direct test is already false on
+            # absent worlds. Without it, every substitution needs a mask.
+            assumption = "assume b || x < 0; " if exact else ""
+            rules = prefix + assumption + "observer r budget 8; " + permissions + "allow r b;"
+            ir, log = self.native_artifact(rules, src, f"proof{exact}.ll", mode="llvm")
+            self.assertIn("queries=64 rewrites=32", log)
+            self.assertIn("bands0:", ir.read_text())
+            self.assertEqual(ir.read_text().count("!llvm.loop !"), 1)
+            f, _ = self.kernel(rules, src, f"proof{exact}")
+            for k in cuts + [-1, 0, (1 << 63) - 1]:
+                for x in (k - 1, k):
+                    self.assertEqual(f([x, 1], 128, alias=True),
+                                     [w for cut in cuts for w in (1, x >= cut)])
+                    if exact and x >= 0:
+                        f([x, 0], 128, code=2, alias=True)
+                    else:
+                        self.assertEqual(f([x, 0], 128, alias=True), [0] * 256)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_guarded_threshold_loops_preserve_tags_and_zero_absent_words(self):
         prefix = "input x: Int; input y: Int; input b: Bool; "
         policy = prefix + "assume x <= y; observer r budget 129; allow r x; allow r y; allow r b;"

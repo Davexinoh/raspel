@@ -22,7 +22,30 @@ int32_t raspel_eval(const int64_t *in, uint64_t n, int64_t *out, uint64_t words)
     const int64_t pivot = in[1];
     const int upper = reading >= pivot;
 #endif
-    for (int i = 0; i < SLOTS; ++i) {
+#ifdef GUARDED
+    const int present = reading >= in[1];
+#else
+    const int present = 1;
+#endif
+    int base = 0;
+#ifdef BLOCK
+    // BLOCK is a multiple of PERIOD whenever there is a second
+    // block. Shift the first block by base * STRIDE in either direction.
+    for (; base + BLOCK <= SLOTS; base += BLOCK) {
+        const int64_t shift = base * STRIDE;
+        for (int k = 0; k < BLOCK; ++k) {
+#ifdef DESCENDING
+            const int j = SLOTS - 1 - k;
+            const int64_t cut = (j + 1) * STRIDE + j % PERIOD - shift;
+#else
+            const int64_t cut = (k + 1) * STRIDE + k % PERIOD + shift;
+#endif
+            out[2*(base+k)] = present;
+            out[2*(base+k) + 1] = present & (reading >= cut);
+        }
+    }
+#endif
+    for (int i = base; i < SLOTS; ++i) {
 #ifdef TABLE
         const int64_t cut = (int64_t)CUTS[i];
 #else
@@ -39,8 +62,8 @@ int32_t raspel_eval(const int64_t *in, uint64_t n, int64_t *out, uint64_t words)
 #else
         const int above = reading >= cut;
 #endif
-        out[2*i] = 1;
-        out[2*i + 1] = above;
+        out[2*i] = present;
+        out[2*i + 1] = present & above;
     }
     return 0;
 }

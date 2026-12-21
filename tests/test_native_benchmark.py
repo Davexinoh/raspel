@@ -1,10 +1,13 @@
 """Input generation and bounds for the cross-language native benchmark."""
+from contextlib import redirect_stdout
 from pathlib import Path
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 
 
@@ -66,9 +69,51 @@ class BandInputs(unittest.TestCase):
             for path in ("cuts.h", "cuts.rs"):
                 self.assertIn("256, 204, 155, 103, 51", (root / path).read_text())
 
-    def test_table_baselines_are_specific_to_bands(self):
-        for args in ([], ["--kernel", "fanout"]):
-            result = subprocess.run([sys.executable, str(SCRIPT), "--tables", *args],
-                                    capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 2)
-            self.assertIn("--tables requires --kernel bands", result.stderr)
+    def test_guarded_bands_charge_one_absence_and_keep_cut_order(self):
+        prepare = runpy.run_path(str(SCRIPT))["prepare"]
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for n, budget in ((1, 2), (14, 4), (15, 5), (16, 5), (1024, 11)):
+                prepare(root, "bands", n, descending=True, guarded=True)
+                self.assertIn(f"budget {budget};", (root / "bands.rpl").read_text())
+                source = (root / "bands.ras").read_text()
+                self.assertIn("let active = reading >= pivot;", source)
+                self.assertEqual(re.findall(r"reading >= (\d+) to panel when active;", source),
+                                 [str(k) for k in range(n, 0, -1)])
+
+    def test_translation_width_repeats_offsets_without_overrunning_slots(self):
+        width = runpy.run_path(str(SCRIPT))["block_width"]
+        for n in (1, 7, 16, 31, 32, 65, 129, 1024):
+            for period in range(1, n + 1):
+                w = width(n, period)
+                self.assertTrue(0 < w <= n)
+                if w < n:
+                    self.assertEqual(w % period, 0)
+        self.assertEqual(width(1024, 17), 17)
+        self.assertEqual(width(1024, 3), 9)
+        self.assertEqual(width(1024, 2), 32)
+
+    @unittest.skipUnless(shutil.which("rustc") and shutil.which("clang"), "requires rustc and clang")
+    def test_translated_and_table_kernels_pass_the_shared_driver(self):
+        bench = runpy.run_path(str(SCRIPT))
+        # Leave a scalar tail and put the largest threshold near INT64_MAX.
+        n = 129
+        for guarded, descending in ((True, True), (False, False)):
+            args = SimpleNamespace(guarded=guarded, descending=descending, tables=True,
+                                   passes=1, samples=1, builds=1, period=17,
+                                   stride=((1 << 63) - 1 - 16) // n)
+            names = [f"{lang}/{mode}" for lang in ("rust", "c")
+                     for mode in ("translated", "table-direct")]
+            with redirect_stdout(None):
+                result = bench["measure"](args, names, "bands", n)
+            for lang in ("rust", "c"):
+                self.assertEqual(result[f"{lang}/translated"]["compile"][0]["block_width"], 17)
+                self.assertEqual(result[f"{lang}/table-direct"]["compile"][0]["table_bits"], 64)
+
+    def test_band_options_are_specific_to_bands(self):
+        for option in ("--tables", "--guarded", "--translated"):
+            for args in ([], ["--kernel", "fanout"]):
+                result = subprocess.run([sys.executable, str(SCRIPT), option, *args],
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"{option} requires --kernel bands", result.stderr)

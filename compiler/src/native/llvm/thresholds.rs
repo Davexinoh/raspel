@@ -33,19 +33,21 @@ fn threshold(program: &Program, numbers: &[usize], slot: Slot) -> Option<(Key, i
     let guard = slot.tag.map(|r| numbers[r]);
     let mut inst = &program.code[slot.value];
     match (guard, slot.remask) {
-        (Some(tag), false) => {
-            // Original payloads already include their own select.
+        (Some(tag), false) if inst.op == "select" => {
+            // Peel only a mask with this exact guard and zero padding.
             let [g, value, pad] = *inst.args.as_slice() else {
                 return None;
             };
-            if inst.op != "select" || numbers[g] != tag || program.code[pad].op != "const false" {
+            if numbers[g] != tag || program.code[pad].op != "const false" {
                 return None;
             }
             inst = &program.code[value];
         }
         (None, true) => return None,
-        // A proved replacement may be equal only when the slot is present.
-        (Some(_), true) | (None, false) => {}
+        // A direct replacement can be proved equal on present worlds
+        // or on all legal worlds. Mask both in the loop. In the latter
+        // case the comparison is already false whenever the tag is zero.
+        (Some(_), _) | (None, false) => {}
     }
     let (op, [a, b]) = inst.ordered_operands()?;
     let (source, literal, pred) = if program.code[b].op.starts_with("const ") {
