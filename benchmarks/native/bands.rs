@@ -6,13 +6,16 @@ const SLOTS: usize = include!("slots.rs");
 const SLOTS: usize = 16;
 #[cfg(custom_stride)]
 const STRIDE: i64 = include!("stride.rs");
-#[cfg(not(custom_stride))]
+#[cfg(not(any(custom_stride, table)))]
 const STRIDE: i64 = 1;
 
 #[cfg(custom_stride)]
 const PERIOD: usize = include!("period.rs");
-#[cfg(not(custom_stride))]
+#[cfg(not(any(custom_stride, table)))]
 const PERIOD: usize = 1;
+
+#[cfg(table)]
+include!("cuts.rs");
 
 /// # Safety
 /// For matching non-null shapes the caller supplies three readable and
@@ -29,11 +32,13 @@ pub unsafe extern "C" fn raspel_eval(input: *const i64, n: u64, out: *mut i64, w
     #[cfg(routed)]
     let pivot = *input.add(1);
     for i in 0..SLOTS {
-        #[cfg(descending)]
-        let j = SLOTS - i - 1;
-        #[cfg(not(descending))]
-        let j = i;
-        let cut = (j as i64 + 1) * STRIDE + (j % PERIOD) as i64;
+        #[cfg(table)]
+        let cut = CUTS[i] as i64;
+        #[cfg(not(table))]
+        let cut = {
+            let j = if cfg!(descending) { SLOTS - i - 1 } else { i };
+            (j as i64 + 1) * STRIDE + (j % PERIOD) as i64
+        };
         #[cfg(routed)]
         let above = if reading >= pivot {
             pivot >= cut || reading >= cut

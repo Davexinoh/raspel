@@ -1,4 +1,4 @@
-"""Four CPU kernels, six implementations per kernel, one checked C driver. No LTO."""
+"""Four CPU kernels with a shared checked C driver and optional table baselines. No LTO."""
 from argparse import ArgumentParser
 import json
 from math import ceil
@@ -25,7 +25,17 @@ def call(*args):
     return run(args, check=True, capture_output=True, text=True, timeout=90).stdout.strip()
 
 
-def prepare(root, kernel, slots, descending=False, stride=1, period=1):
+def write_tables(root, cuts):
+    """Store exact thresholds in output order, using the narrowest unsigned type."""
+    largest = max(cuts)
+    bits = next(width for width in (8, 16, 32, 64) if largest < 1 << width)
+    values = ", ".join(map(str, cuts))
+    (root / "cuts.h").write_text(f"static const uint{bits}_t CUTS[SLOTS] = {{{values}}};\n")
+    (root / "cuts.rs").write_text(f"static CUTS: [u{bits}; SLOTS] = [{values}];\n")
+    return bits
+
+
+def prepare(root, kernel, slots, descending=False, stride=1, period=1, tables=False):
     """Generate matching inputs before the compiler timers start."""
     if kernel not in ("bands", "fanout"):
         return
@@ -38,12 +48,13 @@ def prepare(root, kernel, slots, descending=False, stride=1, period=1):
     if kernel == "fanout":
         clearance = (EXAMPLE / "clearance.ras").read_text()
         (root / "fanout.ras").write_text(clearance + "\n" + "reveal clears to auction;\n" * (slots - 1))
-    elif slots != 16 or descending or stride != 1:
+        return
+    cuts = [stride * (i + 1) + i % period for i in range(slots)]
+    if descending:
+        cuts.reverse()
+    if slots != 16 or descending or stride != 1:
         # The default workload uses the checked-in example verbatim.
         prefix = "input reading: Int; input pivot: Int; input ceiling: Int;\n"
-        cuts = [stride * (i + 1) + i % period for i in range(slots)]
-        if descending:
-            cuts.reverse()
         (root / "bands.rpl").write_text(
             prefix + f"assume reading <= ceiling; observer panel budget {slots.bit_length()};\n"
             + "".join(f"allow panel reading >= {i};\n" for i in cuts))
@@ -51,10 +62,14 @@ def prepare(root, kernel, slots, descending=False, stride=1, period=1):
             prefix + "let upper = reading >= pivot;\n" + "".join(
                 f"reveal if upper {{ pivot >= {i} || reading >= {i} }} "
                 f"else {{ pivot >= {i} && reading >= {i} }} to panel;\n" for i in cuts))
+    if tables:
+        return write_tables(root, cuts)
 
 
 def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1):
     lang, mode = name.split("/")
+    table = mode.startswith("table-")
+    mode = mode.removeprefix("table-")
     source = "clearance" if kernel == "fanout" else kernel
     if lang == "raspel":
         flags = ["--no-rewrite"] if mode == "plain" else []
@@ -68,12 +83,16 @@ def compile_one(kernel, name, obj, slots, descending=False, stride=1, period=1):
             flags.append(f"-DSLOTS={slots}")
         if kernel == "bands":
             flags.extend([f"-DSTRIDE={stride}LL", f"-DPERIOD={period}"])
-        if descending:
+        if table:
+            flags.extend(["-DTABLE", "-I", obj.parent])
+        elif descending:
             flags.append("-DDESCENDING")
         cmd = ["clang", "-std=c11", "-O3", *flags, "-I", INCLUDES, "-c", SOURCES / f"{source}.c"]
     else:
         flags = ["--cfg", "routed"] if mode == "routed" else []
-        if kernel == "bands":
+        if table:
+            flags.extend(["--cfg", "table"])
+        elif kernel == "bands":
             flags.extend(["--cfg", "custom_stride"])
         if descending:
             flags.extend(["--cfg", "descending"])
@@ -104,6 +123,7 @@ def main():
     parser.add_argument("--slots", type=int, help="output count for bands (1–1024) or fanout (1–8192)")
     parser.add_argument("--stride", type=int, help="base spacing between bands (default 1)")
     parser.add_argument("--period", type=int, help="add repeating offsets 0 through period-1 to bands")
+    parser.add_argument("--tables", action="store_true", help="also time Rust and C with precomputed bands")
     parser.add_argument("--descending", action="store_true", help="emit bands in descending threshold order")
     parser.add_argument("--passes", type=int, default=512, help="passes over 8192 rows per sample")
     args = parser.parse_args()
@@ -115,6 +135,8 @@ def main():
         parser.error("--period requires --kernel bands")
     if args.period is None:
         args.period = 1
+    if args.tables and args.kernel != "bands":
+        parser.error("--tables requires --kernel bands")
     if args.descending and args.kernel != "bands":
         parser.error("--descending requires --kernel bands")
     if args.slots is not None:
@@ -128,6 +150,8 @@ def main():
     if min(args.samples, args.builds) < 1:
         parser.error("sample and build counts must be positive")
     names = ["raspel/optimized", "raspel/plain", "rust/direct", "rust/routed", "c/direct", "c/routed"]
+    if args.tables:
+        names.extend(["rust/table-direct", "rust/table-routed", "c/table-direct", "c/table-routed"])
     kernels = [args.kernel] if args.kernel else KERNELS
     defaults = {"clearance": 1, "temperature": 2, "bands": 16, "fanout": 128}
     sizes = {k: args.slots or defaults[k] for k in kernels}
@@ -146,7 +170,7 @@ def main():
                "z3": call(os.getenv("RASPEL_Z3", "z3"), "-version"),
                "rows": 8192, "passes": args.passes, "slots": sizes,
                "descending": args.descending, "stride": args.stride, "period": args.period,
-               "warmups": 1, "shuffle_seed": 1138}
+               "tables": args.tables, "warmups": 1, "shuffle_seed": 1138}
         args.json.write_text(json.dumps({"environment": env, "results": data}, indent=2) + "\n")
 
 
@@ -161,7 +185,7 @@ def measure(args, names, kernel, slots):
     rng = Random(1138)
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
-        prepare(root, kernel, slots, args.descending, args.stride, args.period)
+        bits = prepare(root, kernel, slots, args.descending, args.stride, args.period, args.tables)
         driver = root / "driver.o"
         flags = [f"-D{kernel.upper()}", f"-DSLOTS={slots}", f"-DPASSES={args.passes}"]
         if kernel == "bands":
@@ -176,6 +200,8 @@ def measure(args, names, kernel, slots):
                 obj = binary.with_suffix(".o")
                 obj.unlink(missing_ok=True)
                 stats = compile_one(kernel, name, obj, slots, args.descending, args.stride, args.period)
+                if "/table-" in name:
+                    stats["table_bits"] = bits
                 if rep >= 0:
                     data[name]["compile"].append(stats)
                 if rep == args.builds - 1:

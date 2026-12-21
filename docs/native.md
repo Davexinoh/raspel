@@ -157,7 +157,7 @@ int32_t raspel_eval(const int64_t *inputs, uint64_t input_count,
 python3 benchmarks/native.py --samples 30 --builds 5 --json "$d/native.json"
 ```
 
-Four kernels run through six implementations each. Raspel uses the same programs with and without the optional solver pass. The [C and Rust baselines](../benchmarks/native) implement both the source decision and a hand-simplified equivalent. They implement the same shape, domain and slot checks. They do not perform Raspel's compile-time policy proof.
+By default four kernels run through six implementations each. Raspel uses the same programs with and without the optional solver pass. The [C and Rust baselines](../benchmarks/native) implement both the source decision and a hand-simplified equivalent. They implement the same shape, domain and slot checks. They do not perform Raspel's compile-time policy proof.
 
 The [bands program](../examples/native/bands.ras) computes sixteen distinct thresholds with a shared routing decision. It writes 32 output words per call. The [symbolic checker](symbolic.md) certifies a five-bit bound because the allowed thresholds produce at most seventeen joint answers. The driver tests each output against the direct mathematical comparison and includes signed extremes and a rejected domain input. This workload also exposes the effect of the optional 64-query search limit. Inspect the recorded rewrite counts before interpreting timing results.
 
@@ -169,10 +169,15 @@ For `--kernel bands`, `--stride d` sets the base spacing. With `--period p`, the
 
 The driver requires $1 \le p \le \min(n,d)$, which makes the sequence strictly increasing, and checks that the largest cut fits a signed 64-bit integer. For wider spacing the driver exercises every threshold and its predecessor. It counts passed cuts independently by dividing the reading by the stride and testing the remainder against the offset of the current cut. The JSON records the slot count, stride, period, direction and passes per sample.
 
+Use `--tables` with `--kernel bands` to include four more baselines. The direct and routed C and Rust kernels then run both with their original threshold formulas and with precomputed arrays. This matters for periods such as 17, where evaluating a remainder in the hot loop can dominate the comparison. A compiler can also optimize a formula or a table away. Measure both versions and include the faster one when comparing languages.
+
+Each array stores the thresholds in output order using the narrowest unsigned 8, 16, 32 or 64-bit element type that fits the largest value. The harness generates these arrays alongside the Raspel source before starting the compiler timers. The compiler still reads and emits the constants during the timed build. The JSON identifies the additional variants as `table-direct` and `table-routed` and records `table_bits` on each build. The same independent driver checks every variant before timing.
+
 ```sh
 python3 benchmarks/native.py --kernel bands --slots 64 --json "$d/bands64.json"
 python3 benchmarks/native.py --kernel bands --slots 256 --stride 5 --descending --passes 96 --json "$d/descending.json"
 python3 benchmarks/native.py --kernel bands --slots 1024 --stride 5 --period 2 --passes 24 --json "$d/alternating.json"
+python3 benchmarks/native.py --kernel bands --slots 1024 --stride 20 --period 17 --tables --passes 24 --json "$d/tables.json"
 python3 benchmarks/native.py --kernel fanout --slots 4096 --passes 8 --json "$d/fanout4096.json"
 ```
 

@@ -48,3 +48,27 @@ class BandInputs(unittest.TestCase):
                 capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn(reason, result.stderr)
+
+    def test_precomputed_tables_preserve_output_order_and_unsigned_width(self):
+        prepare = runpy.run_path(str(SCRIPT))["prepare"]
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for largest, bits in ((255, 8), (256, 16), (65535, 16), (65536, 32),
+                                  (2**32 - 1, 32), (2**32, 64), (2**63 - 1, 64)):
+                self.assertEqual(prepare(root, "bands", 1, False, largest, 1, True), bits)
+                self.assertEqual((root / "cuts.h").read_text().strip(),
+                                 f"static const uint{bits}_t CUTS[SLOTS] = {{{largest}}};")
+                self.assertEqual((root / "cuts.rs").read_text().strip(),
+                                 f"static CUTS: [u{bits}; SLOTS] = [{largest}];")
+            # The maximum can be first. Reversing the odd-length
+            # pattern must also reverse its periodic offsets.
+            self.assertEqual(prepare(root, "bands", 5, True, 51, 3, True), 16)
+            for path in ("cuts.h", "cuts.rs"):
+                self.assertIn("256, 204, 155, 103, 51", (root / path).read_text())
+
+    def test_table_baselines_are_specific_to_bands(self):
+        for args in ([], ["--kernel", "fanout"]):
+            result = subprocess.run([sys.executable, str(SCRIPT), "--tables", *args],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("--tables requires --kernel bands", result.stderr)
