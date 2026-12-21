@@ -829,6 +829,12 @@ fn difference(program: &Program, p: &Rewrite) -> Result<String> {
     ))
 }
 
+// A successful ordinary proof covers only the submitted pairs. A
+// universal one may also be instantiated by the matching rule below.
+pub(crate) struct JointProof {
+    universal: Option<String>,
+}
+
 // One legal input falsifying any pair invalidates the entire proposed tuple.
 // Never infer which individual pairs hold from a satisfiable disjunction.
 pub(crate) fn check_joint_rewrite(
@@ -836,9 +842,10 @@ pub(crate) fn check_joint_rewrite(
     policy: &Policy,
     values: &Values,
     proposals: &[Rewrite],
-) -> Result<bool> {
-    let smt = if let Some(query) = values.choice_query(program, proposals) {
-        query
+) -> Result<Option<JointProof>> {
+    let universal = values.choice_query(program, proposals);
+    let response = if let Some(query) = &universal {
+        solve(query)?
     } else {
         let mut smt = rewrite_domain(program, policy, proposals);
         smt.push_str("(assert (or");
@@ -846,11 +853,11 @@ pub(crate) fn check_joint_rewrite(
             write!(smt, " {}", difference(program, p)?).unwrap();
         }
         smt.push_str("))\n(check-sat)\n");
-        smt
+        solve(&smt)?
     };
-    match solve(&smt)?.as_str() {
-        "unsat" => Ok(true),
-        "sat" | "unknown" => Ok(false),
+    match response.as_str() {
+        "unsat" => Ok(Some(JointProof { universal })),
+        "sat" | "unknown" => Ok(None),
         _ => Err("unexpected joint rewrite result".into()),
     }
 }

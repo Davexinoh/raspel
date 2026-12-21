@@ -1,7 +1,7 @@
 //! Recognize a comparison selected by the order of its operands.
 //! Dependency analysis uses the order identity directly. Native planning
 //! also asks the solver to check the proposed equality independently.
-use super::{term, Program, Rewrite, Ty, Values, REWRITE_OPTIONS};
+use super::{term, JointProof, Program, Rewrite, Ty, Values, REWRITE_OPTIONS};
 use std::fmt::Write;
 
 impl Values {
@@ -137,6 +137,32 @@ impl Values {
         )
         .unwrap();
         Some(query)
+    }
+}
+
+impl JointProof {
+    // A matching release can use its own operand, so no new definition
+    // or input can become live. Reconstruct both sides independently
+    // and require the exact formula that the solver proved universal.
+    pub(crate) fn instantiate(
+        &self,
+        program: &Program,
+        values: &Values,
+        original: usize,
+    ) -> Option<usize> {
+        let universal = self.universal.as_ref()?;
+        let selected = values.ordered_choice(program, original)?;
+        let yes = program.code[original].args[1];
+        let replacement = *program.code[yes]
+            .args
+            .iter()
+            .find(|&&r| values.number(r) == selected)?;
+        let pair = Rewrite {
+            original,
+            replacement,
+            when: None,
+        };
+        (values.choice_query(program, &[pair])? == *universal).then_some(replacement)
     }
 }
 

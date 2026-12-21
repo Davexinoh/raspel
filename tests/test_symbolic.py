@@ -1306,6 +1306,36 @@ class Symbolic(unittest.TestCase):
                 self.assertEqual(f([x, pivot], 65), expected + [1, x < 65])
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_universal_rewrite_covers_only_matching_late_slots(self):
+        prefix = "input x: Int; input p: Int; "
+        rules = prefix + "observer r budget 9; " + "".join(
+            f"allow r x >= {i}; " for i in range(1, 261))
+
+        def choice(i):
+            return (f"reveal if x >= p {{ p >= {i} || x >= {i} }} "
+                    f"else {{ p >= {i} && x >= {i} }} to r; ")
+
+        start = prefix + "".join(choice(i) for i in range(1, 257))
+        # A different truth value, followed by an equivalent but
+        # structurally different choice, then two uses of a matching root.
+        tail = ("reveal if x >= p { !(x >= 257) } else { !(x >= 257) } to r; "
+                + choice(258).replace("p >= 258 || x >= 258", "x >= 258 || p >= 258")
+                + choice(259) * 2)
+        f, log = self.kernel(rules, start + tail, "late-choice")
+        self.assertIn("queries=1 rewrites=258", log)
+        for x in (-(1 << 63), 0, 1, 127, 255, 256, 257, 258, 259, (1 << 63) - 1):
+            answers = [x >= i for i in range(1, 257)] + [x < 257, x >= 258, x >= 259, x >= 259]
+            for pivot in (0, x, 300):
+                self.assertEqual(f([x, pivot], 260, alias=True),
+                                 [word for answer in answers for word in (1, answer)])
+
+        # One change in the initial tuple forces the concrete joint path.
+        # Its proof cannot be reused on any additional slot.
+        concrete = start.replace("p >= 256 || x >= 256", "x >= 256 || p >= 256")
+        _, log = self.native_artifact(rules, concrete + choice(259), "concrete.ll", mode="llvm")
+        self.assertIn("queries=1 rewrites=256", log)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_native_search_never_substitutes_an_opposite_predicate(self):
         # The only nearby permitted comparison has the opposite truth
         # value. Its presence is a search hint and cannot prove equality.

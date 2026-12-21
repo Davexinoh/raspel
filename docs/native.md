@@ -90,7 +90,7 @@ $$
 D \land \bigvee_i (v_i \ne u_i)
 $$
 
-is satisfiable. An unsatisfiable answer proves every proposed equality at once. The joint proof can cover up to 256 distinct roots in one optional query. This bound limits the size of the disjunction separately from the limit of 64 solver queries. Beyond the first 64 candidate roots the tuple stops at the first non-conditional candidate. Every release still participates in the original policy check and in the final output. The sixteen-output bands program needs just one optional query to eliminate the pivot this way. A satisfiable or unknown answer authorizes none of the tuple. The planner then searches individually with at most 63 queries left. A failed speculation adds solver startup time and can leave a profitable candidate unchecked. Guarded releases keep their separate presence and masking obligations.
+is satisfiable. An unsatisfiable answer proves every proposed equality at once. The concrete joint proof can cover up to 256 distinct roots in one optional query. This bound limits the size of the disjunction separately from the limit of 64 solver queries. Beyond the first 64 candidate roots the tuple stops at the first non-conditional candidate. Every release still participates in the original policy check and in the final output. The sixteen-output bands program needs just one optional query to eliminate the pivot this way. A satisfiable or unknown answer authorizes none of the tuple. The planner then searches individually with at most 63 queries left. A failed speculation adds solver startup time and can leave a profitable candidate unchecked. Guarded releases keep their separate presence and masking obligations.
 
 **One proof for repeated comparisons.** For [ordered choices](symbolic.md) the planner can prove a stronger statement. Each proposed replacement must match the flag selected by the order rule. For each pair independently, the compiler replaces distinct integer expressions with fresh variables in first-use order. The original expression and candidate share the same variable mapping. Equal operands stay equal, including across the two sides. The compiler uses this path only if every resulting pair has exactly the same formula. A guarded candidate or a mismatch leaves the full tuple on the ordinary path.
 
@@ -101,6 +101,8 @@ $$
 $$
 
 The solver looks for a counterexample over arbitrary mathematical integers, without domain assumptions. If there is none, substituting the actual operand values proves every matched equality on every legal input. The compiler still checks the original disclosure policy and emits the original input guards. The proof costs one query under the same timeout and fallback rules.
+
+After a universal proof succeeds at the 256-root search limit, the planner checks the remaining unconditional releases for further instances of that exact formula. Each additional candidate comes from an operand of its own original expression. The compiler reconstructs both sides and compares the entire normalized query with the one proved unsatisfiable. A match can only remove dependencies. A mismatch leaves that release untouched. The planner recomputes the final live graph across all slots. An ordinary proof over the deployment domain never extends beyond its submitted pairs.
 
 Repeated uses of the same typed expression for the same recipient, role (presence or payload) and guard share one candidate search. The planner groups uses by exact value numbers for the expression and guard before applying the query limit. Each equality proof for the first occurrence applies to all group members. This includes expressions recomputed in separate registers. A comparison and its negation remain distinct.
 
@@ -157,7 +159,7 @@ The [bands program](../examples/native/bands.ras) computes sixteen distinct thre
 
 By default the `fanout` workload repeats the clearance decision 128 times under the same policy. Each implementation writes 256 words (2 KiB) per call. The driver checks every presence and payload word before timing. Run `python3 benchmarks/native.py --kernel fanout` to isolate output throughput. The reported nanoseconds cover the entire 128-slot call.
 
-To vary the number of outputs, use `--slots` with a single kernel. The `bands` driver accepts 1 through 256 different thresholds. For $n$ thresholds its policy covers $n+1$ possible patterns. The `fanout` driver accepts 1 through 8,192 copies of the same answer. The driver checks every slot for all six implementations. The JSON records the slot count and the number of passes per sample.
+To vary the number of outputs, use `--slots` with a single kernel. The `bands` driver accepts 1 through 1,024 different thresholds. For $n$ thresholds its policy covers $n+1$ possible patterns. The `fanout` driver accepts 1 through 8,192 copies of the same answer. The driver checks every slot for all six implementations. The JSON records the slot count and the number of passes per sample.
 
 ```sh
 python3 benchmarks/native.py --kernel bands --slots 64 --json "$d/bands64.json"

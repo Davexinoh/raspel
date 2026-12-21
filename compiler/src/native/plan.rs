@@ -243,8 +243,31 @@ impl Plan {
                     && policy.inputs.iter().all(|&id| !live[id] || plan.live[id])
                 {
                     plan.queries += 1;
-                    if symbolic::check_joint_rewrite(program, policy, &values, &joint)? {
-                        plan.live = live;
+                    if let Some(proof) =
+                        symbolic::check_joint_rewrite(program, policy, &values, &joint)?
+                    {
+                        // The query cap bounds speculation, not the number
+                        // of exact instances of a proven universal formula.
+                        let mut extended = false;
+                        if joint.len() == MAX_JOINT_ROOTS {
+                            for (key, members) in &groups {
+                                let (_, original, is_tag, when) = *key;
+                                if is_tag || when.is_some() || slots[members[0]].value != original {
+                                    continue;
+                                }
+                                if let Some(value) = proof.instantiate(program, &values, original) {
+                                    for &index in members {
+                                        slots[index].value = value;
+                                    }
+                                    extended = true;
+                                }
+                            }
+                        }
+                        plan.live = if extended {
+                            slice(program, policy, &slots)
+                        } else {
+                            live
+                        };
                         plan.slots = slots;
                         plan.rewrites = plan
                             .slots

@@ -87,11 +87,11 @@ def main():
     parser.add_argument("--builds", type=int, default=5)
     parser.add_argument("--json", type=Path)
     parser.add_argument("--kernel", choices=KERNELS, help="benchmark only this workload")
-    parser.add_argument("--slots", type=int, help="output count for bands (1–256) or fanout (1–8192)")
+    parser.add_argument("--slots", type=int, help="output count for bands (1–1024) or fanout (1–8192)")
     parser.add_argument("--passes", type=int, default=512, help="passes over 8192 rows per sample")
     args = parser.parse_args()
     if args.slots is not None:
-        limit = {"bands": 256, "fanout": 8192}.get(args.kernel)
+        limit = {"bands": 1024, "fanout": 8192}.get(args.kernel)
         if limit is None:
             parser.error("--slots requires --kernel bands or --kernel fanout")
         if not 1 <= args.slots <= limit:
