@@ -6,11 +6,12 @@ use std::fmt::Write;
 const BLOCK: usize = 32;
 const MIN_WIDTH: usize = 8;
 const MAX_WIDTH: usize = 2 * BLOCK;
+const MIN_TABLE_LEN: usize = 4 * BLOCK;
 
 #[derive(Clone, Copy)]
 enum Pattern {
     Translated { delta: i64 },
-    Table { bits: usize },
+    Table { bits: usize, width: usize },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,8 +103,7 @@ fn whole_span(cuts: &[i64]) -> Option<(usize, i64)> {
         .chain(MIN_WIDTH..BLOCK)
         .chain(BLOCK + 1..=MAX_WIDTH);
     for width in widths {
-        // Keep the residual straight-line code below one standard block.
-        if cuts.len() < 2 * width || cuts.len() % width >= BLOCK {
+        if cuts.len() < 2 * width {
             continue;
         }
         if let Some((len, delta)) = translated(cuts, width) {
@@ -122,6 +122,49 @@ fn whole_span(cuts: &[i64]) -> Option<(usize, i64)> {
         }
     }
     None
+}
+
+// Avoid splitting a long period into unrelated local loops. A wide
+// translated loop with a long tail also leaves a large scalar epilogue.
+// For narrow literals a single table can cover almost the entire span.
+fn periodic_run(cuts: &[i64], start: usize, key: Key) -> Option<Run> {
+    let (period, delta) = whole_span(cuts)?;
+    if cuts.len() % period < BLOCK {
+        return Some(Run {
+            start,
+            end: start + cuts.len() / period * period,
+            key,
+            cuts: cuts[..period].to_vec(),
+            pattern: Pattern::Translated { delta },
+        });
+    }
+    // Prefer local translations for shorter periods and wide literals.
+    // These cutoffs are tuning choices, independent of the input value.
+    if period < BLOCK + BLOCK / 2
+        || cuts.len() < MIN_TABLE_LEN
+        || cuts.iter().any(|&cut| u16::try_from(cut).is_err())
+    {
+        return None;
+    }
+    // Minimize the scalar tail. Descending order breaks ties in favor
+    // of a wider loop. The table stores only the complete blocks.
+    let width = (BLOCK / 2..=BLOCK).rev().min_by_key(|w| cuts.len() % w)?;
+    Some(table_run(cuts, start, key, width))
+}
+
+fn table_run(cuts: &[i64], start: usize, key: Key, width: usize) -> Run {
+    let len = cuts.len() / width * width;
+    let values = &cuts[..len];
+    Run {
+        start,
+        end: start + len,
+        key,
+        cuts: values.to_vec(),
+        pattern: Pattern::Table {
+            bits: table_bits(values),
+            width,
+        },
+    }
 }
 
 fn table_bits(cuts: &[i64]) -> usize {
@@ -151,32 +194,19 @@ fn remaining_runs(cuts: &[i64], base: usize, key: Key, runs: &mut Vec<Run>) {
             let (len, delta) = translated(span, width)?;
             (len == span.len()).then_some((width, delta))
         });
-        let (len, values, pattern) = match candidate {
-            Some((width, delta)) => {
-                let len = span.len() / width * width;
-                (len, &span[..width], Pattern::Translated { delta })
-            }
+        if let Some((width, delta)) = candidate {
+            let len = span.len() / width * width;
+            runs.push(Run {
+                start: base + start,
+                end: base + start + len,
+                key,
+                cuts: span[..width].to_vec(),
+                pattern: Pattern::Translated { delta },
+            });
+        } else if span.len() >= MIN_TABLE_LEN {
             // Literal tables need a longer run to amortize the loads.
-            None if span.len() < 4 * BLOCK => return,
-            None => {
-                let len = span.len() / BLOCK * BLOCK;
-                let values = &span[..len];
-                (
-                    len,
-                    values,
-                    Pattern::Table {
-                        bits: table_bits(values),
-                    },
-                )
-            }
-        };
-        runs.push(Run {
-            start: base + start,
-            end: base + start + len,
-            key,
-            cuts: values.to_vec(),
-            pattern,
-        });
+            runs.push(table_run(span, base + start, key, BLOCK));
+        }
     };
     let mut start = 0;
     let mut pos = 0;
@@ -208,14 +238,8 @@ pub(super) fn find(program: &Program, numbers: &[usize], slots: &[Slot]) -> Vec<
                 _ => break,
             }
         }
-        if let Some((width, delta)) = whole_span(&cuts) {
-            runs.push(Run {
-                start: base,
-                end: base + cuts.len() / width * width,
-                key,
-                cuts: cuts[..width].to_vec(),
-                pattern: Pattern::Translated { delta },
-            });
+        if let Some(run) = periodic_run(&cuts, base, key) {
+            runs.push(run);
             base += cuts.len();
             continue;
         }
@@ -285,7 +309,7 @@ bands{start}:
         writeln!(ir, "  %base{start} = shl i64 %i{start}, 1").unwrap();
         let width = match pattern {
             Pattern::Translated { .. } => cuts.len(),
-            Pattern::Table { .. } => BLOCK,
+            Pattern::Table { width, .. } => width,
         };
         debug_assert!(len.is_multiple_of(width));
         for (k, cut) in cuts[..width].iter().enumerate() {
@@ -296,7 +320,7 @@ bands{start}:
                     // The low 64 bits represent the checked signed cut.
                     writeln!(ir, "  %cut{id} = add i64 %delta{start}, {cut}").unwrap();
                 }
-                Pattern::Table { bits } => {
+                Pattern::Table { bits, .. } => {
                     // Each address depends only on the public slot index.
                     let align = bits / 8;
                     writeln!(
@@ -371,7 +395,7 @@ pub(super) fn definitions(ir: &mut String, runs: &[Run]) {
 "#,
     );
     for run in runs {
-        if let Pattern::Table { bits } = run.pattern {
+        if let Pattern::Table { bits, .. } = run.pattern {
             let len = run.cuts.len();
             write!(
                 ir,
@@ -397,7 +421,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn whole_span_bounds_width_tail_and_repeated_values() {
+    fn whole_span_bounds_width_and_preserves_repeated_values() {
         let cuts = |n: usize, period: usize| {
             (0..n)
                 .map(|i| (i * 80 + i % period) as i64)
@@ -407,8 +431,6 @@ mod tests {
         assert_eq!(whole_span(&cuts(128, 64)), Some((64, 5120)));
         assert_eq!(whole_span(&cuts(130, 65)), None);
         assert_eq!(whole_span(&cuts(175, 48)), Some((48, 3840)));
-        assert_eq!(whole_span(&cuts(176, 48)), None);
-        assert_eq!(whole_span(&cuts(191, 48)), None);
         assert_eq!(whole_span(&cuts(127, 64)), None);
         assert_eq!(whole_span(&cuts(128, 1)), Some((32, 2560)));
         let packed = super::super::PACK_AT;
@@ -421,6 +443,60 @@ mod tests {
         }
         assert_eq!(translated(&repeated, 64), Some((128, 5120)));
         assert_eq!(whole_span(&repeated), None);
+    }
+
+    #[test]
+    fn long_period_tables_bound_tail_and_literal_width() {
+        let key = Key {
+            source: 0,
+            guard: None,
+            predicate: "sge",
+        };
+        let run = |n: usize, period: usize| {
+            let cuts: Vec<_> = (0..n).map(|i| (i * 80 + i % period) as i64).collect();
+            periodic_run(&cuts, 0, key)
+        };
+        assert!(matches!(
+            run(175, 48).unwrap().pattern,
+            Pattern::Translated { .. }
+        ));
+        assert!(matches!(
+            run(176, 48).unwrap().pattern,
+            Pattern::Table {
+                width: 22,
+                bits: 16
+            }
+        ));
+        assert!(run(257, 44).is_none());
+        assert!(run(128, 47).is_none());
+        assert!(matches!(
+            run(128, 48).unwrap().pattern,
+            Pattern::Table { width: 32, .. }
+        ));
+        let tail = run(191, 48).unwrap();
+        assert_eq!(tail.end, 190);
+        assert!(matches!(
+            tail.pattern,
+            Pattern::Table {
+                width: 19,
+                bits: 16
+            }
+        ));
+        // A final scalar cut still participates in eligibility, but
+        // the stored prefix determines the element type.
+        let ending_at = |last: i64| {
+            let cuts: Vec<_> = (0..191).rev().map(|i| last - i - i % 48).collect();
+            periodic_run(&cuts, 7, key)
+        };
+        let narrow = ending_at(256).unwrap();
+        assert_eq!((narrow.start, narrow.end, narrow.cuts.len()), (7, 197, 190));
+        assert!(matches!(narrow.pattern, Pattern::Table { bits: 8, .. }));
+        assert!(matches!(
+            ending_at(65535).unwrap().pattern,
+            Pattern::Table { bits: 16, .. }
+        ));
+        assert!(ending_at(65536).is_none());
+        assert!(ending_at(235).is_none());
     }
 
     #[test]

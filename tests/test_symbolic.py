@@ -1678,6 +1678,34 @@ class Symbolic(unittest.TestCase):
             self.assertNotIn("@cuts", ir.read_text())
 
     @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
+    def test_native_long_period_tables_keep_masks_tails_and_later_uses(self):
+        prefix = "input x: Int; input b: Bool; "
+        policy = prefix + "observer r budget 65; allow r x; allow r b;"
+        # Period 48 would leave 47 and 32 scalar comparisons respectively.
+        # The first table leaves a single tail slot before the guard changes.
+        a = [65535 - 69 * i - i % 48 for i in range(191)]
+        b = [255 - i - i % 48 for i in range(176)]
+        src = prefix + "".join(f"reveal {k} <= x to r when b; " for k in a)
+        src += "".join(f"reveal x < {k} to r when !b; " for k in b)
+        src += f"reveal x to r when x >= {a[189]}; "
+        ir, _ = self.native_artifact(policy, src, "long-table.ll", mode="llvm", rewrite=False)
+        text = ir.read_text()
+        for start, width, length, bits in ((0, 19, 190, 16), (191, 22, 176, 8)):
+            self.assertIn(f"@cuts{start} = private unnamed_addr constant [{length} x i{bits}]", text)
+            self.assertIn(f"%next{start} = add i64 %i{start}, {width}", text)
+            self.assertIn(f"icmp eq i64 %next{start}, {length}", text)
+        slots = len(a) + len(b) + 1
+        f, _ = self.kernel(policy, src, "long-table", rewrite=False)
+        for x in {k + d for k in a + b for d in (-1, 0)} | {-(1 << 63), (1 << 63) - 1}:
+            for g in (0, 1):
+                words = [w for k in a for w in (g, g and x >= k)]
+                words.extend(w for k in b for w in (1 - g, not g and x < k))
+                words.extend((x >= a[189], x if x >= a[189] else 0))
+                self.assertEqual(f([x, g], slots, alias=True, offset=1), words)
+        f([0, 2], slots, alias=True, code=2)
+        f([0, 1], slots, capacity=2 * slots - 1, code=2, alias=True)
+
+    @unittest.skipUnless(shutil.which("clang") and os.name == "posix", "requires clang")
     def test_full_period_precedes_local_threshold_fragments(self):
         prefix = "input x: Int; input pivot: Int; "
         policy = prefix + "observer r budget 128; allow r x; allow r pivot;"
