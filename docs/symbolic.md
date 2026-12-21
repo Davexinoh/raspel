@@ -87,11 +87,23 @@ Boolean tests have at most two patterns. Testing a string against 31 labels and 
 
 The [level indicator](../examples/native/bands.ras) emits sixteen flags. The [policy](../examples/native/bands.rpl) allows sixteen ordered thresholds. Only seventeen bands are possible, so the allowed tuple fits in five bits. The authority proof connects this bound to the routed program. An exact budget query alone would need 33 executions, beyond the solver copy limit.
 
+**Comparisons behind a shared guard.** A conditional release of a Boolean test produces a presence flag $g$ and a payload that equals the test when $g$ is true and a fixed constant otherwise. Group paid payloads with the same guard value number. For each source $s$ in a group, let $P_s$ count its possible literal comparison patterns as above. The group, including its presence flag, has at most
+
+$$
+1 + \prod_s P_s
+$$
+
+outcomes. When the guard is false the entire vector is fixed. When true each source contributes at most $P_s$ patterns, even if the guard depends on the source. The bound also works for a projection that omits the guard. It never treats a hidden test as known. A separate release of that test still needs accounting. Different guards contribute separate factors.
+
+For example, fourteen increasing thresholds of the same unrestricted integer have fifteen present patterns. One shared guard adds at most one absent pattern. Four bits suffice. With a fifteenth threshold and an independent guard there are seventeen possible transcripts, so four bits fail. An all-false present vector differs from absence.
+
+The checker also counts the same tuple without grouping masked results and uses the tighter bound. This matters when the guard is already known or several guard expressions share a source. If the enabled product has already been rounded to $f \cdot 2^s$, adding one unit to $f$ covers the extra outcome since $2^s \ge 1$.
+
 **Joint width.** Multiply the factors before converting the result to a whole number of bits. Consider three integer readings. Testing each reading against 0 and 1 distinguishes three cases per reading (negative, zero, positive). The six flags have at most $3^3 = 27$ joint patterns, so five bits suffice. Rounding each reading separately would charge six. If every combination is feasible, a four-bit cap fails with 17 distinct witnesses.
 
 The compiler stores the product as $f \cdot 2^s$ with a 64-bit factor. If a multiplication overflows that factor, it shifts the product right and rounds **up**, increasing $s$ by the same shift. This may weaken the bound but can never discard a possible answer. The budget check uses $s + \lceil\log_2 f\rceil$. History measurement uses the trace cardinality directly to cap the exact search, even before authority has been established.
 
-**Why this is safe.** Fix a baseline value. First enumerate the patterns of each literal comparison group. Each group has a fixed bound across all inputs. For each combination, enumerate the remaining paid values in dependency order. At each step the conditional label bound holds given the baseline and earlier answers. Multiplying these branching bounds needs no independence assumption. Each requested column can be reconstructed from the paid values by induction on the graph.
+**Why this is safe.** Fix a baseline value. First enumerate the patterns of each literal comparison group and each shared guard group. Each group has a fixed bound across all inputs. For each combination, enumerate the remaining paid values in dependency order. At each step the conditional label bound holds given the baseline and earlier answers. Multiplying these branching bounds needs no independence assumption. Each requested column can be reconstructed from the paid values by induction on the graph.
 
 The order here is for counting possible complete tuples only. The actual trace retains every slot in program order, and adaptive decisions still require their own prefix proofs. Each observer, coalition and capability starts with its own baseline. The bound never waives an external attempt charge.
 

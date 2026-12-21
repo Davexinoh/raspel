@@ -93,6 +93,49 @@ class Symbolic(unittest.TestCase):
             else:
                 self.assertIn("INCONCLUSIVE", self.invoke(tighter, source, 2, math=True))
 
+    def test_guarded_budget_counts_absence_once(self):
+        prefix = "input x: Int; input g: Bool; "
+        rules = prefix + "observer r budget 5; allow r x; allow r g;"
+        src = prefix + "".join(f"reveal x >= {i} to r when g; " for i in range(14))
+        for math in (False, True):
+            for budget in (4, 5):
+                result = self.invoke(rules.replace("budget 5", f"budget {budget}"), src, math=math)
+                self.assertIn("static bound <= 4 bits", result)
+            extra = src + "reveal x >= 14 to r when g;"
+            self.assertIn("17 distinct transcripts", self.invoke(
+                rules.replace("budget 5", "budget 4"), extra, 1, math=math))
+            self.assertIn("static bound <= 5 bits", self.invoke(rules, extra, math=math))
+            self.assertIn("DENY r | authority", self.invoke(
+                rules.replace("allow r g;", ""), extra, 1, math=math))
+        wide = prefix + "".join(f"reveal x >= {i} to r when g; " for i in range(1024))
+        self.assertIn("static bound <= 11 bits",
+                      self.invoke(rules.replace("budget 5", "budget 11"), wide))
+
+    def test_shared_guard_multiplies_sources_before_counting_absence(self):
+        prefix = "input x: Int; input t: Text; input g: Bool; input h: Bool; "
+        rules = prefix + "observer r budget 4; allow r x; allow r t; allow r g; allow r h;"
+        # Four integer patterns and three string patterns plus absence.
+        cuts = "".join(f"reveal {i} <= x to r when g; " for i in range(3))
+        labels = 'reveal t == "A" to r when g; reveal t != "B" to r when g;'
+        self.assertIn("static bound <= 4 bits", self.invoke(rules, prefix + cuts + labels))
+        # With independent guards there are (4+1)*(3+1) possibilities.
+        split = prefix + cuts + labels.replace("when g", "when h")
+        self.assertIn("17 distinct transcripts", self.invoke(rules, split, 1))
+        self.assertIn("static bound <= 5 bits",
+                      self.invoke(rules.replace("budget 4", "budget 5"), split))
+
+    def test_guarded_budget_across_scopes_and_history(self):
+        prefix = "input x: Int; input g: Bool; "
+        self.new_session(prefix + "observer a budget 2; allow a x; allow a g; "
+                         "observer b budget 2; allow b x; allow b g; "
+                         "coalition both a b budget 2; allow both x; allow both g;")
+        self.propose(prefix + "reveal x >= 1 to a when g;")
+        result = self.propose(prefix + "reveal x >= 2 to b when g;", measure=True)
+        self.assertIn("REFINES both | widths before=3 step=2 proposed=4", result)
+        denied = self.propose(prefix + "reveal x >= 3 to a when g;", 1, measure=True)
+        self.assertIn("REFINES both | widths before=4 step=2 proposed=5", denied)
+        self.assertIn("DENY both | budget", denied)
+
     def test_joint_width_combines_labels_and_thresholds(self):
         prefix = "input x: Int; input y: Int; input z: Int; "
         rules = prefix + "observer r budget 5; allow r x; allow r y; allow r z;"
